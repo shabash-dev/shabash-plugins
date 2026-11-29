@@ -1,6 +1,6 @@
 {
   "name": "shabash",
-  "description": "Free Shabash plugins for Claude Code and Codex: standup, brag doc, session search and export from your own history.",
+  "description": "Free Shabash plugins for Claude Code and Codex: standup, brag doc, session search and export from your own history, and Shabash for Claude Code cloud sessions.",
   "owner": {
     "name": "Shabash",
     "url": "https://shaba.sh"
@@ -28,6 +28,17 @@
         "save conversation",
         "markdown",
         "chat history disappeared"
+      ]
+    },
+    {
+      "name": "shabash-cloud",
+      "source": "./cloud",
+      "description": "For Shabash users: each Claude Code cloud session sends its to-do list to your Mac sealed with your key, and the git steps you chose in Shabash are held. Does nothing without your SHABASH_CLOUD_KEY.",
+      "category": "productivity",
+      "tags": [
+        "cloud sessions",
+        "claude code on the web",
+        "git rules"
       ]
     }
   ]

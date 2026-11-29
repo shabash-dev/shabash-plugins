@@ -1,0 +1,11 @@
+{
+  "name": "shabash-cloud",
+  "displayName": "Shabash for cloud sessions",
+  "description": "Shabash in Claude Code cloud sessions: each session's to-do list reaches your Mac sealed with your key, and the git steps you chose in Shabash are held. Does nothing without your SHABASH_CLOUD_KEY.",
+  "author": {
+    "name": "Shabash",
+    "url": "https://shaba.sh"
+  },
+  "homepage": "https://shaba.sh",
+  "repository": "https://github.com/shabash-dev/shabash-plugins"
+}
