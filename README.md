@@ -31,7 +31,7 @@ The first command adds this repo as a plugin source, and the second installs the
 
 ## What it reads, and what Claude sees
 
-Everything runs through one script, [`scripts/work.py`](scripts/work.py). It reads:
+Everything runs through one script, [`plugins/shabash/scripts/work.py`](plugins/shabash/scripts/work.py). It reads:
 
 - your prompt history: `~/.claude/history.jsonl` (Codex: `~/.codex/history.jsonl`), with each prompt's date and folder
 - for each session it lists, that session's transcript, only to find its title (Codex: the thread names in `~/.codex/session_index.jsonl`, and the first line of each transcript in `~/.codex/sessions` for its folder)

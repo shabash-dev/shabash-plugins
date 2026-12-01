@@ -1,7 +1,7 @@
 {
   "name": "shabash",
   "displayName": "Shabash",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Daily standup, brag doc for performance reviews, Claude Code session search, chat export to markdown, and a fix for Claude Code deleting your old sessions, written from the history on your computer, for Claude Code and Codex: /shabash:standup, /shabash:brag, /shabash:search, /shabash:export, /shabash:threads, /shabash:keep. Nothing goes to Shabash.",
   "author": {
     "name": "Shabash",

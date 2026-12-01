@@ -8,7 +8,7 @@
       "name": "shabash",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./plugins/shabash"
       },
       "policy": {
         "installation": "AVAILABLE",
