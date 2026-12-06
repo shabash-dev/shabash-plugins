@@ -1,0 +1,222 @@
+"""Why Shabash reads anything on this Mac, and each kind of line its read record keeps: one record per reason and one
+per kind, each with every word the app says about it, so the privacy report, the live "Reading ..." line and the
+checks on the record all ask the same record (standards/design.md E32).
+
+  REASONS   reason code -> Reason: the words that finish "Reading <path> for ...", what allows Shabash to read for
+            it, and what's special about it (looks for one folder said as one check, the repos' standing watch)
+  KINDS     line kind -> Kind: what the report says was done, what its count counts, what its fold lists, the live
+            line's words, and whether a refresh's step says it as it goes
+
+Standard library only, and nothing of Shabash's: reads.py imports it, and the hooks (plugin/hooks) and the receipt
+(plugin/scripts) carry a byte copy (mac/build.sh).
+"""
+
+from __future__ import annotations
+
+
+class Reason:
+    """One reason Shabash reads anything: a code each caller passes (reads.look(path, "git")), and its words."""
+
+    __slots__ = ("words", "allowed", "checked", "standing")
+
+    words: str  # what finishes "Reading <path> for ...": the reason as the report and the live line say it
+    allowed: str  # the setting or step that lets Shabash read for it, as the report's "Allowed by" says it
+    # a look by name made for one folder, with every path it checked on one line (reads.checked), in words; None:
+    # the kind's own words (Kind.listed)
+    checked: str | None
+    standing: bool  # shown as the report's one standing line per repo, never a row each time (the repos' watch)
+
+    def __init__(self, words: str, allowed: str, *, checked: str | None = None, standing: bool = False) -> None:
+        self.words, self.allowed, self.checked, self.standing = words, allowed, checked, standing
+
+
+class Kind:
+    """One kind of line the record keeps (look, read, folder, run, gate, list): one per function of reads.py's that
+    makes it. Every field is given, so a new kind can't leave one out."""
+
+    __slots__ = ("did", "one", "many", "each", "doing", "where", "said", "listed")
+
+    did: str  # what a report row says was done; {program} is the program run
+    one: str  # what its count counts, for one
+    many: str  # and for more than one
+    each: str  # what the row's fold calls each name it lists ("Show every file")
+    doing: str  # the live line's words for it: {path} where it is, {program} the program run
+    where: str  # added to them when the line has a folder of its own beside the program ("Running git in ~/web")
+    said: bool  # a refresh's step says it on its live line as it goes (reads.say); a look by name never is
+    listed: str | None  # what it says instead when the line lists every path it checked by name (reads.checked)
+
+    def __init__(
+        self, did: str, counts: tuple[str, str], each: str, doing: str, where: str, said: bool, listed: str | None
+    ) -> None:
+        self.did, (self.one, self.many), self.each, self.doing = did, counts, each, doing
+        self.where, self.said, self.listed = where, said, listed
+
+    def tally(self, n: int) -> str:
+        """The count as the report says it: "1 time", "3,000 files"."""
+        return f"{n:,} {self.one if n == 1 else self.many}"
+
+
+ACCESS = "Settings → Access"
+CONNECTIONS = "Settings → Connections"  # GitHub, Linear, Jira, GitHub Issues and the cloud (22 Nov)
+WORK = "Settings → Your work"  # where your work lives, your repos and the plans Not started reads (22 Nov)
+AGENT_SETTINGS = "Settings → Coding agents"
+OWN_SETTINGS = "Settings → Git and checks"  # what Claude does without asking you (Robin, 4 Nov)
+TICKED = f"the Project folders you ticked in {ACCESS}"
+HISTORY = "your coding history switches"
+HOOKS = f"Shabash's hooks, which you added in Setup or {ACCESS}"
+PRESSED = "your press of"
+
+# why Shabash reads anything: a code each caller passes, the one list (E32), checked by reads at every call that
+# names one under the suite, and by tools/reads_check.py where a call names one as text
+REASONS = {
+    "claude-history": Reason("your Claude Code history", f"the Claude Code history switch in {ACCESS}"),
+    "codex-history": Reason("your Codex history", f"the Codex history switch in {ACCESS}"),
+    "cursor-history": Reason("your Cursor history", f"the Cursor history switch in {ACCESS}"),
+    "grok-history": Reason("your Grok Build history", f"the Grok Build history switch in {ACCESS}"),
+    "copilot-history": Reason("your Copilot CLI history", f"the Copilot CLI history switch in {ACCESS}"),
+    "goose-history": Reason("your Goose history", f"the Goose history switch in {ACCESS}"),
+    "opencode-history": Reason("your OpenCode history", f"the OpenCode history switch in {ACCESS}"),
+    "projects": Reason(
+        "sorting your chats into projects",
+        f"{HISTORY} in {ACCESS}",
+        checked="Checked it and the folders above it for .git and project files, by name",
+    ),
+    "names": Reason("your projects' names", f"{HISTORY} and {TICKED}"),
+    "git": Reason("your repos' branches and changes", TICKED),
+    "github": Reason("your PRs, checks, main branches and forks on GitHub", f"the GitHub switch in {CONNECTIONS}"),
+    "gh-sign-in": Reason("signing gh in to GitHub", f"{PRESSED} Sign in to GitHub"),
+    "watch": Reason("watching your repos for changes", TICKED, standing=True),
+    "playbooks": Reason("your skills, commands and rules", f"{HISTORY} and {TICKED}"),
+    "plans": Reason("your plan files", f"the Plans for Not started you picked in {WORK}"),
+    "team": Reason("what your team shared", TICKED),
+    "how-it-ships": Reason("how each repo ships", TICKED),
+    "work-brief": Reason("what Claude is told for a job", f"{PRESSED} Continue or Start"),
+    "start-work": Reason("opening your work in Claude Code", f"{PRESSED} Continue or Start"),
+    "setup": Reason("what's on this Mac, for Setup", "the Setup steps you said yes to"),
+    "chat-tracking": Reason("following what your chats do", HOOKS),
+    "git-guidance": Reason("how far Claude takes git", f"the How your agent finishes its work rows in {OWN_SETTINGS}"),
+    "cited-docs": Reason(
+        "whether docs you added changed since your agent formatted them, and whether each docs folder your team's "
+        "repo lists is there",
+        "the Add a doc button on Repos → Workflow, and your team's repo for the folders it lists",
+    ),
+    "clash-check": Reason(
+        "whether an instruction file changed since Claude checked it against your settings",
+        "the Your agents' docs card on Threads, or Settings",
+    ),
+    "rules-map": Reason("where your rules for Claude belong", "the Your agents' docs card on Threads, or Settings"),
+    "pr-receipt": Reason("the receipt in your PR", f"the PR receipts setting in {OWN_SETTINGS}"),
+    "design-checks": Reason(
+        "the checks on Claude's fixes and plans, and each helper a plan says it reuses, looked for by name in the repo",
+        HOOKS,
+    ),
+    "check-run": Reason(
+        "the commit a folder is on and whether it has uncommitted changes, and each changed file's size and time, when "
+        "your agent runs one of its checks or commits",
+        HOOKS,
+    ),
+    "plan-hold": Reason(
+        "whether a file your agent is about to change is tracked by git, while its thread's plan isn't saved", HOOKS
+    ),
+    "key-check": Reason("the lines a commit adds, only to hold one with a key or a known shortcut in it", HOOKS),
+    "keychain": Reason(
+        "the sign-in, keys and tokens you saved in Shabash, kept in the Keychain",
+        "your sign-in, or a key or token you pasted",
+    ),
+    "cloud": Reason(
+        "opening your cloud sessions' to-do lists, sealed for this Mac", "the Cloud sessions step in Setup"
+    ),
+    "codex-cloud": Reason(
+        "your Codex Cloud task titles, status, environment, direct URLs, change counts, review markers and attempt "
+        "counts, through your own codex",
+        "the Codex cloud tasks row in Settings → Connections",
+    ),
+    "editor": Reason("opening your work in your editor", f"{PRESSED} Continue"),
+    "policy": Reason("your company's settings for Shabash", "your company's settings for Shabash, which always apply"),
+    "issues": Reason(
+        "the GitHub issues assigned to you, and the others in their milestones or under their parent issues",
+        f"the GitHub Issues switch in {CONNECTIONS}",
+    ),
+    "running": Reason("which of your coding agents are running", f"{HISTORY} in {ACCESS}"),
+    "hooks": Reason("Shabash's hooks and commands in your coding agents", HOOKS),
+    "windows": Reason(
+        "opening, bringing forward and closing your work's windows", f"{PRESSED} Continue, Done or a thread's window"
+    ),
+    "where-you-work": Reason("where you run Claude Code", f"the Open Claude Code in setting in {AGENT_SETTINGS}"),
+    "schedules": Reason("what runs on a schedule in your projects", TICKED),
+    "review": Reason(
+        "pushing your finished work and opening and merging its PR", f"{PRESSED} Done or Merge, or typing /pr"
+    ),
+    "playbook-run": Reason("a playbook run you started", f"{PRESSED} Run on a skill"),
+    "mac-screens": Reason(
+        "macOS's own screens you asked for: the folder picker and System Settings", "the button you pressed"
+    ),
+    "permission-mode": Reason(
+        "whether you run Claude Code with its permission prompts skipped", f"the Claude Code history switch in {ACCESS}"
+    ),
+    "before_tool": Reason("a step Claude is about to take", HOOKS),
+    "open-thread": Reason("opening your thread in the Shabash app", "your typing /thread"),
+    "bring-main": Reason(
+        "finding the branches your agent brings your default branch into",
+        "pressing Update branches, in each folder you ticked in Setup",
+    ),
+    "team-fetch": Reason(
+        "fetching your teammates' branches, for Team",
+        "pressing Refresh, in each folder you ticked in Setup",
+    ),
+    "team-card": Reason(
+        "a teammate's commits and changed files, and its issue's project, for the card you opened on Team",
+        "your press of a card on Team, in each folder you ticked in Setup",
+    ),
+    "checkout-ai": Reason(
+        "running Shabash's AI steps from a copy of its code", "your running Shabash from a copy of its code"
+    ),
+    "own-steps": Reason("running Shabash's own steps gently in the background", "Shabash itself, for its own work"),
+}
+NO_WHY = "No reason was recorded"  # a line from before every read named one
+# the reason shown as the report's one standing line, never a row each time (Reason.standing): there is one
+STANDING = next(k for k, r in REASONS.items() if r.standing)
+
+# what a line's "kind" can be: one per function of reads.py's that makes it
+TIMES = ("time", "times")
+KINDS = {
+    "look": Kind(
+        "Looked for by name, without opening it",
+        TIMES,
+        "path",
+        "Checking {path} by name",
+        "",
+        False,
+        "Checked these by name, without opening them",
+    ),
+    "read": Kind("Read", TIMES, "file", "Reading {path}", "", True, None),
+    "folder": Kind("Read these files in it", ("file", "files"), "file", "Reading {path}", "", True, None),
+    "run": Kind("Ran {program}", ("run", "runs"), "file", "Running {program}", " in {path}", True, None),
+    "gate": Kind(
+        "Checked whether it's a folder you ticked",
+        TIMES,
+        "file",
+        "Checking {path} is a folder you ticked",
+        "",
+        False,
+        None,
+    ),
+    "list": Kind("Looked through it", TIMES, "file", "Looking through {path}", "", False, None),
+}
+
+
+def did(kind: str, why: str | None, program: str | None, listed: bool) -> str:
+    """What a report row says was done: a program run, looks by name for one folder (in its reason's words when it
+    has its own), a folder with its files read, a listing, a file read or looked for."""
+    k = KINDS[kind]
+    if listed and k.listed:
+        r = REASONS.get(why or "")
+        return (r.checked if r else None) or k.listed
+    return k.did.format(program=program)
+
+
+def doing(kind: str, has_path: bool, program: str | None) -> str:
+    """The live line's words for a look, read or run, the program filled in and {path} left for the page to show
+    as code: a run says the folder it ran in only when it ran in one."""
+    k = KINDS[kind]
+    return (k.doing + (k.where if has_path else "")).replace("{program}", program or "")

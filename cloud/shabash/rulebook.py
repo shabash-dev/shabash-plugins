@@ -1,0 +1,278 @@
+"""Every rule Shabash gives a coding agent, as one record each: how strict it is (its level), the moments it applies
+at, the person's switch it runs under, and where its words live today (Robin, 14 Nov). A hold, a note and a guide page
+read the same rule, so they can't disagree about it: on 14 Nov the 400-line PR size was said three ways in three places,
+first said to Claude Code once its branch was already over, and worded like a safety rule ("Only the person can let one
+PR past the size… Never ask them for it").
+
+  P0  safety and the person's own choices: held, no way past for the agent; the only level worded "never"
+  P1  how work ships: said at the earliest moment it can be met, held until the agent writes why it goes past
+  P2  the craft: said at the moment the work touches it, never held, never sends the agent back at a turn's end
+
+The higher level wins; a team can only make a rule stricter (repo_rules works the same way); the person's own words in
+the chat beat a P1 or P2 rule, never a P0. A level says how strict a rule is once it runs; the person's switch (flags)
+says whether it runs at all. A Status is a fact the notes report (a list's path, how many steps are done), not a rule.
+
+Each hold's refusal and each note carries its rule (held, told: a Said) and opens with its level (tag; Robin, 14 Nov:
+the agent reads how strict a rule is before it reads the order).
+`source` names where each rule's words live now. Imports only the standard library, kinds and agents (where each
+agent's hooks carry a note at an event it lacks), like the hook modules it sits beside."""
+
+from __future__ import annotations
+
+import agents  # where each agent's hooks carry a note at an event it lacks
+from kinds import AGENTS  # the agents Shabash works with, in their one home
+
+LEVELS: tuple[str, ...] = ("P0", "P1", "P2")  # strictest first: a rule earlier here wins over one later
+
+# What each level is, in the words its tag says (tag) and the guide's first page explains (standards/index.md).
+LEVEL_WORDS: dict[str, str] = {"P0": "safety", "P1": "how work ships", "P2": "craft"}
+
+# Each moment, and the hook event (or agent) that can say a rule then.
+EVENT: dict[str, str] = {
+    "chat_start": "SessionStart",
+    "chat_resumed": "SessionStart",  # a chat compacted or resumed: the standing rules go again
+    "compacting": "PreCompact",  # Claude Code about to compact the chat: what its summary keeps
+    "prompt": "UserPromptSubmit",  # each message the person types, a bug reported or "done" said among them
+    "command_typed": "UserPromptSubmit",  # /test, /pr, /merge, /archive (or Codex's $shabash-* skills)
+    "list_made": "PostToolUse",  # the task's to-do list was just written
+    "plan_written": "PostToolUse",  # the thread's spec or plan was saved
+    "step_ticked": "PostToolUse",
+    "file_edited": "PostToolUse",  # by kind of file: a migration, a strings file, a screen
+    "diff_grows": "PostToolUse",  # the branch nears the team's PR size
+    "command": "PreToolUse",  # a commit, push, PR or merge, or a read or edit of a guarded file
+    "pushed": "PostToolUse",  # a push or PR sent to GitHub
+    "merged": "PostToolUse",  # right after a merge the agent made
+    "turn_ends": "Stop",
+    "agent_starts": "SubagentStart",
+    "agent_stops": "SubagentStop",
+    "review": "reviewer",  # the PR reviewer agent (shabash-pr-reviewer.md)
+    "plan_read": "reader",  # the plan reader agent (shabash-plan-reader.md): save_plan's answer asks for it (planread)
+}
+
+
+def event_for(agent: str, moment: str) -> str | None:
+    """The hook event that says a rule at this moment to this agent, or None when this agent has no way to hear it."""
+    ev = EVENT[moment]
+    return agents.get(agent).hook_fallback.get(ev, ev)
+
+
+class _Frozen:
+    """A record no one changes once made, as a frozen dataclass is, without loading dataclasses: the hooks load this
+    module whenever a note or hold is said, and dataclasses added about 7 ms (27 ms cold) to each of those steps
+    (ENGINEERING.md's exception for hook records). Setting a field after it's made raises, as frozen=True did."""
+
+    __slots__ = ()
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"{type(self).__name__} is never changed once made")
+
+    def _set(self, **fields: object) -> None:
+        for name, value in fields.items():
+            object.__setattr__(self, name, value)
+
+
+class Rule(_Frozen):
+    """One rule."""
+
+    __slots__ = ("id", "level", "moments", "says", "source", "held_by", "switch", "agents")
+    id: str
+    level: str
+    moments: tuple[str, ...]
+    says: str
+    source: str
+    held_by: str
+    switch: str
+    agents: tuple[str, ...]
+
+    def __init__(
+        self,
+        id: str,  # stable, never built from its words: "E12" for a standard, "R-…" for the rest
+        level: str,  # one of LEVELS
+        moments: tuple[str, ...],  # keys of EVENT
+        says: str,  # the rule in a few plain words (its full words: source)
+        source: str,  # "module:NAME" where its words live today (a hook module, else a top-level one)
+        held_by: str = "",  # the module whose held() refuses a step for it, if any
+        switch: str = "",  # the person's choice in Settings it runs under (choices.CHOICES), "" when nothing turns it off
+        agents: tuple[str, ...] = AGENTS,  # the agents it's for
+    ) -> None:
+        self._set(id=id, level=level, moments=moments, says=says, source=source)
+        self._set(held_by=held_by, switch=switch, agents=agents)
+
+
+class Status(_Frozen):
+    """A fact a note reports, with no level and no way past; checklist words in it stay fenced (note_text.fence)."""
+
+    __slots__ = ("id", "says", "source")
+    id: str
+    says: str
+    source: str
+
+    def __init__(self, id: str, says: str, source: str) -> None:
+        self._set(id=id, says=says, source=source)
+
+
+# One rule a line: id | level | moments | where its words live | the module that holds it | its switch | its agents
+# (all, or those it's for: claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads (rows()).
+TABLE = """
+R-settings-files | P0 | chat_start command | chatlock:REFUSED | chatlock | - | all | A chat Shabash opened never opens Claude Code's settings files
+R-own-files | P0 | command | before_tool:_choices_change | before_tool | - | all | Shabash's config is the person's
+R-chat-records | P0 | command | before_tool:_choices_change | before_tool | - | all | The person's chat records stay
+R-force-push | P0 | command | historygate:PUSH_REFUSED | historygate | - | all | No force-push: merge
+R-rebase-pushed | P0 | command | historygate:REBASE_REFUSED | historygate | - | all | No rebase of pushed work
+R-bring-in-choice | P0 | command | historygate:CHOSEN | historygate | git_standards | all | Merge or Rebase, as the person chose
+R-merge-checks | P0 | command | mergegate:hold | mergegate | merge_waits | all | A PR merges once its checks pass
+R-merge-admin | P0 | command | mergegate:ADMIN_REFUSED | mergegate | - | all | No merge past GitHub's rules with --admin
+R-merge-routes | P0 | command | mergeroutes:REFUSED | mergeroutes | - | all | Merges and PRs go through gh
+R-who-does-git | P0 | chat_start command | whogate:WHO | whogate | git_standards | all | Who does git, as the person chose
+R-merge-choices | P0 | command | mergestage:held | mergestage | - | all | Merges only where the person allows
+R-commit-checks | P0 | command | commitchecks:held | commitchecks | - | claude,codex,copilot,goose,opencode | The person's checks pass before a commit
+R-main-checks | P0 | command | commitchecks:merge_held | commitchecks | - | claude,codex,copilot,goose,opencode | The person's checks pass before a merge into main
+R-cloud-list | P0 | chat_start | cloudinbox:HOOK_FILE | - | - | claude | A cloud session's list stays outside the repo
+R-repo-never | P0 | list_made | repo_rules:never_told | - | repo_rules | all | A repo's own never answers
+E11 | P0 | file_edited command | standards:RULES | keygate | - | all | Keys stay out of code and logs
+R-pr-size | P1 | list_made plan_written diff_grows command | sizegate:refused | sizegate | git_standards | all | A PR is about the team's size; split what can be split
+R-push-sandbox | P1 | list_made | work_note:PUSH_SANDBOX | - | git_standards | claude | A push the sandbox stops runs with it off, the key left hidden
+R-pr-base-current | P1 | command | gates:inflated_words | sizegate | git_standards | all | A PR's count is its own work: bring its base up first
+R-one-branch | P1 | list_made agent_starts command | threadgate:held | threadgate | git_standards | all | One thread is one branch and one PR
+R-agent-commits | P1 | agent_starts agent_stops command | agentwork:started | threadgate | git_standards | claude | An agent commits in its folder; its chat merges it
+R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | - | all | A recorded thread's list, spec and plan are written by Shabash
+R-plan-first | P1 | command | before_tool:_plan_first | before_tool | design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
+R-merge-order | P1 | command | mergestage:after | mergestage | - | all | A follow-up PR merges after the one it builds on
+R-chat-branch-ready | P1 | command | sessiongate:held | sessiongate | - | all | A chat's branch merges once its threads are in
+R-merge-person | P0 | command | gates:WAITS | mergestage | - | all | A PR into main waits for a person only when it needs one
+R-pr-review | P1 | command review | mergegate:review_ask | mergegate | - | claude | A PR has its review part
+R-name-task | P1 | prompt | work_note:task_note | - | - | all | Work is named as a task with a list
+R-ask-thread | P1 | prompt | work_note:ask_note | - | - | all | Ask which thread a message carries on
+R-read-guides | P1 | prompt | prompt_note:repos_part | - | - | all | Read each repo's guides first
+R-no-git | P1 | prompt | prompt_note:nogit_part | - | git_standards | all | A folder without git: offer git and a private GitHub repo
+R-thread-commands | P1 | command_typed | thread_cmd:note | - | - | all | The thread commands' steps
+R-done-said | P1 | prompt | prompt_note:done_part | - | - | all | When the person says it's done
+R-fix-cause | P1 | prompt step_ticked | fixcheck:fix_note | - | design_checks | all | See a bug's cause before fixing
+R-repo-ships | P1 | list_made file_edited | repo_rules:ship_tail | - | repo_rules | all | How this repo ships
+R-branch-current | P1 | list_made step_ticked turn_ends | gitwho:keep_current_now | - | git_standards | all | Merge the base in
+R-notes-back | P1 | turn_ends | notes_left:at_stop | - | checklist_notes | all | A note the turn went past is sent back once
+R-stop-jobs | P1 | step_ticked turn_ends | cleanup_ask:clean_up | - | - | all | Stop what you started
+R-merge-agents | P1 | turn_ends | stop_sends:merge_agents | - | git_standards | claude | Agents' work joins the thread
+R-asks-done | P1 | turn_ends | design_checks:asks_at_stop | - | keep_going | all | Each thing asked was done
+R-keep-going | P1 | turn_ends | stop_sends:keep_going | - | keep_going | all | Carry on with the list
+R-work-copies | P1 | merged | gitwho:AFTER_MERGE | - | git_standards | all | Remove a merged branch's work copies and the branch
+R-pr-receipt | P1 | pushed | pr_receipt:main | - | pr_receipts | all | PRs carry Shabash's receipt
+R-issue-key | P1 | pushed | issuenote:linked_note | - | checklist_notes | all | A linked chat's PRs name its issue
+R-issue-ask | P2 | pushed | issuenote:ask | - | checklist_notes | all | A chat's agent suggests its issue
+R-day-chat | P1 | prompt | day_start:moving_on_note | - | - | claude | Start of day answers its questions
+R-early-commit | P1 | pushed | after_tool:early | - | - | all | Commit once the list's steps are done
+R-record-true | P1 | pushed | thread_moments:after_commit | - | - | all | A thread's record says what was built
+R-migration-applied | P1 | file_edited turn_ends | after_tool:migration_moment | - | repo_rules | all | Apply a migration with it
+R-new-shortcuts | P1 | command | qualitygate:held | qualitygate | design_checks | all | A commit adds no known shortcut
+R-waits-end | P2 | command | fixcheck:wait_note | - | design_checks | all | A background wait has a limit
+R-compact-keeps | P1 | compacting | compact_note:ALWAYS | - | checklist_notes | claude | A compaction keeps each thread's files and the person's decisions
+R-lean-chat | P2 | prompt | prompt_note:lookups_part | - | - | all | Broad searches and screenshot checks in a subagent, short tool output
+"""
+
+
+def _none(cell: str) -> str:
+    """A table cell, "" for "-"."""
+    return "" if cell == "-" else cell
+
+
+def rows(table: str) -> tuple[Rule, ...]:
+    """TABLE's lines as records."""
+    out = []
+    for line in table.strip().splitlines():
+        id, level, moments, source, held, switch, who, says = (c.strip() for c in line.split(" | "))
+        out.append(
+            Rule(
+                id,
+                level,
+                tuple(moments.split()),
+                says,
+                source,
+                _none(held),
+                _none(switch),
+                AGENTS if who == "all" else tuple(who.split(",")),
+            )
+        )
+    return tuple(out)
+
+
+RULES = rows(TABLE)
+
+# The standards (standards/*.md), by id; their words live in the guide's pages (standards_text.PAGES). review.md's
+# rules (E37 to E46) bind the reviewer agent; the rest are said when the plan is written or the work touches them.
+_STD = {
+    "P1": "E2 E7 E9 E10 E12 E15 E21 E23 E37 E38 E39 E40 E41 E42 E43 E44 E45 E46 E53 E54 E58",
+    "P2": "E1 E3 E4 E5 E6 E8 E13 E14 E16 E17 E18 E19 E20 E22 E24 E25 E26 E27 E28 E29 E30 E31 E32 E33 E34 E35 E36 "
+    "E47 E48 E49 E50 E51 E52 E55 E56 E57",
+}
+_REVIEW = {f"E{n}" for n in range(37, 47)}
+
+
+def _standard(id: str, level: str) -> Rule:
+    review = id in _REVIEW
+    moments = ("review",) if review else ("plan_written", "file_edited")
+    return Rule(id, level, moments, "", "standards:RULES", "", "design_checks", ("claude",) if review else AGENTS)
+
+
+STANDARDS = tuple(_standard(i, lv) for lv, ids in _STD.items() for i in ids.split())
+
+STATUS = (
+    Status("S-list", "This work's list, how many steps are done and the next one", "work_note:work_context"),
+    Status("S-stage", "Where the row stands: in progress, in review, its PR", "nextmove:said"),
+    Status("S-task", "This session's task and its id", "work_note:task_note"),
+    Status("S-threads", "The repo's open threads, most recently active first", "work_note:ask_note"),
+    Status("S-branch", "This task's branch, when it isn't the one checked out", "chat_branch:task_branch_note"),
+)
+
+
+def every() -> tuple[Rule, ...]:
+    """Every rule: the notes' and holds', then the standards'."""
+    return RULES + STANDARDS
+
+
+BY_ID: dict[str, Rule] = {r.id: r for r in every()}
+
+
+SHABASH = "Shabash: "  # how a note opened before it said its level: the tag takes its place (tag)
+
+
+def _tag(level: str) -> str:
+    return f"Shabash ({level}, {LEVEL_WORDS[level]}): "
+
+
+def tag(rule: Rule) -> str:
+    """The words a hold or note opens with: who says it and how strict it is, "Shabash (P1, how work ships): "."""
+    return _tag(rule.level)
+
+
+TAGS = tuple(_tag(level) for level in LEVEL_WORDS)  # every level's tag: what a Stop send opens with (turns.person_turn)
+
+
+class Said(str):
+    """A hold's or note's words as the agent is told them, opening with their rule's level (tag), carrying the rule
+    (.rule). A gate returns one for each refusal, so its type names the rule: a plain string returned in its place
+    fails mypy (lint). Words that open with "Shabash: " have the tag in its place, so it's said once."""
+
+    rule: Rule
+
+    def __new__(cls, rule: Rule, words: str) -> Said:
+        said = super().__new__(cls, tag(rule) + (words[len(SHABASH) :] if words.startswith(SHABASH) else words))
+        said.rule = rule
+        return said
+
+
+def held(id: str, words: str) -> Said:
+    """Words a hold refuses a step with, for the rule with this id. An id the rulebook doesn't have raises KeyError:
+    each hold's tests reach it."""
+    return Said(BY_ID[id], words)
+
+
+def told(id: str, words: str) -> Said:
+    """Words a note tells an agent, for the rule with this id: the same Said as a hold's (held), so each level is
+    worded in one place for both."""
+    return Said(BY_ID[id], words)
+
+
+def named(id: str, words: str) -> Said:
+    """Words a sender passes on with this rule, unless they already name their own: keep going passes on the clean-up
+    ask (R-stop-jobs) among its own sends."""
+    return words if isinstance(words, Said) else told(id, words)

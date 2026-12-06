@@ -1,0 +1,308 @@
+"""A fix that removes a problem's cause, not one that hides its symptom (the design_checks switch; Robin, 8 Oct;
+company/research/engineering-decisions-2026-10-08.md). Four moments, all instructions Claude reads, never a rule:
+
+  a prompt that reports something broken   the note asks for two steps first on the to-do list: the cause as seen,
+                                           and what the fix changes and how it holds for people at ten times the scale
+  the fix step ticked                      the diff is read for what can hide a symptom (a time limit or retry, an
+                                           error caught and dropped, a new on/off flag, a test's expectation changed)
+                                           and Claude is asked about each, once per list; a fix about speed or size is
+                                           asked for its numbers, and a fix to code with no test for one that fails
+                                           on the cause, only when the list's steps or the diff show it applies
+  a wait started in the background         Claude is asked to run its check once now and give it a limit, once per
+                                           command (a check that can never pass waits forever without a word)
+  a list written, and each Stop             a "You:" step that only waits for the person to see, report or try
+                                           something (a bug "next time it happens", "check it in the app") is sent
+                                           back once, with what to do instead: look or test yourself, or make the
+                                           program record that path (Robin, 9 Oct)
+
+On 8 Oct All threads froze: a read that never answered left the page's "a read is out" flag on, and every check
+skipped. The first fix called the read off after a time limit (13b95c0); the cause was slow GitHub work sharing one
+read and one flag with fast local changes (7dee498). Asking a model to do better barely changes it (METR, June 2025);
+a check at a set moment does, so this asks at set moments and stays quiet otherwise.
+
+Hook-only: imports nothing outside the standard library but the modules the hooks carry (flags, levers, checklist)."""
+
+from __future__ import annotations
+
+import os, re
+
+import levers, own  # the product's counts; what this looks at, reads and runs, and why (copies of the engine's)
+
+TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
+
+if TYPE_CHECKING:
+    from session_types import Event
+    from rulebook import Said  # a note's words and their rule
+
+    from records import ListFile
+
+# the two steps' openings, as the note asks Claude to write them and as the tick check finds them
+CAUSE_STEP = "Cause, seen in:"
+FIX_STEP = "The fix removes the cause:"
+CAUSE_LINE = "Cause:"  # the line under the ticked cause step that says what it was (checklist.step_line)
+# the uses a fix is tested against, for any project (Robin, 8 Oct: "don't overfit to my data"): the conditions that
+# turned 8 Oct's freeze from rare to certain, said the way they apply to any code
+SCALE_CASES = "ten times the data, users or files, a slow or failing network, a run of hours, and several processes or agents at once"
+
+# a message that reports something broken: what people write when a thing misbehaves, not when they ask for new work
+BROKEN = re.compile(
+    r"\b(froze|freez\w*|frozen|crash\w*|broken|breaks|bug|bugs|buggy|regress\w*|hangs?|hanging|stuck|"
+    r"(doesn't|does not|didn't|did not|isn't|is not|won't|wasn't|aren't|can't|cannot) (work|load|show|open|close|"
+    r"update|save|sort|start|finish|appear|answer|run|refresh)\w*|"
+    r"not (working|loading|showing|updating|closing|saving)|never (shows?|loads?|appears?|answers?|closes?|updates?|"
+    r"finish\w*|ends?)|stopped (working|showing|loading)|error|errors|fails?|failing|failed|"
+    r"why (did|does|is|isn't|doesn't) (it|this|that)|still (shows?|says?|sees?|see|gets?|can)|"
+    # how people report a fault without those words (eval, 9 Oct: half the harder cases' reports missed the list
+    # above): too slow, wrong, missing, twice, stale, a complaint
+    r"slow\w*|takes? (forever|ages|too long)|times? out|timed out|timeouts|wrong|incorrect|missing|"
+    r"duplicat\w*|twice|(two|three) times|stale|spamm\w*|complain\w*|strange|weird|can't be right|"
+    r"keeps? (getting|showing|failing|saying)|never (arrived|received|got|came|sent)|went quiet|unhappy)\b",
+    re.I,
+)
+
+
+# text Claude Code hands on as a prompt that the person didn't type: another session's report (as the hook gets it,
+# `<agent-message from=…>`, and as the chat shows it), a background job's notice, a skill's body (13 Nov: an agent's
+# hand-back was read as a bug report, and every job's "completed (exit code 0)" as the person saying it's done)
+NOT_TYPED = (
+    "Another Claude session sent a message",
+    "<agent-message",
+    "<task-notification>",
+    "Base directory for this skill",
+    "<hook_prompt",  # Codex: a Stop hook's send-on, put back into the chat as a message (its session files)
+    "<skill",  # Codex: a skill's body, the same way
+)
+
+
+def typed(prompt: object) -> bool:
+    """Whether the person typed this prompt: not one of the texts Claude Code hands on as one (NOT_TYPED)."""
+    return not str(prompt or "").lstrip().startswith(NOT_TYPED)
+
+
+def asks_for_fix(prompt: object) -> bool:
+    """Whether a prompt reports something broken."""
+    p = str(prompt or "").lstrip()
+    return typed(p) and bool(BROKEN.search(p[: levers.FIX_PROMPT_READ_CHARS]))
+
+
+def two_steps(on_a_list: bool) -> str:
+    """Where a note's two steps go: first among the open ones of the session's task's list, or opening its list."""
+    return (
+        "put two steps first among its to-do list's open steps" if on_a_list else "open its to-do list with two steps"
+    )
+
+
+def fix_note(on_a_list: bool) -> Said:
+    """What Claude is told with a prompt that reports something broken. on_a_list: the session's task has a list."""
+    import rulebook
+
+    return rulebook.told(
+        "R-fix-cause",
+        (
+            f"Shabash: if this message reports something broken, {two_steps(on_a_list)}: `{CAUSE_STEP} <the log line, command output or "
+            "screen that shows it>`, ticked once you've looked at the running thing, not reasoned your way to a likely "
+            f"cause, with a line under it `{CAUSE_LINE} <what the cause was>`; and `{FIX_STEP} <what it changes, and how it holds with {SCALE_CASES}>`. A time limit, a retry or a "
+            "caught error that only hides the symptom can stay as a backstop beside the fix, not in its place. If the "
+            "cause can't be seen running now (it happened earlier and left no trace), the next step is making it seen: "
+            "reproduce it yourself, or make the program record what happens on that path, not a step that waits for the "
+            "person to see it again and tell you. Don't mention this note unless asked."
+        ),
+    )
+
+
+def noted_path(home: str, sid: str) -> str:
+    """The task this session was last given the fix note for ("" before it named one)."""
+    return os.path.join(home, "fixnote", sid)
+
+
+def note_due(home: str, sid: str, task: str) -> bool:
+    """Whether the fix note goes with this prompt: once per task in a session, so it's read, not tuned out. Writes the
+    marker when it does."""
+    p = noted_path(home, sid)
+    try:
+        with own.open_text(p) as fh:
+            if fh.read() == task:
+                return False
+    except OSError:  # never noted in this session: the usual case
+        pass
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w") as fh:
+        fh.write(task)
+    return True
+
+
+# ---------- what in a diff can hide a symptom (shortcut_lines.py, tools/shortcuts.py) ----------
+
+# each kind of line, what the note calls it, and the pattern over an added line (or, for tests, a changed one)
+TIME_LIMIT = re.compile(
+    # not a shortcut: the pattern that finds one
+    r"\b(setTimeout|AbortController|AbortSignal\.timeout|wait_for|Promise\.race)\b|\.abort\(|"
+    r"\b(time|asyncio)\.sleep\(|\bsleep\s+\d|\b\w*(retry|retries|backoff)\w*\s*(\(|=[^=]|:)",
+    re.I,
+)
+# where code is: prose, pages and data name these words without doing them
+CODE_FILE = re.compile(r"\.(py|js|mjs|cjs|jsx|ts|tsx|go|rb|java|kt|swift|rs|sh|cs|php|c|cc|cpp|h|m|scala|ex|exs)$")
+COMMENT = re.compile(r"^\s*(#|//|/?\*)")
+# a literal: a string, a number, true/false/none. Two assertions alike but for their literals are one assertion whose
+# expected value changed; anything else (a renamed call, a new argument) is the test following the code
+LITERAL = re.compile(
+    r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`[^`]*`|\b\d+(?:\.\d+)?\b|\b(?:True|False|None|true|false|null|undefined)\b"
+)
+
+
+# each optional part carries the spaces after it, so no two runs of spaces sit side by side to split a long run between
+# a handler that drops the error with no comment saying why (ENGINEERING.md §7): Python's `except …: pass`,
+# JavaScript's empty catch, a promise's catch that returns nothing
+DROPPED_PY = re.compile(r"^\s*except\b[^:#]*:\s*(?:(pass)\s*)?$")
+PASS_PY = re.compile(r"^\s*pass\s*$")
+DROPPED_JS = re.compile(
+    r"\bcatch\s*(?:(\([^)]*\))\s*)?\{\s*\}|\.catch\(\s*\(\s*(?:\w+\s*)?\)\s*=>\s*(\{\s*\}|null|undefined|0|false)\s*\)"
+)
+# a new on/off flag: a name for something in progress or to be skipped, given true or false (the lookahead finds the
+# word once, so a long name isn't tried again from each place the word could start)
+FLAG = re.compile(
+    r"^\s*(?:(?:let|var|const)\s*)?(?:this\.|self\.)?_?((?=[A-Za-z_]*?(?:busy|pending|loading|inflight|in_flight|fetching|"
+    r"reading|running|waiting|locked|skip|ignore|suppress))[A-Za-z_]*)\s*=\s*(true|false|True|False)\s*(?:;\s*)?(#.*|//.*)?$",
+    re.I,
+)
+TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+KINDS = {
+    "time": "a time limit, retry or sleep",
+    "dropped": "an error caught and dropped",
+    "flag": "a new on/off flag",
+    "test": "a test's expected value changed",
+}
+
+
+def new_path(header: str) -> str:
+    """The file a diff's `+++ b/path` line names, "" when the change deletes it."""
+    p = header[4:].strip()
+    return "" if p == "/dev/null" else (p[2:] if p.startswith("b/") else p)
+
+
+def hides(text: str, prev: str) -> list[tuple[str, int]]:
+    """[(kind, lines back)] for what a line of code (not a test, not a comment) can hide a symptom with: a time limit
+    or retry, an error dropped, a new on/off flag. prev is the line before it, for Python's `except …:` then `pass`,
+    which is named at the `except` (1 line back). Also read by tools/shortcuts.py over the whole repo."""
+    out: list[tuple[str, int]] = []
+    if TIME_LIMIT.search(text):
+        out.append(("time", 0))
+    js = DROPPED_JS.search(text)
+    if (js and "//" not in text[js.end() :]) or (DROPPED_PY.match(text) and text.rstrip().endswith("pass")):
+        out.append(("dropped", 0))
+    elif PASS_PY.match(text) and DROPPED_PY.match(prev):
+        out.append(("dropped", 1))
+    if FLAG.match(text):
+        out.append(("flag", 0))
+    return out
+
+
+def marks(home: str, kind: str, sid: str) -> list[str]:
+    """The keys a note of this kind already went out for in this session (once)."""
+    try:
+        with own.open_text(os.path.join(home, kind, sid)) as fh:
+            sent: list[str] = fh.read().split("\n")
+        return sent
+    except OSError:  # nothing of this kind said in this session yet: the usual case
+        return []
+
+
+def once(home: str, kind: str, sid: str, key: str) -> bool:
+    """Whether a note of this kind goes out for key (a list, a task) in this session: once each, so it's read, not
+    tuned out. Marks it in ~/.shabash/<kind>/<session> when it does."""
+    if key in marks(home, kind, sid):
+        return False
+    p = os.path.join(home, kind, sid)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "a") as fh:
+        fh.write(key + "\n")
+    return True
+
+
+def _code(s: str) -> str:
+    return "`" + s.replace("`", "'")[:160] + "`"
+
+
+def _tool_input(e: Event) -> dict[str, object]:
+    """The tool call's input, {} when the event has none."""
+    inp = e.get("tool_input")
+    return inp if isinstance(inp, dict) else {}
+
+
+# ---------- what a hold waiting for the list says is open ----------
+
+
+def still_open(c: ListFile | None) -> str:
+    """What a hold waiting for the thread's list to be finished tells its agent: what's still open
+    (checklist.left_said, by the steps' flags: Shabash's own steps never hold it), then the asks taken off without a
+    tick, each by its ID (chat_branch.dropped_line), and that the person's `Test (you):` checks hold nothing. "" when
+    nothing is."""
+    import chat_branch, checklist
+
+    shown = checklist.left_said({**c, "dropped": []} if c else None)  # the dropped ones are said apart, by their IDs
+    gone = chat_branch.dropped_line(c) if c else ""
+    if not shown and not gone:
+        return ""
+    # an unrecorded list's agent has no helper (agentio.helper_ready): it settles a step on the list itself
+    settle = "with add_decision" if c and c.get("recorded") else "on the list, ticked as Not doing with a Why: line"
+    return (
+        f"Still open: {shown}. Finish each, or settle it {settle}; a question is the person's to answer. "
+        if shown
+        else "Nothing else is open. "
+    ) + f"{gone}The person's `Test (you):` checks don't hold it."
+
+
+# ---------- a wait started in the background ----------
+
+# a command that waits until something is true: a shell loop that sleeps between checks, or `watch`. A build or a test
+# run in the background ends by itself and is left alone
+WAIT_LOOP = re.compile(r"\b(while|until)\b.*?\bdo\b.*?\bsleep\b|\bwatch\s+-n\b", re.S)
+
+
+def waits(e: Event) -> str | None:
+    """The command of a wait this tool call started in the background: a background Bash command, or a Monitor watch,
+    that loops until something is true. None for anything else."""
+    inp = _tool_input(e)
+    cmd = str(inp.get("command") or "")
+    tool = e.get("tool_name")
+    background = tool == "Monitor" or (tool == "Bash" and bool(inp.get("run_in_background")))
+    return cmd if background and WAIT_LOOP.search(cmd) else None
+
+
+def wait_note() -> Said:
+    """What Claude is told when it starts a wait (9 Oct: a wait for "no sort running" grepped `ps` for a word in its
+    own command line, so it found itself and waited until Robin asked)."""
+    import rulebook
+
+    return rulebook.told(
+        "R-waits-end",
+        (
+            "Shabash: this waits in the background until something is true. Run its check once now, on its own, and say "
+            "what it shows: a check that can't pass (a `ps | grep` that finds its own command line, a file nothing "
+            "writes, a wrong path) waits forever without a word. Give it a limit after which it stops and says what it "
+            "last saw. Don't mention this note unless asked."
+        ),
+    )
+
+
+def on_wait(e: Event, home: str, sid: str) -> str | None:
+    """After a tool call: when it started a wait, the note for Claude (wait_note), once per command in a session."""
+    cmd = waits(e)
+    if not (cmd and sid):
+        return None
+    import hashlib
+
+    p = os.path.join(home, "waitnote", sid)
+    key = hashlib.sha1(cmd.encode()).hexdigest()[:16]
+    try:
+        with own.open_text(p) as fh:
+            if key in fh.read().split():
+                return None
+    except OSError:  # no wait asked about in this session yet: the usual case
+        pass
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "a") as fh:
+        fh.write(key + "\n")
+    return wait_note()

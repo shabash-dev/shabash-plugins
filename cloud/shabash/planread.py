@@ -1,0 +1,242 @@
+"""A typed thread's plan reader in its log (docs/THREAD-RECORD.md step 5, P3): Shabash's agent `shabash-plan-reader`, which
+reads a thread's spec and plan with nothing else to go on and says back what each step means.
+
+- SubagentStart (started): with Plan checks on, a reader that starts in a chat on a typed thread with a saved plan is
+  told the two files to read, and a `reading` line keeps which plan (its `plan` line's n) and which reader (Claude
+  Code's agent_id for it). A plan already read, or no plan, is said to it instead, and nothing is written.
+- SubagentStop (finished): the reader whose agent_id a `reading` line of one of its chat's threads holds ends, and a
+  `read` line keeps what it made of that plan (said): `clear`, `unclear` or `none`, and by ID each ask or part it
+  couldn't restate or met a word it didn't know in. Never a word of the reader's, or of the plan's.
+
+The return is read only from what the hook is given (SubagentStop's last_assistant_message: the text of the reader's
+final answer, code.claude.com/docs/en/hooks.md, "SubagentStop input"), never from a transcript or any other file of
+the person's. Nothing is matched by time or by words: the start and the return are joined on agent_id, and a place
+the reader names is read by its ID (S<n>, the spec's step of ask R<n>) or its heading, in the format its own file
+fixes (plugin/agents/shabash-plan-reader.md):
+
+  S1: <what will be different, at most 12 words>
+  S2: can't restate
+  Word: "<the word>" (S2)
+  Word: "<the word>" (Design)
+
+- save_plan's answer (asked): ends with ASK, the one sentence that has the chat start the reader, while the plan just
+  saved is due a read (threadrecord.read_due), Plan checks is on and the agent runs the reader.
+
+Claude Code's only: Codex's, Cursor's and Grok Build's profiles say they run no reader (hook_fallback["reader"],
+read through rulebook's `plan_read` moment): the reader's file is in Claude Code's agents folder, and Codex and Cursor
+send no SubagentStart Shabash hears, so no `reading` line is there to join."""
+
+from __future__ import annotations
+
+import re
+
+import agentio, base, chat_marks, checklist, flags, rulebook, threadlog, threadrecord
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Callable, Optional
+
+    import kinds
+    from session_types import Event
+
+NAME = "shabash-plan-reader"  # its frontmatter's name: Claude Code's agent_type for it
+SWITCH = "design_checks"  # Plan checks, in Settings → Git and checks
+NO_PLAN = 'Shabash: this chat\'s thread has no saved plan. Answer "No plan." and stop.'
+ALREADY = 'Shabash: this plan was read already. Answer "Read already." and stop.'
+# the end of save_plan's answer when the plan just saved is due a read (asked): the one place these words live
+ASK = (
+    f"Now start the {NAME} agent and wait for it. Where it restates an ask wrongly or names a line, reword that and "
+    "call save_plan again."
+)
+# each heading a reader may name (its file's `Word` line), as the part of kinds.PLAN_PARTS it is, and the parts each
+# kind of work's spec and plan have (threadfiles: a change's Design and Review Focus, a fix's Cause and Fix)
+HEADINGS: dict[str, kinds.PlanPart] = {
+    "design": "design",
+    "review focus": "focus",
+    "cause": "cause",
+    "fix": "fix",
+    "testing": "testing",
+}
+PARTS: dict[str, tuple[kinds.PlanPart, ...]] = {"change": ("design", "focus", "testing"), "fix": ("cause", "fix", "testing")}  # fmt: skip
+CANT = "can't restate"
+# a line of the reader's format (S1: ..., Word: ...), with the plain marks a model adds to a label: a `- ` or `* `
+# bullet, and `**` bold around the label, its colon in or out
+LINE = re.compile(r"(?:[-*]\s+)?(?:\*\*)?(S\d+|Word)(?:\*\*)?:(?:\*\*)?(.*)")  # its words: group 2, stripped
+# a line that starts like one (S1, Word) but isn't one: the answer is out of its format
+LABELLED = re.compile(r"(?:[-*]\s+)?(?:\*\*)?(?:S\d+|Word)\b")
+
+
+def runs_reader(agent: str) -> bool:
+    """Whether this agent runs Shabash's plan reader: its profile doesn't say it has none (hook_fallback["reader"])."""
+    return rulebook.event_for(agent, "plan_read") is not None
+
+
+def is_reader(e: Event) -> bool:
+    """Whether the agent of a SubagentStart or SubagentStop is Shabash's plan reader, in an agent that runs one."""
+    return e.get("agent_type") == NAME and runs_reader(agentio.profile(e).id)
+
+
+def asked(record: threadrecord.Record, agent: str, home: str) -> str:
+    """What save_plan's answer ends with for the chat to start the reader (ASK, after a space), from the record as the
+    log holds it once the plan is saved, so the plan just saved is its last: while that plan is due a read
+    (threadrecord.read_due: a plan saved in answer to an unclear read isn't), Plan checks is on and agent runs the
+    reader. Else nothing."""
+    due = runs_reader(agent) and flags.person_on(SWITCH, home) and threadrecord.read_due(record)
+    return f" {ASK}" if due else ""
+
+
+def _place(where: str, record: threadrecord.Record) -> Optional[threadlog.Unclear]:
+    """A place the reader named, by its ID: an ask of the record (S2 is R2) or a part this thread's plan has; None
+    for one it hasn't (an S number past its asks, a heading of another kind of work)."""
+    n = threadlog.number(where, "S")
+    if n is not None:
+        rid = f"R{n}"
+        return {"ask": rid} if any(a["id"] == rid for a in record["asks"]) else None
+    part = HEADINGS.get(where.lower())
+    return {"part": part} if part and part in PARTS.get(record["work"] or "", ()) else None
+
+
+def _word(words: str) -> Optional[str]:
+    """Where a `Word:` line's words (`"<the word>" (<where>)`) say the word is, as a place _place can read: `S<n>` or a
+    heading of HEADINGS; None for words out of that form or a place in no other form (`S2, Design`, `Intro`)."""
+    head, _, where = words.removesuffix(")").rpartition("(")
+    where = where.strip()
+    if not (words.endswith(")") and head.strip() and where):
+        return None
+    return where if threadlog.number(where, "S") is not None or where.lower() in HEADINGS else None
+
+
+def _cant(words: str) -> bool:
+    """Whether an S line's words say the reader couldn't restate its step, in any case, a curly apostrophe or a stop
+    at the end included."""
+    return words.replace("\u2019", "'").rstrip(".").strip().lower() == CANT
+
+
+def answer(text: str) -> list[str]:
+    """The lines of a reader's return that are its answer, as said reads them: each line, stripped, from the first
+    that starts like one of its format (S1, Word) on, with no empty one. A lead-in before it (the model's own words, or
+    a block Claude Code puts before an agent's summary, as `<tools-used-before-summary>Read</tools-used-before-summary>`)
+    is passed over; a return with no such line is all answer, in another format."""
+    lines = [s.strip() for s in text.splitlines() if s.strip()]
+    first = next((i for i, line in enumerate(lines) if LABELLED.match(line)), 0)
+    return lines[first:]
+
+
+def said(text: str, record: threadrecord.Record) -> tuple[kinds.ReadResult, list[threadlog.Unclear]]:
+    """What a reader's answer says of the plan, by the record's IDs: (unclear, each place named, in the order said,
+    each once) when a line says it couldn't restate an ask or names a word it would have to guess; (clear, []) when
+    it restated every open ask and every line after the first of its format is one of its format's; else (none, []):
+    an answer cut short, empty, or in another format (a person's own agent of that name, "Read already.", "No plan."),
+    never counted as clear. Lines before the first of its format (a lead-in) are passed over, and so is a line naming
+    an ask or a part the plan doesn't have. A line that starts like one of its format but can't be read (a `Word:`
+    line whose place is in no form it gives, `S1` with no colon) makes the whole answer none, fails closed, whatever
+    else it says. No word of the answer is kept."""
+    named: list[threadlog.Unclear] = []
+    restated: set[str] = set()
+    other = False
+    for line in answer(text):
+        m = LINE.fullmatch(line)
+        if m is None:
+            if LABELLED.match(line):
+                return "none", []  # starts like a line of the format and isn't one
+            other = True  # prose after the first line is out of the format
+            continue
+        label, words = m.group(1), m.group(2).strip()
+        step = label != "Word"
+        where = label if step else _word(words)
+        if not words or where is None:
+            return "none", []
+        place = _place(where, record)
+        if place is None:
+            continue
+        if step and not _cant(words):
+            if "ask" in place:
+                restated.add(place["ask"])
+            continue
+        place["why"] = "restate" if step else "word"
+        if place not in named:
+            named.append(place)
+    if named:
+        return "unclear", named
+    open_asks = {a["id"] for a in record["asks"] if a["state"] not in ("done", "closed")}
+    return ("clear", []) if restated and not other and open_asks <= restated else ("none", [])
+
+
+def _record(home: str, tid: Optional[str]) -> Optional[threadrecord.Record]:
+    """Thread tid's record from its log; None for no thread, an old one, or a log that can't be read (said in
+    errors.log)."""
+    try:
+        log = threadlog.read(home, tid) if tid else []
+    except OSError:
+        base.log_failure(f"planread: thread {tid}'s log")
+        return None
+    return threadrecord.fold(log) if threadrecord.typed(log) else None
+
+
+def _write(home: str, tid: str, make: Callable[[threadrecord.Record], Optional[threadlog.Event]]) -> None:
+    """A line made from the thread's record as its log is once this writer holds it (threadlog.append_made), so two
+    readers starting or ending at once each decide from the other's line. One that can't be written is said in
+    errors.log: the reader goes on, and its plan reads as unread."""
+    try:
+        threadlog.append_made(home, tid, lambda log: make(threadrecord.fold(threadlog.events(log))))
+    except (OSError, ValueError):
+        base.log_failure(f"planread: thread {tid}'s log")
+
+
+def started(e: Event, home: str) -> Optional[str]:
+    """SubagentStart, for the reader (is_reader): what it is told before its first step, or None with Plan checks off
+    (no word, no line). On a typed thread with a saved plan the chat is on now, the two files' paths, and a `reading`
+    line for that plan, the last saved, unless this reader has one for it (Claude Code starts a resumed reader
+    again); a plan already read, or none, is said instead and nothing is written."""
+    if not flags.person_on(SWITCH, home):
+        return None
+    sid, agent = agentio.session_id(e), str(e.get("agent_id") or "")
+    now = chat_marks.current_task(home, sid)
+    tid = now[1] if now else None
+    record = _record(home, tid)
+    c = checklist.by_id(tid) if tid and record and record["plans"] else None
+    if not (tid and record and c):
+        return NO_PLAN
+    if any(r["plan"] == record["plans"][-1] for r in record["reads"]):
+        return ALREADY
+
+    def reading(now: threadrecord.Record) -> Optional[threadlog.Event]:
+        n = now["plans"][-1]
+        if any(r["plan"] == n for r in now["reads"]) or any(u["agent"] == agent and u["plan"] == n for u in now["unanswered"]):  # fmt: skip
+            return None
+        return {"by": threadlog.SHABASH, "kind": "reading", "plan": n, "agent": agent, "sid": sid}
+
+    _write(home, tid, reading)
+    spec, plan = checklist.doc_paths(c["path"])
+    return f"Shabash: read only these two files: {spec} and {plan}."
+
+
+def finished(e: Event, home: str) -> None:
+    """SubagentStop, for the reader (is_reader): the `read` line for the `reading` line that holds its agent_id, in
+    whichever of this chat's threads has it (the chat may have moved on since it started), from its final answer
+    alone (said). None for a reader no `reading` line holds (started with Plan checks off, with no plan, or by an
+    agent that sends no SubagentStart), and none again for one that already has its `read` line."""
+    sid, agent = agentio.session_id(e), str(e.get("agent_id") or "")
+    text = str(e.get("last_assistant_message") or "")
+    for _, tid in reversed(chat_marks.session_tasks(home, sid) if sid else []):
+        record = _record(home, tid)
+        if tid and record and _open(record, agent):
+
+            def read(now: threadrecord.Record) -> Optional[threadlog.Event]:
+                start = _open(now, agent)
+                if start is None:
+                    return None
+                found, unclear = said(text, now)
+                line: threadlog.Event = {"by": threadlog.SHABASH, "kind": "read", "plan": start["plan"], "agent": agent, "found": found}  # fmt: skip
+                if unclear:
+                    line["unclear"] = unclear
+                return line
+
+            _write(home, tid, read)
+            return
+
+
+def _open(record: threadrecord.Record, agent: str) -> Optional[threadlog.Event]:
+    """The reader's latest `reading` line in this record with no `read` line yet, by its agent's ID (a reader resumed
+    for a later plan answers for that one); None for none."""
+    return next((u for u in reversed(record["unanswered"]) if u["agent"] == agent), None)

@@ -1,0 +1,496 @@
+"""How each repo ships, as one record of answers at four levels (docs/HOW-EACH-REPO-SHIPS.md, piece 1; Robin, 9 Oct).
+
+  company  the first admin's answers: lines Claude never crosses, compliance, the tracker (~/.shabash/ship/company.json
+           for now; the setup screens move it to the team record)
+  repo     the first person to set the repo up: how code reaches main, the checks, what done means
+           (<repo>/.shabash/repo.json, "answers"), changed like any file in the repo, through a commit or PR
+  part     a folder of the repo that ships on its own (apps/web, mobile/, infra/): the same file's "parts"
+  person   each person: how far Claude goes for them, what they can run, how they like to work
+           (~/.shabash/ship/person.json), saved at once
+
+A lower level can only make an answer stricter, never looser: each answer says what stricter means (STRICTER). merged()
+reads all four and says where each answer came from; save() writes one level and refuses an answer looser than the
+levels above it, saying which one. Answers Shabash doesn't know yet are kept as they are and passed through, so an
+answer added in a later version, or written by hand, is never lost.
+
+Never reads a key or token (trust rule 2): "I can apply migrations" is the person's answer, not a check.
+"""
+
+from __future__ import annotations
+from base import ValueProblem  # a failure whose words are for the person (base.Problem)
+from base import listed, obj
+
+import datetime, json, os
+
+TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing; mypy reads it as True
+
+if TYPE_CHECKING:
+    from typing import Mapping
+
+    from records import MergedRules, RuleRefused, RulesSaved, ShipTail
+
+import flags  # the data folder: the hooks carry a copy of this module (plugin/hooks), and of flags, but not common
+import gitwho  # LAST_STEP: the merge step in the words every list uses (copied beside the hooks too)
+import reads  # what's read and why (copied beside the hooks too)
+import own  # Shabash's own files, never recorded (copied beside the hooks too)
+
+LEVELS = ("company", "repo", "part", "person")  # top first: each is only ever stricter than the ones before it
+
+# what stricter means for each answer the plan names (the doc "How each repo ships", "The questions setup asks"):
+#   more   a list that can only grow (more lines Claude never crosses, more checks)
+#   fewer  a list that can only shrink (fewer things Claude may run)
+#   later  one of an order that can only move later (done means checked in production, not merged)
+#   less   one of an order that can only move earlier (Claude goes as far as commit, not merge)
+#   lower  a number that can only go down (a smaller PR size)
+#   yes    a yes once said can't be turned back to no (risky changes go in steps)
+#   no     a no once said can't be turned back to yes (no approving your own PR)
+#   fixed  set once by the highest level that answers; a lower level can only repeat it
+#   note   words, kept from every level, top first
+STRICTER: dict[str, tuple[str, tuple[str, ...]]] = {
+    # company
+    "never": ("more", ("production_data", "production_deploys", "shared_db_migrations", "read_secrets")),
+    "self_approve": ("no", ()),
+    "self_deploy": ("no", ()),
+    "compliance": ("more", ("soc2", "iso27001", "pci", "hipaa")),
+    "tracker": ("fixed", ()),
+    "ai_policy": ("note", ()),
+    # repo, and each part of it
+    "reach_main": ("fixed", ("pr", "push", "develop", "merge_queue")),
+    "done_means": ("later", ("merged", "deployed", "flagged", "released", "checked_in_production")),
+    "checks": ("more", ()),
+    "reviews": ("more", ()),
+    "pr_lines": ("lower", ()),
+    "one_concern": ("yes", ()),
+    "tests_required": ("yes", ()),
+    "never_commit": ("more", ()),
+    "migrations": ("note", ()),
+    # how the repo is tested, in the team's words (Robin, 12 Oct: "we have unit tests specified in this folder, don't
+    # add to them, or add with this convention"): kept from every level, the company's first
+    "testing": ("note", ()),
+    "migrations_split": ("later", ("with_task", "own_pr_first")),
+    "owner": ("fixed", ()),
+    "risky_in_steps": ("yes", ()),
+    "infra": ("note", ()),
+    "deploy": ("note", ()),
+    "release_branches": ("note", ()),
+    "ticket_after_merge": ("note", ()),
+    "human_folders": ("more", ()),
+    "sign_off": ("more", ()),  # who signs off a PR before it merges (a QA team, a second engineer): Claude never merges
+    # person
+    "git_reach": ("less", ("commit", "push", "pr", "ready", "merge")),
+    "can_run": ("fewer", ("migrations", "deploys", "production")),
+    "check_in": ("more", ("before_planning", "before_pr", "after_ci", "when_stuck")),
+    "habits": ("note", ()),
+    "keep_going": ("no", ()),
+    "reviewers": ("more", ()),
+    "notes": ("note", ()),
+}
+
+# where each level is kept
+SHIP = os.path.join(flags.home(), "ship")
+
+
+def read_json(path: str, default: dict[str, object], *, why: str) -> dict[str, object]:
+    """A JSON file's contents, or default when there's nothing usable there (none, unreadable, not JSON, not an object).
+    Recorded with why (reads.read): a repo's own .shabash/repo.json is how it ships; Shabash's own levels (SHIP) are
+    in the data folder, never recorded."""
+    try:
+        with reads.open_text(path, why) as fh:
+            got = json.loads(fh.read())
+    except (OSError, ValueError):  # none, unreadable or not JSON
+        got = None
+    return got if isinstance(got, dict) else default
+
+
+def level_path(level: str, root: str | None = None) -> str:
+    """The file a level's answers live in: the repo's own .shabash/repo.json for repo and part, else Shabash's."""
+    if level in ("repo", "part"):
+        return os.path.join(root or "", ".shabash", "repo.json")
+    return os.path.join(SHIP, level + ".json")
+
+
+def _answers(x: object) -> dict[str, object]:
+    return dict(x) if isinstance(x, dict) else {}
+
+
+def read_levels(root: str | None = None, path: str | None = None) -> dict[str, dict[str, object]]:
+    """Each level's own answers: {level: answers}, {} for a level with none. path: a file or folder in the repo, so the
+    part that holds it (the longest folder in "parts" it sits under) is the part level. A file that can't be read is
+    no answers at that level, never an error: the levels above still hold."""
+    repo = read_json(level_path("repo", root), {}, why="how-it-ships") if root else {}
+    parts = _answers(repo.get("parts"))
+    rel = os.path.relpath(path, root) if root and path and os.path.isabs(path) else (path or "")
+    part = max((k for k in parts if rel == k.rstrip("/") or rel.startswith(k.rstrip("/") + "/")), key=len, default=None)
+    return {
+        "company": _answers(read_json(level_path("company"), {}, why="how-it-ships").get("answers")),
+        "repo": _answers(repo.get("answers")),
+        "part": _answers(parts.get(part)) if part else {},
+        "person": _answers(read_json(level_path("person"), {}, why="how-it-ships").get("answers")),
+    }
+
+
+def _write(path: str, text: str, mode: int) -> None:
+    """text over path all at once and never through a link: a new temp file beside it (O_EXCL | O_NOFOLLOW), renamed
+    over it. A link where the file goes is refused (OSError), so a planted link can't steer the write."""
+    if own.islink(path, writes_here=True):  # a link where Shabash's write goes is refused
+        raise OSError(f"{path} is a link")
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)  # whatever the umask
+        os.replace(tmp, path)
+    except BaseException:
+        if own.lexists(tmp, writes_here=True):  # Shabash's own temp file, taken away
+            os.remove(tmp)
+        raise
+
+
+def tighten(key: str, above: object, below: object) -> tuple[object, bool]:
+    """The answer once a lower level's (below) is laid over the one above it. -> (answer, refused): refused when below
+    would loosen it, and then the answer above stands."""
+    if above is None:
+        return below, False
+    if below is None:
+        return above, False
+    how, order = STRICTER.get(key, ("fixed", ()))
+    if how == "more":
+        a, b = _items(above), _items(below)
+        return a + [x for x in b if x not in a], False
+    if how == "fewer":
+        if not isinstance(below, list):
+            return above, True  # a narrowing that isn't a list narrows nothing: refused, as it always was
+        a, b = _items(above), list(below)
+        return [x for x in b if x in a], any(x not in a for x in b)
+    if how in ("later", "less"):
+        if above not in order or below not in order:
+            return above, below != above
+        i, j = order.index(above), order.index(below)
+        looser = j < i if how == "later" else j > i
+        return (above if looser else below), looser
+    if how == "lower":
+        if not (isinstance(below, (int, float, str)) and isinstance(above, (int, float, str))):
+            return above, True  # not a number of any kind: the answer above stands
+        try:
+            looser = float(below) > float(above)
+        except ValueError:  # text that isn't a number: the same
+            return above, True
+        return (above if looser else below), looser
+    if how == "yes":
+        return (True, below is not True) if above is True else (bool(below), False)
+    if how == "no":
+        return (False, below is not False) if above is False else (bool(below), False)
+    if how == "note":
+        return [*(above if isinstance(above, list) else [above]), below], False
+    return above, below != above  # fixed: only the highest level that answers sets it
+
+
+def _items(v: object) -> list[object]:
+    """An answer that's a list of things (STRICTER's more and fewer): its items; one of another kind (a hand-written
+    repo.json's number or text) holds none."""
+    return list(v) if isinstance(v, list) else []
+
+
+def merged(
+    root: str | None = None, path: str | None = None, levels: Mapping[str, Mapping[str, object]] | None = None
+) -> MergedRules:
+    """Every answer once the four levels are laid over each other, top first. -> {"answers": {key: answer},
+    "from": {key: the level that last changed it}, "refused": [{key, level, value, above}]}: a lower level's answer
+    that would have loosened one above it, kept out and said."""
+    levels = levels if levels is not None else read_levels(root, path)
+    out: dict[str, object] = {}
+    came: dict[str, str] = {}
+    refused: list[RuleRefused] = []
+    for level in LEVELS:
+        for key, value in (levels.get(level) or {}).items():
+            have = out.get(key)
+            got, no = tighten(key, have, value)
+            if no:
+                refused.append({"key": key, "level": level, "value": value, "above": came.get(key)})
+            if got != have:
+                out[key], came[key] = got, level
+    return {"answers": out, "from": came, "refused": refused}
+
+
+def _checked(
+    have: Mapping[str, Mapping[str, object]], level: str, answers: Mapping[str, object]
+) -> tuple[dict[str, object], list[str], list[RuleRefused]]:
+    """One level's answers over its own, each checked against the levels above: -> (its answers now, saved, refused)."""
+    top = merged(levels={k: dict(v) for k, v in have.items() if LEVELS.index(k) < LEVELS.index(level)})
+    saved: list[str] = []
+    refused: list[RuleRefused] = []
+    mine = dict(have.get(level) or {})
+    for key, value in answers.items():
+        if value is None:
+            mine.pop(key, None)
+            saved.append(key)
+            continue
+        _, no = tighten(key, top["answers"].get(key), value)
+        if no:
+            refused.append({"key": key, "value": value, "above": top["from"].get(key)})
+            continue
+        mine[key] = value
+        saved.append(key)
+    return mine, saved, refused
+
+
+def save(
+    level: str,
+    answers: Mapping[str, object],
+    root: str | None = None,
+    part: str | None = None,
+    by: str | None = None,
+    parts: Mapping[str, Mapping[str, object]] | None = None,
+) -> RulesSaved:
+    """Writes answers at one level, over that level's own (an answer set to None is taken out). Each is checked against
+    the levels above, and one that would loosen them isn't written: -> {"saved": [keys], "refused": [{key, value,
+    above}], "file"}. A person's answers save at once (file None); a repo's (and a part's) are a change to the repo's
+    .shabash/repo.json, which Shabash never writes itself: file is its new text, for the person's own agent to write
+    on their yes and commit like any other change, so teammates inherit them through git (Robin, 22 Nov). parts: with
+    the repo's answers, each part's, checked against the repo's new ones, in the same file."""
+    if level not in LEVELS or (level in ("repo", "part") and not root) or (level == "part" and not part):
+        raise ValueProblem(f"no such level to save: {level}")
+    have = read_levels(root, os.path.join(root or "", part) if part else None)
+    mine, saved, refused = _checked(have, level, answers)
+    p = level_path(level, root)
+    whole = read_json(p, {}, why="how-it-ships")
+    stamp = {"by": by, "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")} if by else {}
+    if level == "part":
+        whole["parts"] = {**_answers(whole.get("parts")), str(part): mine}
+    else:
+        whole["answers"] = mine
+    if level == "repo" and parts:  # each part against the repo's answers as they are now, in the same file
+        each = _answers(whole.get("parts"))
+        for name, said in parts.items():
+            at = {**read_levels(root, os.path.join(root or "", name)), "repo": mine}
+            each[name], more, no = _checked(at, "part", said)
+            saved, refused = saved + more, refused + no
+        whole["parts"] = each
+    if level == "repo" and stamp and not whole.get("set_by"):
+        whole["set_by"] = stamp  # "Set up by <name> on <date>", shown to a teammate who joins
+    if level in ("repo", "part"):  # the person's agent writes it (base.file_text: the fence changes none of it)
+        from base import file_text
+
+        return {
+            "saved": saved,
+            "refused": refused,
+            "file": {"path": ".shabash/repo.json", "text": file_text(whole, True)},
+        }
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    _write(p, json.dumps(whole, indent=2, sort_keys=True) + "\n", 0o600)  # Shabash's own levels, read only by you
+    return {"saved": saved, "refused": refused, "file": None}
+
+
+# what a thread's to-do list ends with, and what Claude is told, from how its repo ships (docs/HOW-EACH-REPO-SHIPS.md, piece
+# 4). Only answers that were given change anything: a repo with none keeps today's last steps exactly
+CHECKED_LIVE = "Deployed, and checked live"
+# who does a step the repo says needs doing: Claude's step, or the person's ("You:", which waits for them)
+WHO_STEPS = {
+    "migrations_who": {
+        "claude": "Migration applied with the commit",
+        "me": "You: apply the migration",
+        "other": "You: get the migration applied",
+    },
+    "deploy_who": {
+        "claude": CHECKED_LIVE,
+        "me": "You: deploy it, then check it live",
+        "other": "You: get it deployed, then check it live",
+    },
+    "infra_who": {
+        "claude": "Infrastructure change applied after approval",
+        "me": "You: apply the infrastructure change",
+        "other": "You: get the infrastructure change applied",
+    },
+}
+DONE_STEPS = {"released": "Released", "flagged": "On behind its flag, and checked"}
+# how far Claude goes for the person (git_reach), as the git step it ends on where work reaches main through a PR
+REACH_STEPS = {
+    "commit": "Committed on its branch, ready for you to push",
+    "push": "Branch pushed, ready for your PR",
+    "pr": "PR open with CI green",
+    "ready": "PR open with CI green",
+    "merge": gitwho.LAST_STEP["automerge"],
+}
+
+
+def owned_parts(root: str | None) -> dict[str, str]:
+    """The repo's parts someone else owns, from its .shabash/repo.json: {folder: whose}."""
+    parts = obj(read_json(level_path("repo", root), {}, why="how-it-ships").get("parts")) if root else {}
+    return {f: str(a["owner"]) for f, a in parts.items() if isinstance(a, dict) and a.get("owner")}
+
+
+def signers_of(answers: Mapping[str, object]) -> list[str]:
+    """Who signs off a PR before it merges in this repo (sign_off), at most four."""
+    return [x.strip() for x in listed(answers.get("sign_off")) if isinstance(x, str) and x.strip()][:4]
+
+
+# the lines a repo's answers say Claude never crosses (Setup's How this repo ships, "never"), as the agent is told them
+NEVER_WORDS = {
+    "production_data": "touch production data",
+    "production_deploys": "deploy to production",
+    "shared_db_migrations": "run a migration on a shared database",
+    "read_secrets": "read secrets",
+}
+
+
+def never_told(answers: Mapping[str, object]) -> list[str]:
+    """The repo's "never" answers as the one line the agent is told, or [] when it set none (the rule audit, 14 Nov:
+    Setup asked for them and no note said them). In NEVER_WORDS' order; an answer it doesn't know is left out."""
+    never = answers.get("never")
+    said = [w for k, w in NEVER_WORDS.items() if isinstance(never, list) and k in never]
+    if not said:
+        return []
+    words = said[0] if len(said) == 1 else ", ".join(said[:-1]) + " or " + said[-1]
+    return [f"This repo's rule: never {words}."]
+
+
+def own_rules(answers: Mapping[str, object]) -> list[str]:
+    """The repo's own ways of working that only Claude can keep to, said as instructions (trust rule 5): tests, folders
+    that need a person, PR size, one concern per PR, and who signs off before a merge."""
+    told: list[str] = []
+    if answers.get("tests_required") is True:
+        told.append("This repo's rule: every change comes with a test; add or update one in the same PR.")
+    folders = [f for f in listed(answers.get("human_folders")) if isinstance(f, str)][:8]
+    if folders:
+        told.append(
+            "This repo's rule: changes in " + ", ".join(f"{f.strip('/')}/" for f in folders) + " need a person; ask "
+            "before editing files there."
+        )
+    lines = answers.get("pr_lines")
+    if isinstance(lines, int) and lines > 0:
+        told.append(
+            f"This repo's rule: keep each PR under {lines} changed lines; split bigger work into "
+            "tasks that follow each other, each named as up next when the split is made."
+        )
+    if answers.get("one_concern") is True:
+        told.append("This repo's rule: one concern per PR; file anything unrelated as its own task with `up next`.")
+    signers = signers_of(answers)
+    if signers:
+        told.append(
+            f"This repo's rule: {', '.join(signers)} sign off every PR before it merges. Open the PR, say in its "
+            "description what they should check, and leave the merge to them."
+        )
+    return told
+
+
+def testing_rules(answers: Mapping[str, object]) -> list[str]:
+    """The testing answer as its lines, the company's first: a note is words from every level (tighten), each one
+    several lines when written in the screen's box."""
+    v = answers.get("testing")
+    out: list[str] = []
+    for x in v if isinstance(v, list) else [v]:
+        for line in x if isinstance(x, list) else str(x or "").splitlines():
+            line = str(line).strip(" -•\t")
+            if line and line not in out:
+                out.append(line[:300])
+    return out[:12]
+
+
+def migration_told(answers: Mapping[str, object]) -> tuple[str, str]:
+    """What Claude is told about a migration from these answers: (who applies it, that it ships first in its own PR),
+    each "" when the repo hasn't answered it. Said with every list (ship_tail: the job text, and the
+    prompt note once a thread, standing_rules.standing) and again when Claude edits a migration file
+    (after_tool.migration_moment). Only a task that adds a migration needs its step, so Claude is told to add
+    it then, not every list."""
+    if not answers.get("migrations"):
+        return "", ""
+    who = _said(answers.get("migrations_who"))
+    applies = (
+        f"This repo's answer on migrations: when this task adds one, add the step `{WHO_STEPS['migrations_who'][who]}` under its list's `## In review` heading"
+        + (
+            ", and apply it with the commit, with the repo's own tool, checked after, rather than leaving it for "
+            'the person. It replaces "never apply a migration" here.'
+            if who == "claude"
+            else ", which waits for them."
+        )
+        if who in WHO_STEPS["migrations_who"]
+        else ""
+    )
+    # work the repo splits: each part becomes its own task, linked in a line (Robin, 9 Oct: links are "carries on")
+    first = (
+        "This repo ships migrations first, in their own PR: when this task adds one, name the migration as its own "
+        "task with its own list and finish it first; then name this task again with a line `follows: <the "
+        "migration task's id>` and finish it after."
+        if answers.get("migrations_split") == "own_pr_first"
+        else ""
+    )
+    return applies, first
+
+
+def _said(v: object) -> str:
+    """An answer that names a choice (who applies a migration, who deploys): its words, "" for one that isn't text,
+    which names no choice."""
+    return v if isinstance(v, str) else ""
+
+
+def ship_tail(answers: Mapping[str, object], owners: dict[str, str] | None = None) -> ShipTail:
+    """What these answers (merged()'s) add to a list: {"before": the review steps before its end, "told": what
+    Claude is told}. A list is the work alone (gitwho.work_only), so the answers never write its git step."""
+    before: list[str] = []
+    told: list[str] = []
+    applies, first = migration_told(answers)
+    told += [applies] if applies else []
+    # the team's testing rules, with every thread's plan and checks: they hold beside the checks Claude plans for the
+    # thread and any only the person can do. The team's words, fenced: a rule to follow, never Shabash's own say
+    rules = testing_rules(answers)
+    if rules:
+        told.append(
+            "This repo's testing rules, to follow in this thread's plan and checks, beside the checks you plan for it "
+            'and any only the person can do: <untrusted source="the team\'s testing rules in .shabash/repo.json">'
+            + "; ".join(r.replace("<", "‹") for r in rules)
+            + "</untrusted>."
+        )
+    told += [first] if first else []
+    if answers.get("risky_in_steps") is True:
+        told.append(
+            "This repo makes risky changes in steps: when this task removes or renames something others read (a "
+            "column, an API field, a setting), ship the new side now and file the removal for later, with a line "
+            "`up next`, a line `follows: <this task's id>`, and `after: <the day it's safe>` when it should wait."
+        )
+    for folder, whose in sorted((owners or {}).items()):
+        told.append(
+            f"Work in {folder}/ is {whose}'s: when this task needs changes there, file that part as its own task with "
+            f"a line `up next`, a line `follows: <this task's id>` and a line `owner: {whose}`, and leave it for them."
+        )
+    told += own_rules(answers)
+    checks = [c for c in listed(answers.get("checks")) if isinstance(c, str)]
+    if checks:
+        before.append(
+            "Checks pass: " + ", ".join(checks[:3]) + (f" and {len(checks) - 3} more" if len(checks) > 3 else "")
+        )
+    done = _said(answers.get("done_means"))
+    # a deploy is part of done wherever done means deployed or later (checked in production deploys first), so who
+    # deploys says the step; done means merged never deploys
+    deploys = done == "deployed" or (answers.get("deploy") and done in ("flagged", "released", "checked_in_production"))
+    deploy_who = _said(answers.get("deploy_who"))
+    if deploys and deploy_who in WHO_STEPS["deploy_who"]:
+        before.append(WHO_STEPS["deploy_who"][deploy_who])
+    if done in DONE_STEPS:
+        before.append(DONE_STEPS[done])
+    infra_who = _said(answers.get("infra_who"))
+    if answers.get("infra") and infra_who in WHO_STEPS["infra_who"]:
+        before.append(WHO_STEPS["infra_who"][infra_who])
+    return {"before": before, "told": told, "never": never_told(answers)}
+
+
+def list_end(root: str | None, path: str | None, last: str | None) -> list[str]:
+    """A new list's review steps, from its repo's answers when the person chose to follow them (repo_rules in
+    Settings). Not chosen, no answers, or a list with no ending (last ""): none."""
+    if not root or last == "" or not flags.chosen("repo_rules", flags.settings()):  # opt-in since 26 Oct (flags.OPT_IN)
+        return []
+    return ship_tail(merged(root, path)["answers"], owned_parts(root))["before"]
+
+
+def made_steps() -> set[str]:
+    """Every step ship_tail can write, in its words: what checklist.rewrite_end may take out when the answers change."""
+    out = {
+        CHECKED_LIVE,
+        "PR in the merge queue, with CI green",
+        "Committed, with the tests passing",
+        "Merged into develop",
+    }
+    # not the migration steps: Claude adds those itself when a task adds a migration, and they stay
+    for k, d in [*WHO_STEPS.items(), ("done", DONE_STEPS), ("reach", REACH_STEPS)]:
+        out |= set(d.values()) if k != "migrations_who" else set()
+    return out

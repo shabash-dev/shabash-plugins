@@ -1,0 +1,367 @@
+"""A shell command as Shabash's hook before a tool runs reads it (before_tool.py): the commands it runs (commands), the
+files each writes to (targets) and the files each reads (files_read). The lock on chats Shabash opened (chatlock.py)
+and the commit checks' file (repochoices.json, before_tool.py) read commands through it."""
+
+from __future__ import annotations
+
+import os, re
+import shwords  # a command's words as shlex reads them (a copy of the engine's)
+from gitcmd import GIT_VALUED  # git's own options that take the next word: one list for every reader
+
+TYPE_CHECKING = False  # typing is for the type checker only: this loads on a step before it runs
+if TYPE_CHECKING:
+    from typing import Sequence
+
+
+WRAPPERS = {
+    "env",
+    "command",
+    "builtin",
+    "exec",
+    "time",
+    "nohup",
+    "nice",
+    "sudo",
+    "doas",
+    "caffeinate",
+    "stdbuf",
+    "xargs",
+    "npx",
+    "pnpx",
+    "bunx",
+}
+
+
+def split(cmd: str) -> list[list[str]]:
+    """The simple commands in a command line, as word lists, split on ; && || | & outside quotes, per line."""
+    return [w for w in _split(cmd)[0] if w]
+
+
+def chained(cmd: str) -> bool:
+    """Whether a command line's exit code is its commands' own: simple commands joined by `&&` alone (a leading
+    `cd <dir> &&` too), so it is 0 only when every one passed. False for a pipe, `;`, `||`, `&`, a second line, a
+    heredoc, a `!` in front, a function or a subshell, where a failed command can leave 0; for a command run inside
+    another's words (`$(...)`, backquotes, `<(...)`), whose exit code is the outer command's; for a command line
+    handed to a shell or `eval` as text, which isn't read here; and for no command."""
+    if without_heredocs(cmd) != cmd or SUBSTITUTED.search(cmd):
+        return False
+    found, joins = _split(cmd)
+    whole = all(w and w[0] != "!" and _inner_command(strip(w)) == strip(w) for w in found)
+    as_text = any(shell_c(strip(w)) is not None or strip(w)[:1] == ["eval"] for w in found)
+    return bool(found) and whole and not as_text and all(j == "&&" for j in joins)
+
+
+# a command run inside another's words, or as a file it reads or writes: $(...), `...`, <(...), >(...)
+SUBSTITUTED = re.compile(r"`|\$\(|[<>]\(")
+
+
+def _split(cmd: str) -> tuple[list[list[str]], list[str]]:
+    """split's commands, an empty one kept, and what joins each to the next as it's written (`;` for a new line)."""
+    out: list[list[str]]
+    joins: list[str] = []
+    text: list[str]
+    out, q, text = [], None, []
+    for i, ch in enumerate(cmd):
+        if q:
+            if ch == q and (q == "'" or cmd[i - 1] != "\\"):
+                q = None
+        elif ch in "'\"" and (i == 0 or cmd[i - 1] != "\\"):
+            q = ch
+        elif ch == "\n":
+            ch = " " if text and text[-1] == "\\" else ";"
+            if ch == " ":
+                text.pop()
+        text.append(ch)
+    whole = "".join(text)
+    parts = [whole] if q is None else None  # an unclosed quote: fall back to one line at a time
+    for n, line in enumerate(parts or cmd.split("\n")):
+        joins += [";"] if n else []
+        try:
+            toks = shwords.words(line, ";&|", comments=True)
+        except ValueError:  # a quote that doesn't close, or a backslash at the end: split on the operators by hand
+            toks = re.sub(r"(;|&&|\|\||\||&)", r" \1 ", line.replace('"', " ").replace("'", " ")).split()
+        cur: list[str] = []
+        glue = False  # the next word belongs to the redirection before it (2>&1, >&2)
+        for i, t in enumerate(toks):
+            nxt = toks[i + 1] if i + 1 < len(toks) else ""
+            if glue:
+                cur[-1] += t
+                glue = False
+            elif t == "&" and cur and cur[-1].endswith(">"):  # 2>&1, >&2: one redirection, not a command sent off
+                cur[-1] += t
+                glue = bool(nxt) and not set(nxt) <= set(";&|")
+            elif t == "&" and nxt.startswith(">"):  # &>file, &>> file: both outputs to a file
+                cur.append(t)
+                glue = True
+            elif t and set(t) <= set(";&|"):
+                out.append(cur)
+                joins.append(t)
+                cur = []
+            else:
+                cur.append(t)
+        out.append(cur)
+    return out, joins
+
+
+REDIRECT = re.compile(r"(\d*|&)(>>|>\||>&|>|<<<|<&|<>|<)")  # a redirection's operator, its file descriptor before it
+
+
+def plain(w: Sequence[str]) -> list[str]:
+    """A command's words without its redirections (2>&1, > out.txt, 2>/dev/null, &> log, < in): what the program
+    itself is given, which is what the hooks that read a command's arguments read (whogate.commands_in)."""
+    out: list[str] = []
+    skip = False
+    for t in w:
+        if skip:
+            skip = False
+            continue
+        m = REDIRECT.match(t)
+        if m and m.end() == len(t):  # the operator alone: its file is the next word
+            skip = True
+        elif not m:
+            out.append(t)
+    return out
+
+
+def strip(w: Sequence[str]) -> list[str]:
+    """Take wrappers off a command: VAR=x, env -u X, timeout 60, command, sudo, npx... so git is git."""
+    w = list(w)
+    while w:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w[0]):
+            w = w[1:]
+            continue
+        b = os.path.basename(w[0])
+        if b == "env" and len(w) == 1:
+            break  # env on its own prints everything
+        if b == "timeout":
+            w = w[1:]
+            w = w[1:] if w and re.fullmatch(r"[\d.]+[smhd]?", w[0]) else w
+            continue
+        if b in WRAPPERS:
+            w = w[1:]
+            while w and w[0].startswith("-"):
+                w = w[2:] if w[0] in ("-u", "-n", "-o", "-e", "-i", "-I", "-L") and len(w) > 1 and b != "npx" else w[1:]
+            continue
+        break
+    return w
+
+
+def targets(w: list[str]) -> list[str]:
+    """Each file a command writes, moves or deletes."""
+    out: list[str] = []
+    for i, t in enumerate(w):  # redirects, as their own words after shlex
+        # an operator alone, its file the next word: `> f`, `>> f`, `>| f`, `&> f`, and a numbered one, `2> err`
+        if re.fullmatch(r"(?:\d|&)?>(?:>|\|)?", t) and i + 1 < len(w) and w[i + 1] != "/dev/null":
+            out.append(w[i + 1])
+        m = re.fullmatch(r"(?:\d|&)?(>{1,2})([^&>].*)", t)
+        if m and m.group(2) != "/dev/null":
+            out.append(m.group(2))
+    w = plain(w)  # the program's own words: a redirection's file (`tee t.md < in`, `cp a b > log`) is none of them
+    if not w:
+        return out
+    cmd = os.path.basename(w[0])
+    rest = w[1:]
+    args = [a for a in rest if not a.startswith("-")]
+    flags = [a for a in rest if a.startswith("-")]
+    if cmd == "tee":
+        out += args
+    elif cmd == "sed" and any(a.startswith("-i") or a == "--in-place" for a in flags):
+        # the files only: never the editing script (the first argument, or what follows -e/-f), nor macOS's -i ''
+        given = any(t in ("-e", "-f", "--expression", "--file") for t in rest)
+        skip = seen = False
+        for t in rest:
+            if skip:
+                skip = False
+                continue
+            if t in ("-e", "-f", "--expression", "--file"):
+                skip = True
+                continue
+            if t.startswith("-") or t == "":
+                continue
+            if not given and not seen:
+                seen = True
+                continue
+            out.append(t)
+    elif cmd == "perl" and any(re.fullmatch(r"-\w*i\w*", a) for a in flags):
+        out += [a for a in args if not re.search(r"[;{}$]|^s/|^y/", a)]
+    elif cmd in ("awk", "gawk") and "inplace" in rest:
+        out += args[-1:]
+    elif cmd in ("ed", "ex", "patch", "truncate", "shred", "unlink", "touch", "chmod", "chown"):
+        out += [a for a in args if not a.startswith("+")]
+    elif cmd in ("cp", "ln", "install", "rsync") and args:
+        out.append(args[-1])
+    elif cmd == "mv" and args:
+        out += args  # both ends: moving a file away changes it too
+    elif cmd in ("rm", "rmdir"):
+        out += args
+    elif cmd == "dd":
+        out += [a[3:] for a in rest if a.startswith("of=")]
+    elif cmd == "git" and len(w) > 2:
+        out += _git_writes(rest)
+    return out
+
+
+def _git_writes(words: list[str]) -> list[str]:
+    """The files a git command (its words after `git`) writes back, each in the folder its `-C`s go to (`git -C web
+    restore app.py` names web/app.py): `git restore`'s every word but its options (`git restore app.py`), and
+    `git checkout`'s only after `--` or with --source (`git checkout main` is a branch). `git restore --staged` without
+    --worktree writes git's index alone, never a file. --git-dir and --work-tree are passed over: what they name is
+    git's own folder, and a file is still named from the folder the command runs in."""
+    at, i = "", 0
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "-C" and i + 1 < len(words):
+            at = os.path.join(at, words[i + 1])  # each -C from the one before it, as git reads them
+        i += 2 if words[i] in GIT_VALUED else 1
+    rest = words[i:]
+    return [os.path.join(at, f) if at else f for f in _git_files(rest[0], rest)] if rest else []
+
+
+def _git_files(sub: str, rest: list[str]) -> list[str]:
+    """_git_writes' files for one git command, as its words (rest, from the command's name) give them."""
+    args = [a for a in rest if not a.startswith("-")]
+    if sub == "restore":
+        given = rest[: rest.index("--")] if "--" in rest else rest
+        if any(a in ("--staged", "-S") for a in given) and not any(a in ("--worktree", "-W") for a in given):
+            return []
+        return rest[rest.index("--") + 1 :] if "--" in rest else _restored(rest[1:])
+    if sub == "checkout" and ("--" in rest or any(a.startswith("--source") for a in rest)):
+        return rest[rest.index("--") + 1 :] if "--" in rest else [a for a in args[1:] if a != "checkout"]
+    return []
+
+
+def _restored(words: list[str]) -> list[str]:
+    """The files `git restore`'s words (after `restore`, with no `--`) name: each but an option and the tree that
+    -s or --source takes as its next word."""
+    out: list[str] = []
+    skip = False
+    for a in words:
+        if skip or a.startswith("-"):
+            skip = not skip and a in ("-s", "--source")
+            continue
+        out.append(a)
+    return out
+
+
+SHELLS = ("bash", "sh", "zsh")  # what runs the command its -c names (shell_c)
+HOME_VAR = re.compile(r"\$\{?HOME\}?")  # the home folder as a variable in a path: $HOME or ${HOME}
+
+
+def home_written(path: str) -> str:
+    """path with its $HOME, ${HOME} and leading ~ written out as the home folder, as the shell would read them."""
+    return os.path.expanduser(HOME_VAR.sub(lambda _m: os.path.expanduser("~"), path))
+
+
+def shell_c(w: list[str]) -> str | None:
+    """The command line a shell's -c runs (`bash -c '<this>'`) when a command's words are one, else None. Each caller
+    (whogate, mergeroutes, commitchecks) reads it the way it reads the outer line."""
+    if w and w[0].rsplit("/", 1)[-1] in SHELLS and "-c" in w[:-1]:
+        return w[w.index("-c") + 1]
+    return None
+
+
+HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][\w-]*)\2")
+
+
+def without_heredocs(cmd: str) -> str:
+    """The command with each heredoc's body taken out, so a body's lines aren't read as commands."""
+    lines, out, i = cmd.split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        for m in HEREDOC.finditer(line):
+            while i < len(lines) and lines[i].strip() != m.group(3):
+                i += 1
+            i += 1
+    return "\n".join(out)
+
+
+def commands(cmd: str) -> list[list[str]]:
+    """Each simple command a command line runs, as its words: heredoc bodies out, split on ; && || | &, wrappers off,
+    and the command inside a function or subshell; an empty one left out."""
+    out = []
+    for w0 in split(without_heredocs(cmd)):
+        w = _inner_command(strip(w0))
+        if w:
+            out.append(w)
+    return out
+
+
+def _inner_command(w: list[str]) -> list[str]:
+    """The command a word list really runs, from inside a function definition or a subshell: q(){ curl ...;
+    function q { ...; (cd site && ...). Wrappers taken off again (strip); empty when nothing's left."""
+    while w:
+        if w[0] == "function":
+            w = w[2:]
+        elif re.fullmatch(r"[\w-]+\(\)\{?|\{|\(+", w[0]):
+            w = w[1:]
+        elif re.fullmatch(r"\(+[^()]+", w[0]):
+            w = [w[0].lstrip("(")] + w[1:]
+        else:
+            break
+    if w and w[-1].endswith((")", "}")) and w[-1].count(")") + w[-1].count("}") > w[-1].count("(") + w[-1].count("{"):
+        w = w[:-1] + [w[-1][:-1]]
+    return strip(w) if w else w
+
+
+# the commands that print or send a file's contents
+READERS = {
+    "cat",
+    "less",
+    "more",
+    "head",
+    "tail",
+    "bat",
+    "grep",
+    "rg",
+    "ag",
+    "awk",
+    "strings",
+    "xxd",
+    "od",
+    "base64",
+    "nl",
+    "sort",
+    "uniq",
+    "jq",
+    "yq",
+    "diff",
+    "scp",
+    "open",
+    "pbcopy",
+    "sed",
+    "cut",
+    "tr",
+    "wc",
+    "hexdump",
+    "view",
+    "vim",
+    "nano",
+    "code",
+}
+PATTERN_FIRST = {"grep", "egrep", "fgrep", "rg", "ag", "awk", "jq", "yq"}
+GLUED_E = re.compile(r"-[a-zA-Z]*?e(.*)$")  # -e in a cluster of short flags (-ie PAT, -ecLIENT): the pattern follows it
+
+
+def files_read(w: list[str]) -> list[str]:
+    """Files a command reads, including git show REV:path and git diff -- path."""
+    if not w:
+        return []
+    cmd, rest = os.path.basename(w[0]), w[1:]
+    got = [w[i + 1] for i, t in enumerate(w[:-1]) if t == "<"]
+    if cmd in READERS:
+        pos = [a for a in rest if not a.startswith("-")]
+        if cmd in PATTERN_FIRST and not any(
+            a in ("-e", "-f", "--regexp", "--file")
+            or a.startswith(("--regexp=", "--file="))
+            or cmd in ("grep", "egrep", "fgrep", "rg")
+            and GLUED_E.match(a)
+            for a in rest
+        ):
+            pos = pos[1:]
+        got += pos
+    if cmd == "git" and rest[:1] == ["show"]:
+        got += [a.split(":", 1)[1] for a in rest if ":" in a]
+    if cmd == "git" and rest[:1] in (["diff"], ["log"]) and "--" in rest:
+        got += rest[rest.index("--") + 1 :]
+    return got

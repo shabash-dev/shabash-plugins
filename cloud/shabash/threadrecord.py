@@ -1,0 +1,1181 @@
+"""A typed thread as its log alone gives it (docs/THREAD-RECORD.md step 3): its asks, each with its state, its checks, each
+with its last result, its questions and answers, its latest plan and its decisions, worked out from the log's lines
+each time and stored nowhere.
+
+A thread is typed from its first `ask` line, or its `moved` one (typed), and never changes; every other thread is read
+as today, and nothing here is asked about it. A thread from before the record is moved in by one `moved` line
+(docs/THREAD-RECORD.md step 6): what its old files said, kept as data, is where fold starts it, and each of its
+asks goes by the ordinary rules from the first later line that names it. Shabash gives every ID in a typed log (mint:
+R an ask, Q a question, C a check, D a decision, K a risk), while the log is the writer's alone, so two writers never
+give one ID to two things and nothing is ever matched by its words.
+
+fold reads the lines once, in the order they stand in the log, never by a clock and never by a line's own number: a
+result counts for its ask when its line comes after the last commit line that names the ask, whatever either says of
+the time. A line that was left out (the log's lock held, a full disk) is a result or a commit the record doesn't
+have. A missing pass reads as less done. A missing fail, or a commit line missed after a pass, would read as more
+done than it is until its line is there: the commit hook writes a commit's missed line at the thread's next event
+(step 3's PR 5), after the pass, so the ask then reads rerun. Nothing reads a typed thread but through Record: what
+each call refuses, the three files, the helper's answers and the Work tab.
+
+missing decides, from a call's own words and the Record, whether each of the helper's four calls is refused, and
+names each thing it lacks by its ID; refusal is the one line the helper then answers with.
+
+Standalone (itertools, kinds, levers and threadlog, which the hooks and the receipt carry a copy of), so they carry a
+copy of this too (plugin/hooks/threadrecord.py and plugin/scripts/threadrecord.py, made by mac/build.sh)."""
+
+from __future__ import annotations
+
+import itertools
+
+import kinds  # the closed sets a call's words come from
+import levers  # how many asks, and how long each
+import threadlog  # the log's lines, its typed kinds and what an ID is
+
+TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
+if TYPE_CHECKING:
+    from typing import Callable, Iterable, Iterator, Mapping, Optional, TypedDict
+
+    from records import Changed  # a decision that changed an ask: its ID, words and why
+
+    class Facts(TypedDict):
+        """What missing needs and the record doesn't hold, each answered by its caller for one thing an agent named,
+        so missing reads no file and no git. The helper passes them, from the chat's folder, Shabash's guide
+        (standards.named) and the repo's own docs."""
+
+        in_repo: Callable[[str], bool]  # whether a folder an ask's plan names lies inside the chat's repo: asked only
+        # of a plain relative path (_plain), so it answers nothing else of it
+        old: bool  # the chat's thread has a list but its log isn't typed: it was started before the record
+        standard: Callable[[str], bool]  # whether the guide has a standard of that id
+        guide: str  # the guide's first page, as the agent reads it (~): where a plan's standards are named
+        doc: Callable[[str], bool]  # whether the repo's docs have a section of that name
+        sections: Callable[[], list[str]]  # the repo's docs sections a plan may name, asked only on a wrong one
+        repos: list[str]  # in a chat started in a folder of repos, the thread's repos, by folder name: a plan's
+        # folder starts with one of them there (`api/db`). None for a chat inside a repo
+
+    class Ask(TypedDict):
+        id: str  # R<n>
+        text: str  # its words, as last given (a reworded ask keeps its ID)
+        type: Optional[kinds.StepKind]  # None only for a moved ask whose old step said no kind
+        state: kinds.AskState
+        started: bool  # a `started` line names it
+        changed: Optional[Changed]  # the last decision that names it and closes nothing: what it gives changed after
+        # it was planned. None for none, and once it's done or closed
+        last_change: Optional[Changed]  # that decision whatever its state: what its plan part keeps once it's done
+        needs_commit: bool  # in progress with all but its commit: started, planned, each check that holds it passed
+        commits: list[str]  # this thread's commits that name it (`ask` or `touches`, or a decision names it with
+        # this ask), in the order first stamped
+        result: Optional[kinds.StepResult]  # the decision that closed or answered it: one of kinds.DECISION_RESULTS
+        why: Optional[str]  # that decision's why
+        decision: Optional[str]  # that decision's ID
+        # a moved ask (the `moved` line's), each False or None for any other:
+        moved: bool  # no later line names it yet, so its state is the old list's: done if ticked, else todo
+        dropped: bool  # taken off the old list and not yet agreed: holds the thread until a decision says Not doing,
+        # and goes back on the list at one with no result (holding)
+        own: bool  # Shabash's own step on the old list, never the work: it never holds the thread
+        until: Optional[str]  # the day (YYYY-MM-DD) its old step waited for
+        now: Optional[str]  # its old step's Now and Cause lines
+        cause: Optional[str]
+
+    class Check(TypedDict):
+        """A check as its plan saved it (id C<n>, ask R<n>, text, whose: agent, you or team), with its last result."""
+
+        id: str
+        ask: Optional[str]  # None only for a moved check the old spec tied to no one step
+        text: str
+        whose: kinds.CheckWhose
+        state: kinds.CheckState  # closed: a decision closed it, and it holds nothing
+        passed: Optional[bool]  # its last result; None for none, or an Undo
+        stale: bool  # state is rerun: that result is older than its ask's last commit, or a pass that was dirty
+        by: Optional[str]  # who made that result: threadlog.YOU, or threadlog.agent(name); for a carried one, the run's
+        sha: Optional[str]  # the commit its folder was on at that run
+        dirty: bool  # tracked files had uncommitted changes at that run
+        files: list[threadlog.Seen]  # and those files, by their names' hashes, as a dirty pass saw them
+        carried_from: Optional[int]  # the line of the pass Shabash carried to that result's commit (check_runs.carry)
+        n: Optional[int]  # that result's line
+        at: Optional[str]  # and its time
+        agent: Optional[str]  # the subagent that ran it, by Claude Code's ID for it, as a commit line names one
+        problem: Optional[str]  # a moved check's: what went wrong, as its old line said
+        until: Optional[str]  # and the day it comes up
+
+    class Question(TypedDict):
+        id: str  # Q<n>
+        text: str  # a moved question's: its `You:` step's words whole
+        pick: Optional[str]  # what the agent would pick; None for a moved question, whose words hold it
+        ask: Optional[str]  # the ask it's about
+        answer: Optional[str]  # None while it's open
+        by: Optional[str]  # who gave the answer: you (the card), or the agent passing on what you said
+
+    class Commit(TypedDict):
+        sha: str  # a rebased or amended commit's newest copy
+        first: str  # the sha it was first stamped under: the one ID its copies share (threadlog.commit_of)
+        ask: Optional[str]  # the ask last started in its chat when it was made, as last stamped
+        touches: list[str]  # the asks whose folders hold a file it changed
+        asks: list[str]  # the asks it counts for: both of those and each ask a decision names it with, but for an ID
+        # the log never gave an ask
+        outside: bool  # it changed a file in no ask's folders
+        brought: bool  # its first line says it's a merge, or another commit's work carried here (commit_asks); never a
+        # rebase's copy of a commit the log never had, which is the thread's own
+        n: int  # the number of the last line that changed it: its stamp, or its newest copy's
+
+    class Record(TypedDict):
+        """A thread from its log (fold). Every list is in ID order, commits and decisions in the order written."""
+
+        typed: bool  # the log has an `ask` line; when it hasn't, read the thread as today and nothing else here
+        title: Optional[str]  # the thread's name and short name, as last given (`named`)
+        short: Optional[str]
+        work: Optional[kinds.ThreadWork]  # question, fix or change (`sized`); fixed once an ask has a commit
+        ignored: bool  # only files git ignores: an ask is done by its checks, with no commit
+        owner: Optional[str]  # the rest of `sized`, each as last given
+        follows: Optional[str]
+        company: Optional[str]
+        route: Optional[kinds.TaskRoute]  # where its PR goes, and why (`sized`): the first given, as a list keeps it
+        scope: Optional[str]
+        repos: list[str]
+        asks: list[Ask]  # each with its state: the list's tick is done or closed, nothing else
+        checks: list[Check]  # every check a plan saved, its ask and whose as first saved, with its last result
+        questions: list[Question]
+        # the last `plan` line, whole: asks (before, after, where, not_when and folders, by ask), approach, decisions,
+        # turned_down, risks, no_risks, cost, reuses, standards, docs, cause. Its checks are `checks`
+        plan: Optional[threadlog.Event]
+        plans: list[int]  # every `plan` line's number, in the order saved: a saved plan's ID is its line's
+        reads: list[
+            threadlog.Event
+        ]  # every `read` line whole, in the order written: what each plan's reader made of it
+        unanswered: list[threadlog.Event]  # every `reading` line with no `read` line of its reader for its plan:
+        # stopped, or still reading
+        decisions: list[threadlog.Event]  # every `decision` line: id, text, why, result, and the one thing it names
+        # (ask, check, question or commit)
+        ids: dict[str, list[str]]  # every ID the log ever gave, in order, by its letter (each of threadlog.LETTERS):
+        # one a later plan left out (a decision's, a risk's) is still in the log
+        commits: list[Commit]  # this thread's commits now: one stamped again for another thread is left out
+        # the open asks (not done or closed, not a question's or Research: answered, never planned, _answered) the
+        # last `plan` line has no part for; with no plan, every one of them. What the hold before a tracked file's
+        # edit reads, which holds them only once plan_needed
+        unplanned: list[str]
+        # whether its asks need a saved plan to be started and done: a change grown past levers.PLAN_LINES
+        # (_Lines.needs_plan; Robin, 2 Dec)
+        plan_needed: bool
+        # the thread's commits now that aren't brought, and changed a file outside every ask's folders or count for no
+        # ask, that no decision names (add_decision's commit, with its ask): what Shabash asks a decision for
+        undecided: list[Commit]
+        # a moved thread's, from its last `moved` line (None, [] for any other): that line's number, the old list's
+        # Follow-up lines not taken into the steps (each by its place, started as its own task or not, and the
+        # branch it was started on), In review, its Hand-off, Proof and task lines, the spec and plan as the drawer
+        # read them, and the plan's open boxes
+        moved: Optional[int]
+        follow_up: list[FollowUp]
+        review: list[threadlog.MovedLine]
+        handoff: Optional[str]
+        proof: Optional[str]
+        task: Optional[str]
+        doc: Optional[threadlog.MovedDoc]
+        plan_open: list[dict[str, str]]
+        # a moved thread's `You:` steps taken off and not agreed, words whole, each by its place: each holds the thread
+        # as a dropped ask does, until a decision names its place (decided) or a later move
+        dropped_lines: list[DroppedLine]
+        order: list[str]  # a moved thread's old list's steps by their IDs, in its order: its questions among its asks
+        # the PR a moved thread's list was put away with, by its `pr` line the move marked merged; None for none
+        merged_in: Optional[int]
+
+    class DroppedLine(TypedDict):
+        at: int  # its place in the `moved` line's dropped_lines, which never changes: what Drop it sends back
+        text: str
+        decided: bool  # a decision named its place (Drop it, Put it back): it no longer holds the thread
+
+    class FollowUp(TypedDict):
+        at: int  # its place in the `moved` line's follow_up
+        text: str
+        started: bool  # started as its own task (the old list's `[>]`, or a taken_up line naming a thread or branch)
+        branch: Optional[str]
+
+
+NOT_DONE = ("Not doing", "Not a bug")  # a decision's result that closes an ask; Answered finishes a question's
+
+
+def typed(events: Iterable[threadlog.Event]) -> bool:
+    """Whether a thread's log makes it a typed thread: it has an `ask` or a `moved` line (threadlog.typed, the one
+    rule)."""
+    return threadlog.typed(events)
+
+
+def holding(ask: Ask) -> bool:
+    """Whether an ask keeps its thread open: not Shabash's own step, and dropped and not yet agreed, or neither done
+    nor closed."""
+    return not ask["own"] and (ask["dropped"] or ask["state"] not in ("done", "closed"))
+
+
+def _ids(d: Mapping[str, object]) -> Iterator[object]:
+    """Every ID a line holds, whatever its kind: its own, and those of its checks, decisions and risks."""
+    yield d.get("id")
+    for part in ("checks", "decisions", "risks", "asks", "questions"):  # a moved line's asks and questions are lists
+        items = d.get(part)
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict):
+                yield item.get("id")
+
+
+def mint(log: int, letter: str) -> Iterator[str]:
+    """The IDs of one letter of threadlog.LETTERS that the open log hasn't given yet, in order from its highest plus
+    1: next() for each new thing of one line (a plan's checks). The highest is read from every line that holds a
+    record, also one this build passes over (a newer build's kind, an ask of a type it doesn't know), so an older
+    build never gives an ID a newer one's line holds. Only inside threadlog.append_made's make, where the log is the
+    writer's alone until the line is written; an iterator kept past it gives IDs another writer may have. Cost: one
+    read and parse of the whole log a call, a typed thread's being tens of lines. Raises ValueError for a letter
+    that names nothing."""
+    if len(letter) != 1 or letter not in threadlog.LETTERS:
+        raise ValueError("not an ID's letter")
+    top = max((threadlog.number(i, letter) or 0 for d in threadlog.records(log) for i in _ids(d)), default=0)
+    return (f"{letter}{n}" for n in itertools.count(top + 1))
+
+
+def _in_order(ids: Iterable[str]) -> list[str]:
+    return sorted(ids, key=lambda i: threadlog.number(i, i[:1]) or 0)
+
+
+class _Commits:
+    """fold's commits, by the sha first stamped (threadlog.commit_of, the rule rebuilt keeps them by), each with its
+    asks and, for each ask, the place in the log of the line that last changed it. A rebase's copy (copy_of) is a
+    change to every ask its original names, and so is a commit that left for another thread coming back. One stamped
+    again as it was changes nothing but the asks it newly names: the same commit holds the same files. A decision that
+    names a commit with an ask (decide) makes the commit count for that ask, from the line that last changed it."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, Commit] = {}
+        self.asks: dict[str, dict[str, int]] = {}
+        self.placed: dict[str, int] = {}  # the place of the line that last changed each commit: its stamp, a copy's
+        self.original: dict[str, str] = {}
+        self.taken: set[str] = set()
+        self.decided: set[str] = set()  # the commits a decision names
+
+    def take(self, e: threadlog.Event, place: int) -> None:
+        first, back = threadlog.commit_of(e, self.original, self.taken)
+        if e.get("taken"):
+            return
+        if first not in self.kept:  # a merge or a carried commit is one from its first line: a copy is its original
+            # a rebase's copy of a commit the log never had is the thread's own work, whatever its line says
+            brought = bool(e.get("brought")) and not e.get("copy_of")
+            self.placed[first] = place
+            self.kept[first] = {
+                "sha": e["sha"],
+                "first": first,
+                "ask": None,
+                "touches": [],
+                "asks": [],
+                "outside": False,
+                "brought": brought,
+                "n": e["n"],
+            }
+        c = self.kept[first]
+        c["sha"] = e["sha"]
+        if e.get("ask"):
+            c["ask"] = e["ask"]
+        c["touches"] = _in_order({*c["touches"], *e.get("touches", [])})
+        asks = self.asks.setdefault(first, {})
+        if e.get("copy_of") or back:
+            c["n"], self.placed[first] = e["n"], place
+            asks.update(dict.fromkeys(asks, place))
+        for a in (e.get("ask"), *e.get("touches", [])):
+            if a:
+                asks.setdefault(a, place)
+        if e.get("outside"):
+            c["outside"] = True
+
+    def decide(self, sha: str, ask: str) -> None:
+        """A decision that names commit sha (any of its IDs) with ask. A sha the log has no line for is passed over."""
+        first = self.original.get(sha, sha)
+        if first in self.kept:
+            self.decided.add(first)
+            self.asks[first].setdefault(ask, self.placed[first])
+
+    def named(self) -> bool:
+        """Whether a commit this thread has now names an ask."""
+        return any(asks and first not in self.taken for first, asks in self.asks.items())
+
+    def now(self, given: Mapping[str, object]) -> tuple[list[Commit], dict[str, list[tuple[int, str]]], list[Commit]]:
+        """(the thread's commits now; for each ask of given, the asks the log gave, (the place of the line that last
+        changed it, the sha) of each of its commits; those commits that are undecided, as Record says)."""
+        out: list[Commit] = []
+        by_ask: dict[str, list[tuple[int, str]]] = {}
+        undecided: list[Commit] = []
+        for first, c in self.kept.items():
+            if first not in self.taken:
+                mine = {a: at for a, at in self.asks[first].items() if a in given}
+                out.append({**c, "asks": _in_order(mine)})
+                for a, at in mine.items():
+                    by_ask.setdefault(a, []).append((at, c["sha"]))
+                if not c["brought"] and (c["outside"] or not mine) and first not in self.decided:
+                    undecided.append(out[-1])
+        return out, by_ask, undecided
+
+
+class _Lines:
+    """fold's one pass: each thing a log's lines made, by its ID. place counts the lines as they're folded: the one
+    order anything here is compared by (a line's own `n` can repeat or run backwards in a log put together wrong)."""
+
+    def __init__(self) -> None:
+        self.place = 0
+        self.title: str | None = None
+        self.short: str | None = None
+        self.sized: threadlog.Event = {}  # every `sized` line's fields, each as last given
+        self.asks: dict[str, threadlog.Event] = {}  # each ask's last `ask` line
+        self.questions: dict[str, Question] = {}
+        self.checks: dict[str, threadlog.PlanCheck] = {}  # every check a plan saved
+        self.planned: set[str] = set()  # the asks a saved plan names
+        self.results: dict[str, list[tuple[int, threadlog.Event]]] = {}  # each check's results that stand, with places
+        self.makers: dict[int, str] = {}  # who made each result, by its line's `n`: a carried one's maker is its run's
+        self.closed: dict[str, threadlog.Event] = {}  # the first decision that closed each ask or check: it's final
+        self.answered: dict[str, threadlog.Event] = {}  # the first decision that says Answered, by its ask
+        self.decisions: list[threadlog.Event] = []
+        self.started: set[str] = set()
+        self.changed: dict[str, threadlog.Event] = {}  # the last decision with no result that names each ask
+        self.ids: set[str] = set()  # every ID a line gave
+        self.plan: threadlog.Event | None = None
+        self.plans: list[int] = []
+        # each reader's `reading` line, by its agent's ID and the plan it read: a reader resumed for a later plan is
+        # a second start
+        self.reading: dict[tuple[str, int], threadlog.Event] = {}
+        self.reads: list[threadlog.Event] = []
+        self.grown = False  # a `grown` line: the change passed levers.PLAN_LINES with asks no plan had
+        self.commits = _Commits()
+        # a moved thread's last `moved` line, its asks and checks by ID, the moved asks a later line has named (each
+        # by the ordinary rules from then), and its follow-ups taken up, by their places
+        self.moved: threadlog.Moved | None = None
+        self.moved_asks: dict[str, threadlog.MovedAsk] = {}
+        self.moved_checks: dict[str, threadlog.MovedCheck] = {}
+        self.ordinary: set[str] = set()
+        self.taken: dict[int, threadlog.Event] = {}
+        self.lines_decided: set[int] = set()  # the places of its steps taken off that a decision names
+        self.merged_in: int | None = None
+
+    def moved_in(self, e: threadlog.Moved) -> None:
+        """A `moved` line: the old thread's asks, checks and questions as its files said, where every later line
+        starts from. A later `moved` line (the list changed between the move and the new hooks) starts it again."""
+        # the last move's asks and questions go, but those a later line reworded (a moved question has no pick)
+        was = {q["id"] for q in (self.moved or {}).get("questions", [])}
+        self.moved, self.ordinary, self.taken, self.lines_decided = e, set(), {}, set()
+        self.asks = {i: a for i, a in self.asks.items() if a["kind"] != "moved"}
+        self.questions = {i: q for i, q in self.questions.items() if i not in was or q["pick"] is not None}
+        self.moved_asks = {a["id"]: a for a in e.get("asks", [])}
+        self.moved_checks = {c["id"]: c for c in e.get("checks", [])}
+        for a in e.get("asks", []):
+            if a["id"] not in self.asks:  # as an ask line would say it, by the move
+                said: threadlog.Event = {"n": e["n"], "at": e["at"], "by": e["by"], "kind": "moved", "id": a["id"]}
+                self.asks[a["id"]] = {**said, "text": a["text"], **({"type": a["type"]} if "type" in a else {})}
+        for c in e.get("checks", []):
+            # its result, made at the move: older than any later commit that names its ask, and newer than none
+            r: threadlog.Event = {"n": e["n"], "at": e["at"], "by": c.get("by") or e["by"], "check": c["id"]}
+            self.results[c["id"]] = [(self.place, {**r, "passed": c["result"] == "passed"})] if "result" in c else []
+        for q in e.get("questions", []):
+            answer = "" if q["done"] else None  # its answer, when it has one, is inside its words
+            self.questions[q["id"]] = {
+                "id": q["id"],
+                "text": q["text"],
+                "pick": None,
+                "ask": None,
+                "answer": answer,
+                "by": None,
+            }
+        self.ids.update(
+            x["id"] for part in (e.get("asks", []), e.get("checks", []), e.get("questions", [])) for x in part
+        )
+
+    def old(self, e: threadlog.Event) -> None:
+        """What a line does to a moved thread: a `moved` line starts it (again), a `taken_up` one takes a follow-up,
+        and any line that names a moved ask puts it under the ordinary rules."""
+        self.ordinary.update(a for a in self.names(e) if a in self.moved_asks)
+        if threadlog.moved(e):
+            self.moved_in(e)
+        elif e["kind"] == "taken_up":
+            self.taken.setdefault(e["follow_up"], e)
+        elif e["kind"] == "decision" and isinstance(e.get("line"), int):
+            self.lines_decided.add(e["line"])  # Drop it, or Put it back, which also wrote it as a question
+
+    def needs_plan(self) -> bool:
+        """Whether the thread's asks need a saved plan: a change's, once its branch grew past levers.PLAN_LINES
+        (a `grown` line). A fix, a question and a small change need none (Robin, 2 Dec)."""
+        return self.grown and self.sized.get("work") == "change"
+
+    def old_asks(self) -> set[str]:
+        """A moved thread's asks from before the record: its old list's, and the follow-ups taken into its steps."""
+        return {*self.moved_asks, *(e["ask"] for e in self.taken.values() if e.get("ask"))}
+
+    def names(self, e: threadlog.Event) -> list[str | None]:
+        """The asks a line names, as a moved ask leaves the old list's state at: an ask line rewording it, a start,
+        a commit, a result on one of its checks, a decision."""
+        kind = e["kind"]
+        if kind in ("ask", "started", "decision"):
+            return [e.get("id") if kind == "ask" else e.get("ask")]
+        if kind == "commit":
+            return [e.get("ask"), *e.get("touches", [])]
+        if kind == "result":
+            return [(self.checks.get(e["check"]) or self.moved_checks.get(e["check"]) or {}).get("ask")]
+        return []
+
+    def answer(self, q: str | None, e: threadlog.Event) -> None:
+        if q in self.questions:
+            self.questions[q]["answer"], self.questions[q]["by"] = e["text"], e["by"]
+
+    def saved(self, e: threadlog.Event) -> None:
+        """A `plan` line. A check's ask and whose are the first plan's that saved it: a later one rewords it only."""
+        self.plan = e
+        self.plans.append(e["n"])
+        self.planned.update(e["asks"])
+        self.ids.update(c["id"] for c in e["checks"])
+        self.ids.update(d["id"] for d in e.get("decisions", []))
+        self.ids.update(k["id"] for k in e.get("risks", []))
+        for c in e["checks"]:
+            was = self.checks.get(c["id"])
+            self.checks[c["id"]] = {**c, "ask": was["ask"], "whose": was["whose"]} if was else c
+
+    def decided(self, e: threadlog.Event) -> None:
+        self.decisions.append(e)
+        self.answer(e.get("question"), e)
+        ask, result = e.get("ask"), e.get("result")
+        if ask and e.get("commit") and not result:  # one that closes or answers its ask ties no commit to it
+            self.commits.decide(e["commit"], ask)
+        if ask and not result:
+            self.changed[ask] = e
+        elif ask and result:
+            (self.closed if result in NOT_DONE else self.answered).setdefault(ask, e)
+        elif result and e.get("check"):
+            self.closed.setdefault(e["check"], e)
+
+    def ran(self, e: threadlog.Event) -> None:
+        """A `result` line. An Undo (no pass or fail) takes back the last result its maker gave that check, so the
+        check reads as the result before it; with none of theirs to take back it changes nothing."""
+        stands = self.results.setdefault(e["check"], [])
+        self.makers.setdefault(e["n"], e["by"])
+        if e.get("passed") is not None:
+            stands.append((self.place, e))
+            return
+        theirs = [i for i, (_, r) in enumerate(stands) if r["by"] == e["by"]]
+        if theirs:
+            del stands[theirs[-1]]
+
+    def size(self, e: threadlog.Event) -> None:
+        """A `sized` line. The work is fixed once an ask has a commit: a line that would change it then is passed
+        over. The route is fixed once given, with its scope, as checklist.set_route keeps a list's."""
+        work = self.sized.get("work")
+        if work is None or e.get("work", work) == work or not self.commits.named():
+            given: threadlog.Event = {**e}
+            if "route" in self.sized:
+                given.pop("route", None), given.pop("scope", None)
+            self.sized.update(given)
+
+    def looked(self, e: threadlog.Event) -> None:
+        """A `reading` line (the first for each agent and plan is kept) or a `read` one (each kept)."""
+        if e["kind"] == "reading":
+            self.reading.setdefault((e["agent"] or "", e["plan"]), e)
+        else:
+            self.reads.append(e)
+
+    def take(self, e: threadlog.Event) -> None:
+        self.place += 1
+        self.old(e)
+        kind = e["kind"]
+        if kind in ("ask", "question", "decision"):
+            self.ids.add(e["id"])
+        if kind == "named":
+            self.title, self.short = e.get("title"), e.get("short") or self.short
+        elif kind == "sized":
+            self.size(e)
+        elif kind == "ask":
+            self.asks[e["id"]] = e
+        elif kind == "question":
+            was = self.questions.get(e["id"])  # reworded: its answer stays
+            said, by = (was["answer"], was["by"]) if was else (None, None)
+            q: Question = {
+                "id": e["id"],
+                "text": e["text"],
+                "pick": e.get("pick"),
+                "ask": e.get("ask"),
+                "answer": said,
+                "by": by,
+            }
+            self.questions[e["id"]] = q
+        elif kind == "answer":
+            self.answer(e["q"], e)
+        elif kind == "plan":
+            self.saved(e)
+        elif kind == "started":
+            self.started.add(e["ask"])
+        elif kind == "decision":
+            self.decided(e)
+        elif kind == "result":
+            self.ran(e)
+        elif kind == "commit" and e.get("sha"):
+            self.commits.take(e, self.place)
+        elif kind == "pr" and e.get("merged"):
+            self.merged_in = e.get("number")
+        elif kind in ("reading", "read"):
+            self.looked(e)
+        elif kind == "grown":
+            self.grown = True
+
+
+def fold(events: Iterable[threadlog.Event]) -> Record:
+    """A thread's Record from its log's lines, in one pass in the order given: the log's own, top to bottom. Earlier
+    and later below are places in that pass, never a line's `n`. An ask is:
+
+      closed    a decision closed it (Not doing, Not a bug). That is final: no later decision opens or answers it,
+                and it stays on the list
+      done      in a fix or a change: a saved plan names it (only in a change that needs one, Record.plan_needed;
+                in any other a plan isn't asked for), it has a commit, and each of its checks that is the
+                agent's has a last result that passed, wasn't dirty and comes after the last commit line that names
+                the ask (so a rebase's copy asks for the run again). With no agent check of its own, the plan and
+                the commit are enough. A Research ask, or any ask of a question, is done by a decision that says
+                Answered and by nothing else. In a thread of only files git ignores it needs no commit, and one
+                agent check at least
+      rerun     it would be done but for a result older than its last commit, or dirty
+      progress  a `started` line names it or a commit does; a failed or missing result, or no plan that names it
+                where one is needed,
+                leaves it here. One started and planned whose holding checks have each passed, with no commit yet,
+                lacks only its commit (needs_commit): where the person does git themselves it waits on theirs
+      todo      none of these
+
+    A commit counts for an ask its line names (`ask`, `touches`) and for one a decision with no result names it with
+    (one that closes or answers it ties none). Your own and a teammate's checks never hold an ask, nor does a check
+    a decision closed. A check's last result is the last that stands: an Undo takes back its maker's last. A line
+    about an ID the log never gave (its own line was left out) is passed over. unplanned and undecided are read from the same pass (Record).
+
+    A moved thread starts from its `moved` line: each of its asks done if the old list ticked it, else todo, until a
+    later line names it (moved_in, names); its checks' results count as made at the move, so a later commit that
+    names the ask makes them rerun. Until the thread is sized a fix or a change, a moved ask needs no plan, nor a
+    follow-up the person took into its steps, as the old thread had none of the record's: nothing holds it before its first edit, and a commit and its checks do it."""
+    log = _Lines()
+    for e in events:
+        log.take(e)
+    kept, by_ask, undecided = log.commits.now(log.asks)
+    checks: list[Check] = []
+    held: dict[str, list[Check]] = {}  # each ask's checks that hold it
+    for cid in _in_order({*log.checks, *log.moved_checks}):
+        stands = log.results.get(cid)
+        c: threadlog.PlanCheck | threadlog.MovedCheck = log.checks.get(cid) or log.moved_checks[cid]
+        changed = max((at for at, _ in by_ask.get(c.get("ask") or "", [])), default=0)
+        check = _check(c, stands[-1] if stands else None, cid in log.closed, changed, log.makers)
+        was = log.moved_checks.get(cid)
+        if was:  # a moved check's day, and what went wrong while its result is the move's
+            check["until"] = was.get("until")
+            moved_fail = log.moved and stands and stands[-1][1]["n"] == log.moved["n"] and check["state"] == "failed"
+            check["problem"] = was.get("problem") if moved_fail else None
+        checks.append(check)
+        if check["whose"] == "agent" and check["state"] != "closed" and check["ask"]:
+            held.setdefault(check["ask"], []).append(check)
+    sized = log.sized
+    asks = [_ask(log, i, [sha for _, sha in by_ask.get(i, [])], held.get(i, [])) for i in _in_order(log.asks)]
+    parts = (log.plan or {}).get("asks", {})
+    if sized.get("work") is None:  # a moved ask needs no plan until the thread is sized (above)
+        parts = {**parts, **dict.fromkeys(log.old_asks(), {})}
+    m: threadlog.Moved = log.moved or {}
+    planless = [a["id"] for a in asks if _answered(log, log.asks[a["id"]])]  # a question's asks, and Research ones
+    answered = {(r["agent"], r["plan"]) for r in log.reads}  # each reader's start that has its return, by its plan
+    return {
+        "typed": bool(log.asks) or log.moved is not None,
+        "title": log.title,
+        "short": log.short,
+        "work": sized.get("work"),
+        "ignored": sized.get("ignored", False),
+        "owner": sized.get("owner"),
+        "follows": sized.get("follows"),
+        "company": sized.get("company"),
+        "route": sized.get("route"),
+        "scope": sized.get("scope"),
+        "repos": sized.get("repos", []),
+        "asks": asks,
+        "checks": checks,
+        "questions": [log.questions[i] for i in _in_order(log.questions)],
+        "plan": log.plan,
+        "plans": log.plans,
+        "reads": log.reads,
+        "unanswered": [e for k, e in log.reading.items() if k not in answered],
+        "decisions": log.decisions,
+        "ids": {x: _in_order(i for i in log.ids if i[:1] == x) for x in threadlog.LETTERS},
+        "commits": kept,
+        "plan_needed": log.needs_plan(),
+        "unplanned": [
+            a["id"]
+            for a in asks
+            if a["state"] not in ("done", "closed")
+            and a["id"] not in planless
+            and a["id"] not in parts
+            and not (a["own"] or a["dropped"])
+        ],
+        "undecided": undecided,
+        "moved": m.get("n"),
+        "follow_up": _follow_up(log, m),
+        "review": m.get("review", []),
+        "handoff": m.get("handoff"),
+        "proof": m.get("proof"),
+        "task": m.get("task"),
+        "doc": m.get("doc"),
+        "plan_open": m.get("plan_open", []),
+        "merged_in": log.merged_in,
+        "dropped_lines": [
+            {"at": at, "text": t, "decided": at in log.lines_decided} for at, t in enumerate(m.get("dropped_lines", []))
+        ],
+        "order": m.get("order", []),
+    }
+
+
+def _follow_up(log: _Lines, m: threadlog.Moved) -> list[FollowUp]:
+    """A moved thread's Follow-up lines, each by its place: but those taken into the steps, and with those started
+    as their own task (the old list's, and a taken_up line's) said so."""
+    started = {s.get("at"): s.get("branch") for s in m.get("started", [])}
+    out: list[FollowUp] = []
+    for at, text in enumerate(m.get("follow_up", [])):
+        taken = log.taken.get(at)
+        if not (taken and taken.get("ask")):
+            branch = started.get(at) or (taken.get("branch") if taken else None)
+            out.append({"at": at, "text": text, "started": at in started or bool(taken), "branch": branch})
+    return out
+
+
+def _check(
+    c: threadlog.PlanCheck | threadlog.MovedCheck,
+    last: tuple[int, threadlog.Event] | None,
+    closed: bool,
+    changed: int,
+    makers: Mapping[int, str],
+) -> Check:
+    """A saved check with the last of its results that stands (its place in the log, its line), None for none.
+    changed: the place of the line that last changed its ask's commits, 0 for none. makers: who made each result, by
+    its line's `n`, for a carried result's run."""
+    at, r = last if last else (0, None)
+    carried = r.get("carried_from") if r else None
+    passed = r.get("passed") if r else None
+    stale = r is not None and (at < changed or (passed is True and r.get("dirty", False)))
+    state: kinds.CheckState = (
+        "closed" if closed else "todo" if r is None else "rerun" if stale else "passed" if passed else "failed"
+    )
+    return {
+        "id": c["id"],
+        "ask": c.get("ask"),
+        "text": c["text"],
+        "whose": c["whose"],
+        "state": state,
+        "passed": passed,
+        "stale": stale,
+        "by": (makers.get(carried, r["by"]) if carried is not None else r["by"]) if r else None,
+        "sha": r.get("sha") if r else None,
+        "dirty": r.get("dirty", False) if r else False,
+        "files": r.get("files", []) if r else [],
+        "carried_from": carried,
+        "n": r["n"] if r else None,
+        "at": r["at"] if r else None,
+        "agent": r.get("agent") if r else None,
+        "problem": None,
+        "until": None,
+    }
+
+
+def _answered(log: _Lines, e: threadlog.Event) -> bool:
+    """Whether ask line e is done by a decision, never a commit, and so never planned: a question's ask (its thread
+    sized a question, also one sized again after its asks were saved) or a Research one."""
+    return log.sized.get("work") == "question" or e.get("type") == "Research"
+
+
+def _ask(log: _Lines, i: str, shas: list[str], held: list[Check]) -> Ask:
+    """Ask i (its last `ask` line) with its state, as fold's words say. shas: its commits; held: the checks that
+    hold it."""
+    e, by, why = log.asks[i], log.closed.get(i), log.changed.get(i)
+    was = log.moved_asks.get(i)
+    # a plan names it, or the thread needs none (a moved ask of a thread not sized since included: fold's words)
+    planned = i in log.planned or not log.needs_plan()
+    started = i in log.started
+    state: kinds.AskState = "progress" if started or shas else "todo"
+    answered = _answered(log, e)
+    ignored = log.sized.get("ignored")
+    passed = all(c["state"] in ("passed", "rerun") for c in held)
+    change: Optional[Changed] = {"decision": why["id"], "text": why["text"], "why": why["why"]} if why else None
+    if by:
+        state = "closed"
+    elif answered:
+        by = log.answered.get(i)
+        state = "done" if by else state
+    elif (held if ignored else shas and planned) and passed:
+        state = "rerun" if any(c["stale"] for c in held) else "done"
+    waits = state == "progress" and not (answered or ignored or shas) and planned and passed
+    out: Ask = {
+        "id": i,
+        "text": e["text"],
+        "type": e.get("type"),
+        "state": state,
+        "started": started,
+        "changed": change if state not in ("done", "closed") else None,
+        "last_change": change,
+        "needs_commit": waits,
+        "commits": shas,
+        "result": by.get("result") if by else None,
+        "why": by.get("why") if by else None,
+        "decision": by.get("id") if by else None,
+        "moved": False,
+        "dropped": False,
+        "own": bool(was and was.get("own")),
+        "until": was.get("until") if was else None,
+        "now": None,
+        "cause": None,
+    }
+    if was is not None and i not in log.ordinary:  # as the old list left it: no later line names it yet
+        out["state"], out["moved"], out["dropped"] = "done" if was["done"] else "todo", True, bool(was.get("dropped"))
+        out["result"], out["why"] = was.get("result"), was.get("why")
+        out["now"], out["cause"] = was.get("now"), was.get("cause")
+        out["changed"], out["needs_commit"], out["decision"] = None, False, None
+    return out
+
+
+# ---------- what each of the helper's calls refuses ----------
+
+CALLS = ("save_task", "save_plan", "start_ask", "add_decision")
+# a check's, as a refusal says it to the agent that reads it: `you` is the person
+WHOSE = {"agent": "the agent's", "you": "the person's", "team": "the team's"}
+NO_PLAN = "a question has no plan: answer it with add_decision"
+NO_ASKS = "the thread's asks (save_task first)"
+OLD = (
+    "this thread was started before the record: it keeps its own files "
+    "(work, save_plan, start_ask and add_decision are for a new thread)"
+)
+IDS = {"R": "an ask", "Q": "a question", "C": "a check", "D": "a decision", "K": "a risk"}  # what each letter names
+PLACES = {"asks": "ask", "questions": "question", "checks": "check", "decisions": "decision", "risks": "risk"}
+# every field each call takes: its own ("") and those of each record in one of its lists (a plan's `asks`: of each
+# ask's part). The helper's schema only names them; a field that isn't here is refused by its name
+_TASK = "session task work asks questions did id follows ignored short owner later after park until repos route scope"
+_PLAN = "session asks checks cause approach decisions turned_down risks no_risks cost reuses standards docs"
+TAKES: dict[str, dict[str, tuple[str, ...]]] = {
+    "save_task": {"": tuple(_TASK.split()), "asks": ("id", "text", "type"), "questions": ("id", "text", "pick", "ask")},
+    "save_plan": {
+        "": tuple(_PLAN.split()),
+        "asks": ("before", "after", "where", "not_when", "folders"),
+        "checks": ("id", "ask", "text", "whose"),
+        "decisions": ("id", "picked", "why"),
+        "turned_down": ("way", "why"),
+        "risks": ("id", "text", "check"),
+    },
+    "start_ask": {"": ("session", "ask")},
+    "add_decision": {"": ("session", "text", "why", *threadlog.DECISION_NAMES, "result")},
+}
+IN_PLACE = {"cases": "use where and not_when", "todo": "use asks"}  # what to send for a field a call no longer takes
+ASK_PARTS = {"before": "Before", "after": "After", "where": "Where", "not_when": "not_when", "folders": "folders"}
+ASK_LISTS = ("not_when", "folders")  # the parts that are lists of words; the others are one text
+# what a plan says of each ask it must cover, by the thread's kind; a Research ask's part, when given, is as a fix's
+ASK_NEEDS = {"fix": ("after", "folders"), "change": ("before", "after", "where", "folders")}
+PLAN_TEXTS, PLAN_LISTS = ("cause", "approach", "cost", "no_risks"), ("reuses", "standards", "docs")
+PLAN_NEEDS = {"fix": ("cause",), "change": ("approach", "cost", "reuses", "standards")}
+TASK_TEXTS = ("task", "short", "owner", "follows")
+TASK_CHARS = {"short": levers.SHORT_NAME_CHARS, "owner": levers.HEADER_CHARS}
+
+
+def refusal(missing: list[str]) -> str:
+    """The one line a refused call answers with: each thing missing names, in its order."""
+    return f"Not saved: {' '.join('; '.join(missing).split())}."  # one line, whatever a call's words held
+
+
+def _said(v: object) -> str:
+    """A text an agent gave, or nothing for a blank or anything that isn't text."""
+    return v.strip() if isinstance(v, str) else ""
+
+
+def _words(v: object) -> list[str]:
+    """A list of texts an agent gave, or none when it isn't one or holds anything but a text with words in it."""
+    if not isinstance(v, list):
+        return []
+    said = [x for x in v if isinstance(x, str) and x.strip()]
+    return said if len(said) == len(v) else []
+
+
+def _given(v: object) -> bool:
+    return v is not None and v != "" and v != []
+
+
+def _one_line(v: object) -> bool:
+    """Whether a text an agent gave is one line, as every reader of the three files splits one (str.splitlines)."""
+    return not isinstance(v, str) or v.splitlines() in ([], [v])
+
+
+def _breaks(said: Mapping[str, object], of: str = "") -> list[str]:
+    """The refusal of each text of a call that holds a line break, named as the call's other refusals name it
+    (`R1's after`, `check 3's text`, `cause`). Each text is written as one line of the thread's list, spec or plan,
+    so a second line in one would be read there as a line of its own: a step ticked, a Proof, a check passed."""
+    out: list[str] = []
+    for k, v in said.items():
+        if isinstance(v, dict):  # a plan's asks, each under its ID
+            for i, part in v.items():
+                out += _breaks(part, f"{i}'s ") if isinstance(part, dict) else []
+            continue
+        whole = True
+        for n, x in enumerate(v if isinstance(v, list) else [v], 1):
+            if isinstance(x, dict):  # a record of a list: by its ID, or its place
+                name = x["id"] if _said(x.get("id")) and _one_line(x["id"]) else f"{PLACES.get(k, k)} {n}"
+                out += _breaks(x, f"{name}'s ")
+            whole = whole and _one_line(x)
+        out += [] if whole else [f"{of}{k} has a line break"]
+    return out
+
+
+def _one_of(words: tuple[str, ...]) -> str:
+    return " or ".join(filter(None, (", ".join(words[:-1]), words[-1])))
+
+
+def _extra(call: str, level: str, name: str, item: Mapping[str, object]) -> list[str]:
+    """The refusal of each field a call doesn't take, by its name, so nothing passes here and is refused when its
+    line is written. name: whose field it is (`the call`, `R1`, `check 2`)."""
+    more = [k for k in item if k not in TAKES[call][level]]
+    return [f"{name} has {k}, which {call} doesn't take" + (f": {IN_PLACE[k]}" if k in IN_PLACE else "") for k in more]
+
+
+def _unknown(sent: object, have: Iterable[str], letter: str, of: str = "", its: str = "") -> list[str]:
+    """The refusal of an ID Shabash never gave for a thing of that letter (an agent never makes one up), or nothing
+    for one it did: another thing's ID by what it isn't (`C1 isn't an ask`), any other as not in the log. its: whose
+    ID it is (`check 2's `), said for one that isn't a text, which has no words of its own to be named by."""
+    if isinstance(sent, str) and sent in have:
+        return []
+    if any(x != letter and threadlog.number(sent, x) is not None for x in IDS):
+        return [f"{of}{sent} isn't {IDS[letter]}"]
+    return [f"{of}{_said(sent) or its + 'ID'} isn't in the log"]
+
+
+def _named(
+    call: str, args: Mapping[str, object], field: str, letter: str, have: Iterable[str], out: list[str]
+) -> list[tuple[str, Mapping[str, object]]]:
+    """Each record of one of a call's lists with the name a refusal gives it: its ID when it sends one the log has,
+    else its place (`check 2`). Refused: a list that isn't one, an ID the log doesn't have or one sent twice, and a
+    field the call doesn't take. One that isn't a record reads as an empty one, so it's named for all it lacks."""
+    v = args.get(field)
+    if not isinstance(v, list):
+        out += [f"{field} isn't a list"] if _given(v) else []
+        return []
+    have, seen, named = set(have), set[str](), []
+    for i, x in enumerate(v, 1):
+        item: Mapping[str, object] = x if isinstance(x, dict) else {}
+        name, sent = f"{PLACES.get(field, field)} {i}", item.get("id")
+        if letter and _given(sent):
+            out += _unknown(sent, have, letter, its=f"{name}'s ") or (
+                [f"{sent} is given twice"] if sent in seen else []
+            )
+            if isinstance(sent, str) and sent in have:
+                name = sent
+                seen.add(sent)
+        out += _extra(call, field, name, item)
+        named.append((name, item))
+    return named
+
+
+def _lacks(name: str, item: Mapping[str, object], fields: tuple[str, ...]) -> list[str]:
+    return [f"{name} has no {f}" for f in fields if not _said(item.get(f))]
+
+
+def _plain(folder: str, name: bool = False) -> bool:
+    """Whether a folder an agent named is a plain path a repo can hold: relative, with no `..` part, no leading `-`
+    and none of git's pattern marks. name: one folder's name, with no `/` and not `.`."""
+    parts = folder.split("/")
+    off = folder.startswith(("/", "-")) or ".." in parts or any(c in folder for c in "*?[")
+    return not off and not (name and (len(parts) > 1 or folder == "." or "\\" in folder))
+
+
+def _task_fields(args: Mapping[str, object]) -> list[str]:
+    """save_task's own fields besides its asks and questions: each of the type its line takes, the names no longer
+    than the list's readers take (checklist's header lines)."""
+    out = [] if _said(args.get("task")) else ["task"]
+    out += [f"{f} isn't text" for f in TASK_TEXTS[1:] if _given(args.get(f)) and not isinstance(args.get(f), str)]
+    for f, most in TASK_CHARS.items():
+        if len(_said(args.get(f))) > most:
+            out.append(f"{f} is {len(_said(args.get(f)))} characters, {most} at most")
+    repos = args.get("repos")
+    if _given(repos) and not all(_plain(r, True) for r in _words(repos) or [".."]):
+        out.append("repos isn't a list of plain folder names")
+    if args.get("ignored") is not None and not isinstance(args.get("ignored"), bool):
+        out.append("ignored isn't true or false")
+    return out
+
+
+def _task(args: Mapping[str, object], record: Record, out: list[str]) -> None:
+    work, known = args.get("work"), [a["id"] for a in record["asks"]]
+    out += _extra("save_task", "", "the call", args)
+    if work not in kinds.THREAD_WORKS:
+        out.append(f"work isn't {_one_of(kinds.THREAD_WORKS)}")
+    elif record["work"] and work != record["work"]:  # what makes an ask done can't change under work already planned
+        held = (
+            ["its plan is saved"]
+            if record["plan"]
+            else [f"{a['id']} has a commit" for a in record["asks"] if a["commits"]]
+        )
+        out += [f"work stays {record['work']}: {why}" for why in held[:1]]
+    asks = _named("save_task", args, "asks", "R", known, out)
+    if not asks:
+        out.append("asks: none given")
+    new = sum(a.get("id") not in known for _, a in asks)  # an ask that sends no ID of the log's is a new one
+    still = new + sum(a["state"] not in ("done", "closed") for a in record["asks"])
+    if still > levers.ASKS_MAX:
+        out.append(f"asks: {still} open after this call, {levers.ASKS_MAX} at most")
+    if new + len(known) > levers.ASKS_EVER_MAX:
+        out.append(f"asks: {new + len(known)} in the thread after this call, {levers.ASKS_EVER_MAX} at most")
+    types = ("Research",) if work == "question" else kinds.STEP_KINDS
+    for name, a in asks:
+        out += _lacks(name, a, ("text",))
+        if len(_said(a.get("text")).split()) > levers.ASK_WORDS_MAX:
+            out.append(f"{name} is {len(_said(a.get('text')).split())} words, {levers.ASK_WORDS_MAX} at most")
+        if a.get("type") not in types:
+            out.append(f"{name}'s type isn't {_one_of(types)}")
+        if threadlog.yours(_said(a.get("text"))):  # the list would read it as the person's step
+            out.append(f"{name} starts You:, which is a question for the person: send it in questions")
+        if threadlog.tried(_said(a.get("text"))):  # its step, ticked, would read as a tried check (checklist.TEST_BOX)
+            out.append(
+                f"{name} starts as a check's result (Test passed:), which its step would read as: word it as the ask"
+            )
+    for name, q in _named("save_task", args, "questions", "Q", [q["id"] for q in record["questions"]], out):
+        if "?" not in _said(q.get("text")):
+            out.append(f"{name} has no question mark")
+        out += _lacks(name, q, ("pick",))
+        if _given(q.get("ask")):
+            out += _unknown(q.get("ask"), known, "R", f"{name}'s ask ")
+    out += _task_fields(args) + _breaks(args)
+
+
+def _plan_ask(rid: str, said: object, needs: tuple[str, ...], facts: Facts, out: list[str]) -> None:
+    """One ask of a plan: each part its thread's kind needs, and each it gives, readable; its folders plain paths
+    (_plain) that lie in the repo."""
+    part: Mapping[str, object] = said if isinstance(said, dict) else {}
+    out += _extra("save_plan", "asks", rid, part)
+    for field, label in ASK_PARTS.items():
+        v = part.get(field)
+        if not (_words(v) if field in ASK_LISTS else _said(v)) and (field in needs or _given(v)):
+            out.append(f"{rid} has no {label}")
+    for f in _words(part.get("folders")):
+        if not _plain(f):
+            out.append(f"{rid}'s folder {f} isn't a relative path with no .., *, ?, [ or leading -")
+        elif facts["repos"] and f.split("/")[0] not in facts["repos"]:
+            out.append(f"{rid}'s folder {f} needs its repo first: {facts['repos'][0]}/{f}")
+        elif not facts["in_repo"](f):
+            out.append(f"{rid}'s folder {f} isn't inside the repo")
+
+
+def _plan_checks(
+    checks: list[tuple[str, Mapping[str, object]]], record: Record, out: list[str]
+) -> tuple[dict[str, list[object]], set[str]]:
+    """A plan's checks as a call sends them: a new one whole, a saved one (by its ID) reworded and never moved to
+    another ask or another's to run. A saved check a call leaves out stays as it is. -> (for each ask, whose each of
+    its checks is that no decision closed, once the call is saved; the asks with a check at all)."""
+    saved, known = {c["id"]: c for c in record["checks"]}, [a["id"] for a in record["asks"]]
+    held: dict[str, list[object]] = {}
+    for kept in record["checks"]:
+        if kept["ask"]:  # a moved check tied to no step holds none
+            held.setdefault(kept["ask"], []).extend([] if kept["state"] == "closed" else [kept["whose"]])
+    for name, c in checks:
+        out += _lacks(name, c, ("text",))
+        if kinds.PROBLEM.strip() in _said(c.get("text")):  # a failed Test line is split there (checklist.tests_in)
+            out.append(f"{name}'s text can't hold '{kinds.PROBLEM}'")
+        was = saved.get(name)
+        if was:
+            if any(
+                _given(got) and got != its for got, its in ((c.get("ask"), was["ask"]), (c.get("whose"), was["whose"]))
+            ):
+                out.append(f"{name} stays {was['ask']}'s and {WHOSE[was['whose']]}: add a new check instead")
+            continue
+        out += _unknown(c.get("ask"), known, "R", f"{name}'s ask ")
+        if c.get("whose") not in kinds.CHECK_WHOSE:
+            out.append(f"{name}'s whose isn't {_one_of(kinds.CHECK_WHOSE)}")
+        said = (c.get("ask"), c.get("whose"), _said(c.get("text")))
+        same = [k["id"] for k in record["checks"] if (k["ask"], k["whose"], k["text"]) == said]
+        out += [f"{same[0]} already says this: send its id to reword it"] if same else []
+        held.setdefault(_said(c.get("ask")), []).append(c.get("whose"))
+    return held, set(held)
+
+
+def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[str]) -> None:
+    work = record["work"]
+    if work != "fix" and work != "change":
+        out.append(NO_PLAN if work == "question" else NO_ASKS)
+        return
+    out += _extra("save_plan", "", "the call", args)
+    said, known = args.get("asks"), [a["id"] for a in record["asks"]]
+    parts: Mapping[object, object] = said if isinstance(said, dict) else {}
+    for rid in parts:
+        out += _unknown(rid, known, "R")
+    notes: list[str] = []  # what its checks lack, said after its asks
+    held, checked = _plan_checks(_named("save_plan", args, "checks", "C", record["ids"]["C"], notes), record, notes)
+    for a in record["asks"]:
+        rid, research = a["id"], a["type"] == "Research"  # a Research ask is answered: no part, no check
+        must = a["state"] != "closed" and not research
+        if rid in parts:
+            _plan_ask(rid, parts[rid], ASK_NEEDS["fix" if research else work], facts, out)
+        elif must:
+            out.append(f"{rid} is left out of asks")
+        if must and not held.get(rid):
+            out.append(f"{rid}'s checks are all closed: add a new one" if rid in checked else f"{rid} has no check")
+        elif must and record["ignored"] and "agent" not in held[rid]:
+            out.append(
+                f"{rid} needs a check whose is agent: its files are ignored by git, so no commit can show it done"
+            )
+    out += notes
+    own: list[str] = []  # the plan's own parts it lacks, a missing standards told where they're named
+    _plan_parts(args, record, work, own)
+    out += [f"standards: the ids of the rules you read in {facts['guide']}" if p == "standards" else p for p in own]
+    out += [
+        f"standard {s} isn't in {facts['guide']}" for s in _words(args.get("standards")) if not facts["standard"](s)
+    ]
+    unknown = [s for s in _words(args.get("docs")) if not facts["doc"](s)]
+    if unknown:
+        have = facts["sections"]()
+        there = f"they have: {', '.join(have)}" if have else "the repo has none Shabash reads: leave docs out"
+        out += [f"section {s} isn't in the repo's docs ({there})" for s in unknown]
+    out += _breaks(args)
+
+
+def _plan_parts(args: Mapping[str, object], record: Record, work: str, out: list[str]) -> None:
+    """A plan's own parts: those its thread's kind needs, and each it gives, whole."""
+    for field in (*PLAN_TEXTS, *PLAN_LISTS):
+        v = args.get(field)
+        if not (_said(v) if field in PLAN_TEXTS else _words(v)) and (field in PLAN_NEEDS[work] or _given(v)):
+            out.append(field)
+    made = [d["id"] for d in record["decisions"]]  # add_decision's lines: a plan's decision never takes one's ID
+    decisions = _named("save_plan", args, "decisions", "D", record["ids"]["D"], out)
+    for name, d in decisions:
+        out += [f"{name} is a decision already made: leave its ID out for a new one"] if name in made else []
+        out += _lacks(name, d, ("picked", "why"))
+    turned = _named("save_plan", args, "turned_down", "", (), out)
+    for name, t in turned:
+        out += _lacks(name, t, ("way", "why"))
+    risks = _named("save_plan", args, "risks", "K", record["ids"]["K"], out)
+    for name, k in risks:
+        out += _lacks(name, k, ("text",))
+        if _given(k.get("check")):  # a saved check, by its ID: a new one has none to name yet
+            out += _unknown(k.get("check"), record["ids"]["C"], "C", f"{name}'s check ")
+    if work == "change":
+        out += [] if decisions else ["a decision picked, with its why"]
+        out += [] if turned else ["a way turned down, with its why"]
+        out += [] if risks or _said(args.get("no_risks")) else ["risks, or no_risks with its reason"]
+
+
+def read_due(record: Record) -> bool:
+    """Whether the thread's last saved plan is due a read by its reader (step 5): it has no `read` line, and the plan
+    saved before it, if any, has no `read` line that is unclear. A plan saved in answer to its reader is so not sent
+    to it again, so a reader that keeps naming lines can't loop: "the plan goes back once" is two lines of the log,
+    never a count. A reader that was stopped, or never started, leaves its plan due. False with no plan."""
+    plans = record["plans"]
+    if not plans:
+        return False
+    found = {(r["plan"], r["found"]) for r in record["reads"]}
+    read = {n for n, _ in found}
+    return plans[-1] not in read and not (len(plans) > 1 and (plans[-2], "unclear") in found)
+
+
+def unplanned(record: Record, ask: Ask) -> bool:
+    """Whether start_ask refuses ask for want of a plan: an ask of a change that needs one (Record.plan_needed) that no
+    saved plan names (a Research ask needs none)."""
+    was = record["plan"]
+    return record["plan_needed"] and ask["type"] != "Research" and not (was and ask["id"] in was["asks"])
+
+
+def _start(args: Mapping[str, object], record: Record, out: list[str]) -> None:
+    rid = args.get("ask")
+    ask = next((a for a in record["asks"] if a["id"] == rid), None)
+    out += _extra("start_ask", "", "the call", args)
+    if ask is None:
+        out += _unknown(rid, (), "R") if _said(rid) else ["ask"]
+    elif ask["state"] == "closed":
+        out.append(f"{ask['id']} is closed")
+    elif unplanned(record, ask):
+        out.append(f"{ask['id']} has no plan (save_plan first)")
+
+
+def _decision_names(args: Mapping[str, object], about: list[str], record: Record) -> list[str]:
+    """What add_decision refuses of the things it names (about): one ask, check or question at most, and a commit
+    only with its ask, no result, and one of the thread's own commits that wasn't brought in."""
+    out: list[str] = []
+    one = [k for k in about if k != "commit"]  # a commit is named with the ask it counts for
+    if len(one) > 1:
+        out.append(f"{' and '.join(one)} are given: one at most")
+    if "commit" in about and "ask" not in about:
+        out.append("the ask the commit counts for")
+    if "commit" in about and _given(args.get("result")):
+        out.append("result: a decision that names a commit closes nothing, so leave result out")
+    shas = {c["sha"]: c["brought"] for c in record["commits"]}
+    have = {"ask": ("R", record["ids"]["R"]), "check": ("C", record["ids"]["C"]), "question": ("Q", record["ids"]["Q"])}
+    for k in about:
+        if k in have:
+            out += _unknown(args.get(k), have[k][1], have[k][0], its=f"the {k}'s ")
+        elif args.get(k) not in shas:
+            out.append(f"commit {_said(args.get(k)) or 'ID'} isn't in the thread's commits")
+        elif shas[str(args.get(k))]:
+            out.append(f"{args.get(k)} was brought in, not made for an ask")
+    return out
+
+
+def _decision(args: Mapping[str, object], record: Record, out: list[str]) -> None:
+    about = [k for k in threadlog.DECISION_NAMES if _given(args.get(k))]
+    out += _extra("add_decision", "", "the call", args)
+    if not _said(args.get("text")):
+        out.append("text (your answer)" if "question" in about else "text")
+    if not _said(args.get("why")):
+        out.append("why")
+    out += _decision_names(args, about, record)
+    ended = {a["id"]: ("answered" if a["result"] == "Answered" else "closed", a["decision"]) for a in record["asks"]}
+    ended.update({d["check"]: ("closed", d["id"]) for d in record["decisions"] if d.get("check") and d.get("result")})
+    for i in (_said(args.get("ask")), _said(args.get("check"))):
+        how, by = ended.get(i, ("", None))
+        out += [f"{i} is {how} by {by}"] if by else []
+    if args.get("result") == "Answered":  # only a question's ask or a Research one is answered, and never a check
+        asked = [a["id"] for a in record["asks"] if a["type"] != "Research" and record["work"] != "question"]
+        for i in (i for i in (*asked, *record["ids"]["C"]) if i in (args.get("ask"), args.get("check"))):
+            out.append(f"{i} isn't a question: close it with Not doing or Not a bug, or leave result out")
+    if _given(args.get("result")):
+        if args.get("result") not in kinds.DECISION_RESULTS:
+            out.append(f"result isn't {_one_of(kinds.DECISION_RESULTS)}")
+        if "ask" not in about and "check" not in about:
+            out.append("the ask or check the result closes")
+    out += _breaks(args)
+
+
+def missing(call: str, args: Mapping[str, object], record: Record, facts: Facts) -> list[str]:
+    """What keeps one of the helper's calls (CALLS) from being saved, each thing named by its ID, or by its place in
+    the call when it has none yet (`R2 has no check`, `ask 3 has no text`); nothing when it may be saved. args: the
+    call's own words, as the agent sent them, of any type. record: the chat's thread, folded. It reads nothing else:
+    facts answers what only its caller can (Facts). Raises ValueError for a call that isn't one of the four.
+
+    save_task with no `work`, asks or questions, on a thread that isn't typed, is made as today and asked nothing
+    (asks or questions with no `work` are refused for it: they'd make no thread the old way). Any other call on a
+    thread started before the record (facts' `old`) is refused with one line (OLD), and any call but save_task on a
+    thread with no asks yet with one (NO_ASKS). Every call refuses a field it
+    doesn't take (TAKES), at each level, an ID Shabash never gave or another thing's ID, and (but start_ask) a text
+    of its own that holds a line break (_breaks).
+
+      save_task     a `work` that isn't one of the three, or another once a plan is saved or an ask has a commit; no
+                    asks, more open after the call than levers.ASKS_MAX or more ever than levers.ASKS_EVER_MAX; an
+                    ask with no text, too many words (levers.ASK_WORDS_MAX) or a type that isn't a step's kind
+                    (Research alone, for a question), or whose words start as a person's step (threadlog.yours); a
+                    question with no question mark or no pick; no `task`; a
+                    name of the wrong type or longer than its readers take, `repos` that aren't plain folder names
+      save_plan     a question's thread. An ask the plan must cover (not closed, not Research) left out, without the
+                    parts its kind needs (ASK_NEEDS), or with no check that no decision closed, counting the saved
+                    checks the call leaves out, which stay; in a thread of only files git ignores, with none of
+                    those the agent's. A folder that isn't a plain path (_plain) inside the repo, or, in a
+                    chat started in a folder of repos, doesn't start with one of the thread's repos. A new check with
+                    no text, ask or whose, whose words hold kinds.PROBLEM, or that says what a saved one does (the
+                    same ask, whose and words: sent again without its ID it would be a second check); a saved one moved to another ask or another's to run. The plan's own
+                    parts its kind needs (PLAN_NEEDS), and for a change a decision, a way turned down and its risks;
+                    a decision under the ID of one add_decision made; a risk's check that isn't a saved check; a
+                    standard or a docs section that isn't there
+      start_ask     an ask the log doesn't have, a closed one, or one with no plan in a change that needs one
+                    (Record.plan_needed; a Research ask needs none)
+      add_decision  no text or why; more than one of an ask, a check and a question; a commit with no ask, with a
+                    result, brought in (a merge, a carried commit) or that isn't one of the thread's now, by its
+                    whole sha; an ask or a check a decision already closed or answered; Answered for a check, or for an ask that isn't a question's or Research;
+                    a result that isn't one of the three, or with no ask or check"""
+    if call not in CALLS:
+        raise ValueError("not one of the helper's calls")
+    asked = any(args.get(f) is not None for f in ("asks", "questions"))  # what only a typed thread takes
+    if call == "save_task" and args.get("work") is None and not asked and not record["typed"]:
+        return []  # a thread made the old way: nothing here is asked of it
+    if facts["old"]:
+        return [OLD]
+    if call != "save_task" and not record["typed"]:
+        return [NO_ASKS]
+    out: list[str] = []
+    if call == "save_task":
+        _task(args, record, out)
+    elif call == "save_plan":
+        _plan(args, record, facts, out)
+    elif call == "start_ask":
+        _start(args, record, out)
+    else:
+        _decision(args, record, out)
+    return out

@@ -1,0 +1,77 @@
+"""What GitHub says about a pull request's checks, read into one word, and the checks that failed by name. The engine
+reads it through gitstate (rows, the pilot report); the Stop hook reads it from its plugin copy (mac/build.sh) to see
+whether the PR on Claude's branch is failing, by the same rules as the row."""
+
+from __future__ import annotations
+
+TYPE_CHECKING = False  # the hints below are for a type checker: the Stop hook never loads typing
+if TYPE_CHECKING:
+    from typing import Iterable
+    from typing_extensions import TypeGuard  # typing's own from 3.10
+    from records import CheckFailed, GhCheck, GhPR
+
+
+def is_gh_pr(x: object) -> TypeGuard[GhPR]:
+    """A PR as gh gives it: an object, with the fields gh was asked for in GitHub's types."""
+    return isinstance(x, dict)
+
+
+# a check's state while it hasn't finished ("": one with no state yet)
+PENDING = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", ""})
+
+
+def latest(rollup: Iterable[GhCheck] | None) -> list[GhCheck]:
+    """Each check's latest run only: a cancelled run that was re-run and passed isn't a failure any more."""
+    by = {}  # type: dict[tuple[object, ...], tuple[str, GhCheck]]
+    for c in rollup or []:
+        key = (c.get("workflowName") or "", c.get("name") or c.get("context") or "")
+        at = c.get("completedAt") or c.get("startedAt") or c.get("createdAt") or ""
+        if not key[1] or key not in by or at >= by[key][0]:
+            by[key if key[1] else (id(c),)] = (at, c)
+    return [c for _, c in by.values()]
+
+
+def ci_state(rollup: Iterable[GhCheck] | None) -> str:
+    """One word for a PR's or run's checks: passing, failing, running, waiting (a required check never reported),
+    or none. Passing only when every check passed, was skipped or ended neutral (GitHub counts a neutral result as
+    passing for a required check): a state we don't know, a check that finished with no result included, is never
+    read as passing."""
+    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in latest(rollup)]
+    if not states:
+        return "none"
+    if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
+        return "failing"
+    if any(s in PENDING for s in states):
+        return "running"
+    if any(s == "EXPECTED" for s in states):
+        return "waiting"
+    if all(s in ("SUCCESS", "NEUTRAL", "SKIPPED") for s in states):
+        return "passing"
+    return "unknown"
+
+
+def still_running(rollup: Iterable[GhCheck] | None) -> bool:
+    """Whether any check's latest run hasn't finished (queued, in progress, waiting), whatever the others say: a
+    failure already in doesn't make the rest final."""
+    return any(
+        (c.get("conclusion") or c.get("state") or c.get("status") or "").upper() in PENDING for c in latest(rollup)
+    )
+
+
+def failing(rollup: Iterable[GhCheck] | None) -> list[CheckFailed]:
+    """The checks that failed, by name, with their links: 'circleci: e2e', 'Vercel', 'CI / typecheck'."""
+    out: list[CheckFailed] = []
+    for c in latest(rollup):
+        st = (c.get("conclusion") or c.get("state") or "").upper()
+        if st in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"):
+            name = c.get("name") or c.get("context") or "a check"
+            if name.startswith("continuous-integration/jenkins/"):
+                name = f"Jenkins ({name.rsplit('/', 1)[-1]})"  # Jenkins' own status name
+            wf = c.get("workflowName")
+            out.append(
+                {
+                    "name": f"{wf} / {name}" if wf and wf != name else name,
+                    "url": c.get("detailsUrl") or c.get("targetUrl"),
+                }
+            )
+    return out

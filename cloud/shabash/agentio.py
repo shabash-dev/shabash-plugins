@@ -1,0 +1,511 @@
+"""One hook script for every agent: Claude Code, Codex, Cursor and Grok Build call the same scripts with slightly
+different input.
+
+Claude Code sends its own events (UserPromptSubmit, PreToolUse, Stop...). Codex sends the same names and fields, plus
+turn_id, and its session files are under ~/.codex. Cursor runs Shabash's own entries in ~/.cursor/hooks.json, and the hooks in
+~/.claude/settings.json too ("third-party configs", on by default; that copy steps aside: twin()), with its own names
+(beforeSubmitPrompt, preToolUse, stop...), no cwd (workspace_roots instead), and its own tool names (Shell, Write,
+Read). Seen on 2026-09-29 with Cursor 3.22; cursor.com/docs/agent/hooks. Grok Build runs Shabash's own entries in
+~/.grok/hooks/shabash.json (marked --grok), and the hooks in ~/.claude/settings.json and ~/.cursor/hooks.json too (its
+"Claude Code compatibility" and "Cursor compatibility", on by default; those copies step aside: twin()). Its events
+carry Claude Code's event name as hook_event_name, and the rest in camelCase (hookEventName, sessionId, toolName,
+toolInput), its own tool names (run_terminal_command, read_file, search_replace), and no transcript_path; it reads
+Claude Code's answers (hookSpecificOutput's permissionDecision, a Stop's decision "block"). From its docs, read
+2026-12-03 (docs.grok.com/build/features/hooks; github.com/xai-org/grok-build, docs/user-guide/10-hooks.md), not yet
+seen in a real Grok event.
+
+normalize() turns any of them into the Claude shape the scripts read, with "agent" added. The reply helpers write
+each agent's answer: Claude's hookSpecificOutput; Codex's is the same except that it can't show an "ask" (it fails the
+hook and runs the step), so an ask becomes a deny that says how to go ahead; Cursor reads Claude's shape from these
+hooks and its own (permission, agent_message, additional_context), so both are sent. A Stop's send-on (carry_on) is
+decision "block" for Claude Code and Codex, and followup_message for Cursor, which has no stop_hook_active: carried_on
+reads its loop_count instead.
+
+It also holds what every hook reads from its input the same way: the event (event()), the session id it names files by
+(session_id()) and the step's input (tool_input()), how a hook writes down its own failure (trace()), and how it starts
+work it leaves running in the background (background()).
+"""
+
+from __future__ import annotations
+
+import os
+
+import agents  # each agent's profile: standard library and kinds only, so every hook can pay for it
+import own  # the data folder's files
+import reads  # what this looks at and reads outside the data folder, and why (a copy of the engine's)
+
+TYPE_CHECKING = False  # every hook imports this module: typing is read by the type checker, never loaded
+if TYPE_CHECKING:
+    from records import HookAnswer
+    from session_types import Event
+    from typing import Mapping
+
+    from typing_extensions import TypeGuard  # typing's own from 3.10
+
+
+# An event with none of Cursor's, Grok's or Codex's marks is Claude Code's own: its events don't say which agent sent
+# them, and Shabash's hooks go in these agents only. A choice where a mark is missing: a Codex event with no turn_id whose
+# transcript isn't under ~/.codex (a moved Codex home) is read as Claude Code's.
+UNMARKED = "claude"
+
+
+def from_server(e: Event) -> bool:
+    """A server's chat the Mac hands on from its inbox (cloudinbox.hand_on), read there by Shabash's reader."""
+    return e.get("cloud") is True and e.get("agent") in agents.FROM_SERVERS
+
+
+def agent_of(e: Event) -> str:
+    """Which agent called: "cursor", "grok", "codex" or "claude" (UNMARKED), or a server-only agent
+    (agents.SERVER_ONLY)."""
+    # from the hook's own input only, its event and the entry's own mark: never the environment (rule 2)
+    if from_server(e):
+        # a server's chat the Mac hands on from its inbox, read there by Shabash's reader: one with no profile
+        # (agents.SERVER_ONLY) the hooks treat as Claude Code's (profile), keeping the word
+        return str(e["agent"])
+    for a, p in agents.PROFILES.items():  # an agent whose events carry a field or names of its own (Cursor's, Grok's)
+        if (p.version_field and p.version_field in e) or e.get("hook_event_name") in p.hook_events:
+            return a
+    # the mark on Shabash's own entry in the agent's hooks file (--cursor, --grok), after the event's own fields: Grok
+    # also runs the entries in Cursor's hooks file, whose mark is Cursor's, and its event says it's Grok's
+    marked = [a for a in agents.PROFILES if _flag(a) in _args()]
+    if marked:
+        return marked[0]
+    tp = str(e.get("transcript_path") or "")
+    codex_home = os.path.expanduser(agents.get("codex").home)
+    if (
+        "turn_id" in e
+        or tp.startswith(codex_home + os.sep)
+        or "/.codex/" in tp
+        or e.get("hook_event_name") == "PermissionRequest"
+    ):
+        return "codex"
+    return UNMARKED
+
+
+_CALLER: list[str] = []  # the agent of the event this process read last (normalize): a hook run handles one event
+
+
+def caller() -> str:
+    """The agent this hook runs for, by its profile's id (one of kinds.AGENTS): the event's that normalize read last,
+    Claude Code's before any (agents.of). Only for the writers of a thread's log that are never handed the event: a
+    task's mark and its list (mark_box.log_named, todo_list) and the commits a newly named task claims
+    (commit_stamps.claim_waiting). A writer with the event in hand names its agent from it (agents.of)."""
+    return _CALLER[0] if _CALLER else agents.STORED
+
+
+def calls_as(agent: str) -> None:
+    """Whose calls this process makes, for a program that reads no hook event: Shabash's helper, started for one
+    agent (its `--agent`), which takes a task's mark with the hooks' own writers (caller)."""
+    _CALLER[:] = [agent]
+
+
+def profile(e: Event) -> agents.Profile:
+    """The profile of the agent an event is from: the "agent" normalize added, or Claude Code's for an event with none
+    (as its own events come, and stored ones: agents.of)."""
+    return agents.get(agents.of(e))
+
+
+def cursor_format(e: Event) -> bool:
+    """The event's agent speaks Cursor's hook format (its own event names, answers and loop_count:
+    cursor.com/docs/agent/hooks) rather than Claude Code's."""
+    return profile(e).hook_format == "cursor"
+
+
+def _flag(agent: str) -> str:
+    """The mark on Shabash's own entries in an agent's hooks file: --cursor, --grok (hooks.py writes them)."""
+    return "--" + agent
+
+
+def _args() -> list[str]:
+    """What this hook's entry gave it after the script: its mark, when it's one of Shabash's own (_flag)."""
+    import sys
+
+    return sys.argv[1:]
+
+
+def own_entry(e: Event) -> bool:
+    """This hook runs from Shabash's own entry in the event's agent's hooks file (hooks.py marks Cursor's with --cursor
+    and Grok's with --grok), not from a copy that agent runs too: Claude Code's settings (Cursor and Grok run them) or
+    Cursor's hooks file (Grok runs it)."""
+    return _flag(profile(e).id) in _args()
+
+
+def event() -> Event | None:
+    """This hook's event from stdin, normalized; None when Shabash was deleted or is in the Trash (flags.app_gone: then
+    every hook does nothing) or the input isn't JSON. Anything else that's JSON is normalize()'s answer ({} for a
+    non-object)."""
+    import flags, json, sys
+
+    if flags.app_gone():
+        return None
+    try:
+        return normalize(json.load(sys.stdin))
+    except ValueError:
+        return None  # not JSON: no event, so the hook does nothing
+
+
+def session_id(e: Mapping[str, object]) -> str:
+    """The session's id as Shabash names files by it (asking/<id>, marks/<id>.jsonl): letters, digits and "-", at most 80."""
+    import re
+
+    return re.sub(r"[^A-Za-z0-9-]", "", str(e.get("session_id") or ""))[:80]
+
+
+def tool_input(e: Event) -> dict[str, object]:
+    """What the step was given, as a dict ({} when it's anything else)."""
+    given = e.get("tool_input")
+    return given if isinstance(given, dict) else {}
+
+
+def trace(hook: str) -> None:
+    """A hook never gets in the way, but a failure is written down: ~/.shabash/hook-errors.log, kept small, and a crash
+    report waiting for the engine to send, when the person said yes to them (crashes.py writes it on this Mac only).
+    Called from the hook's except block, so the traceback is the one being handled, or for a failure that raised
+    nothing (GitHub didn't answer in time: commit_stamps.pr_head, row_link) with why in hook, its traceback then empty."""
+    try:
+        import base, flags
+
+        base.append_error(flags.home(), hook, base.HOOK_LOG)  # the one writer of both logs, in the hooks' own
+    except Exception:  # not a shortcut: this is where failures are written down, and that must never fail its caller
+        pass  # the log is a courtesy: a hook that can't write it still mustn't fail the session
+    try:
+        import crashes
+
+        crashes.record("hook")
+    except Exception:  # not a shortcut: this is where failures are written down, and that must never fail its caller
+        pass  # as the log: a crash report must never fail the session either
+
+
+def background() -> list[str]:
+    """The start of the command for work a hook leaves running after it returns: taskpolicy -b puts it on the
+    efficiency cores, so the fan stays off; nothing on a Mac without taskpolicy."""
+    return ["/usr/sbin/taskpolicy", "-b"] if reads.exists("/usr/sbin/taskpolicy", "setup") else []
+
+
+# each field a hook reads, by the type it must have (records.HookEvent): another type is left out, as if it weren't sent
+_FIELDS: dict[str, tuple[type, ...]] = {
+    **dict.fromkeys(
+        (
+            "hook_event_name", "session_id", "transcript_path", "prompt", "prompt_id", "tool_name", "agent", "agent_id",
+            "agent_type", "last_assistant_message", "source", "notification_type", "message", "status",
+            "conversation_id", "command", "cursor_event", "cursor_tool", "at", "branch", "reason", "server",
+        ),
+        (str,),
+    ),
+    "cwd": (str, type(None)),
+    "tool_input": (dict,),
+    "workspace": (dict,),
+    "workspace_roots": (list,),
+    "stop_hook_active": (bool,),
+    "cloud": (bool,),
+    "loop_count": (int,),
+}  # fmt: skip
+
+
+def _fits(k: str, v: object) -> bool:
+    want = _FIELDS.get(k)
+    return want is None or (isinstance(v, want) and not (bool not in want and isinstance(v, bool)))
+
+
+def _is_event(d: dict[str, object]) -> TypeGuard[Event]:
+    """d holds each field a hook reads in its type (_FIELDS)."""
+    return all(_fits(k, v) for k, v in d.items())
+
+
+def pascal(name: str) -> str:
+    """An event's name as Claude Code writes it: Grok's "pre_tool_use" is "PreToolUse"; "PreToolUse" stays."""
+    return "".join(w[:1].upper() + w[1:] for w in name.split("_"))
+
+
+def normalize(raw: object) -> Event:
+    """The event in Claude Code's shape, with "agent", each field a hook reads in its type (a field of another type
+    is left out). Never raises: a hook must never get in a session's way."""
+    if not isinstance(raw, dict):
+        return {}
+    sent = {k: v for k, v in raw.items() if isinstance(k, str) and _fits(k, v)}
+    if not _is_event(sent):
+        return {}  # never: sent holds only what fits
+    named_as = agents.get(agents.of({"agent": agent_of(sent)})).hook_fields  # Grok's camelCase, as Claude Code's
+    both = {**{named_as[k]: v for k, v in sent.items() if k in named_as}, **sent}  # a field sent in both: its own
+    if "hook_event_name" not in sent and isinstance(both.get("hook_event_name"), str):  # Grok's name alone
+        both["hook_event_name"] = pascal(str(both["hook_event_name"]))
+    kept = {k: v for k, v in both.items() if _fits(k, v)}
+    if not _is_event(kept):
+        return {}  # never: kept holds only what fits
+    e = kept
+    e["agent"] = agent_of(e)
+    _CALLER[:] = [agents.of(e)]
+    if not cursor_format(e):
+        t = e.get("tool_name")
+        if t and profile(e).hook_tools:  # Grok's own tool names; an MCP tool is server__tool (its docs, matcher)
+            mcp = t if t.startswith("mcp__") or "__" not in t else "mcp__" + t
+            e["tool_name"] = profile(e).hook_tools.get(t, mcp)
+        return e
+    named = e.get("hook_event_name") or ""
+    e["cursor_event"] = named
+    own = profile(e)
+    e["hook_event_name"] = own.hook_events.get(named, named)
+    inp = tool_input(e)
+    if named in own.shell_events:  # a shell step reported on its own: as Bash
+        e["tool_name"], inp = "Bash", {"command": e.get("command") or inp.get("command") or ""}
+        e["tool_input"] = inp
+    elif e.get("tool_name"):
+        t = e["cursor_tool"] = str(e["tool_name"])  # Cursor's own name, what its matchers read (twin)
+        e["tool_name"] = own.hook_tools.get(
+            t, ("mcp__" + t[4:].replace(":", "__")) if t.lower().startswith("mcp:") else t
+        )
+    if "tool_output" in e and "tool_response" not in e:
+        e["tool_response"] = e["tool_output"]
+    roots = [r for r in e.get("workspace_roots") or [] if isinstance(r, str) and r]
+    there = inp.get("cwd")
+    e["cwd"] = e.get("cwd") or (there if isinstance(there, str) else None) or (roots[0] if roots else None) or None
+    sid = e.get("session_id") or e.get("conversation_id")
+    if sid:
+        e["session_id"] = sid
+    else:
+        e.pop("session_id", None)  # none, or empty: no session, as e.get says
+    return e
+
+
+def context(e: Event, text: str) -> HookAnswer:
+    """Add text to what the agent reads next (a prompt, a session start, a tool's result): hookSpecificOutput's
+    additionalContext for Claude Code and Codex (Codex adds it "as extra developer context": its hooks docs,
+    PostToolUse), and additional_context for Cursor too (cursor.com/docs/agent/hooks, postToolUse)."""
+    import standing_rules  # a long rule said once a chat, then its short line
+
+    text = standing_rules.said_once(e, text)
+    ev = e.get("hook_event_name")
+    out: HookAnswer = {"hookSpecificOutput": {"hookEventName": ev, "additionalContext": text}}
+    if cursor_format(e):
+        out["additional_context"] = text
+    return out
+
+
+def answered(e: Event) -> bool:
+    """Shabash answers this agent's hooks: Claude Code always (its hooks go in only with Add these); Codex and Cursor
+    only when ticked in Setup. Cursor runs the hooks in ~/.claude/settings.json too,
+    ticked or not, so a Cursor nobody ticked is told nothing and nothing it does is kept (rule 1)."""
+    import flags
+
+    if from_server(e):
+        return True  # a server's chat: the person agreed by pasting the server setup there, not by a tick on this Mac
+    if not agents.known(e.get("agent")):
+        return False  # no agent's event ({} for input that isn't an object)
+    p = profile(e)
+    return not p.own_switch or p.id in flags.picked_agents()
+
+
+def block_prompt(e: Event, reason: str) -> HookAnswer:
+    """Stop a prompt before the agent reads it, and show the person reason: Claude Code and Codex read decision and
+    reason (learn.chatgpt.com/docs/hooks); Cursor reads continue and user_message (cursor.com/docs/agent/hooks)."""
+    out: HookAnswer = {"decision": "block", "reason": reason}
+    if cursor_format(e):
+        out.update({"continue": False, "user_message": reason})
+    return out
+
+
+def followup_path(home: str, e: Event) -> str:
+    """Cursor: the loop_count its next Stop says when that Stop ends the turn a send-on started (carry_on)."""
+    return os.path.join(home, "followup", session_id(e))
+
+
+def carry_on(e: Event, home: str, text: str) -> HookAnswer:
+    """The Stop hook's answer that sends the agent on, with text as what it reads next. Claude Code and Codex: decision
+    "block" with text as its reason (Codex makes the reason its next prompt: its hooks docs, Stop). Cursor:
+    followup_message, which it sends as the next message (cursor.com/docs/agent/hooks, stop); the loop_count its next
+    Stop will say is kept, so carried_on knows that Stop ends the follow-up's turn."""
+    import standing_rules  # a long rule said once a chat, then its short line
+
+    text = standing_rules.said_once(e, text)
+    if not cursor_format(e):
+        return {"decision": "block", "reason": text}
+    n = e.get("loop_count")
+    os.makedirs(os.path.dirname(followup_path(home, e)), exist_ok=True)
+    with open(followup_path(home, e), "w") as fh:
+        fh.write(str((n if isinstance(n, int) else 0) + 1))
+    return {"followup_message": text}
+
+
+def carried_on(e: Event, home: str) -> bool:
+    """This Stop ends a turn that a send-on started: keep going sends again only if that send did something
+    (stop_sends.keep_going), and each other Stop sender keeps its own once-only rule. Claude Code and Codex say so
+    (stop_hook_active). Cursor has no such field: its loop_count is the one carry_on kept. Read once: the kept count
+    goes, whatever it said."""
+    if not cursor_format(e):
+        return bool(e.get("stop_hook_active"))
+    try:
+        with own.open_text(followup_path(home, e)) as fh:
+            kept = fh.read().strip()
+        os.remove(followup_path(home, e))
+    except OSError:
+        return False  # no send waiting on this chat: the usual case
+    same: bool = kept == str(e.get("loop_count"))
+    return same
+
+
+def may_carry_on(e: Event) -> bool:
+    """A Stop the agent can be sent on from: not a Cursor turn the person stopped or that failed (its status says), and
+    not one past the follow-ups the agent allows Shabash's own entry: it would drop the send, and Shabash would wait on
+    a turn that never comes."""
+    # Cursor's cap (Profile.followups) is for an entry in ~/.cursor/hooks.json that sets no loop_limit (Shabash's sets
+    # none); hooks it runs from ~/.claude/settings.json have none (cursor.com/docs/agent/hooks)
+    cap, n = profile(e).followups, e.get("loop_count")
+    capped = cap is not None and own_entry(e) and isinstance(n, int) and n >= cap
+    return not capped and (not cursor_format(e) or e.get("status") == "completed")
+
+
+def edited_paths(tool: str, inp: Mapping[str, object]) -> list[str]:
+    """The files an edit tool changes. Codex edits through apply_patch, whose patch names each file ("*** Update File:
+    path"); Cursor's own edit tools (StrReplace, Delete) may name the file as path."""
+    import re
+
+    if tool != "apply_patch":
+        p = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
+        return [p] if isinstance(p, str) and p else []
+    found = re.findall(
+        r"^\*\*\* (?:Add|Update|Delete) File: (.*\S|[^\S\n])\s*$|^\*\*\* Move to: (.*\S|[^\S\n])\s*$",
+        str(inp.get("command") or ""),
+        re.M,
+    )
+    return [a or b for a, b in found if a or b]
+
+
+EDITS = (
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "apply_patch",
+)  # every agent's edit tools, as normalize names them
+
+
+def written(e: Event) -> list[str]:
+    """The files this step wrote, as absolute paths: an edit tool's (Codex's apply_patch names several), or the list
+    Shabash's helper saved (its save_checklist tool, by path). [] for any other step."""
+    tool, inp = str(e.get("tool_name") or ""), tool_input(e)
+    if tool.startswith("mcp__") and tool.endswith("save_checklist"):
+        tool = "Write"
+    elif tool not in EDITS:
+        return []
+    cwd = str(e.get("cwd") or "")
+    return [os.path.join(cwd, os.path.expanduser(p)) for p in edited_paths(tool, inp)]
+
+
+def decide(e: Event, reason: str) -> HookAnswer:
+    """Refuse a step before it runs, with the reason, in Claude Code's answer shape and, for Cursor and Copilot CLI, their
+    own beside it (Copilot reads permissionDecision at the top: docs.github.com/en/copilot/reference/
+    copilot-cli-reference/cli-hooks-reference)."""
+    out: HookAnswer = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+    if cursor_format(e):
+        out.update({"permission": "deny", "agent_message": reason, "user_message": reason})
+    elif agent_of(e) == "copilot":
+        out.update({"permissionDecision": "deny", "permissionDecisionReason": reason})
+    elif agent_of(e) == "goose":  # its PreToolUse reads only decision and reason (its hooks/mod.rs classify_output)
+        out.update({"decision": "block", "reason": reason})
+    return out
+
+
+AGENT_PROCS = set(agents.procs())  # Claude Code's, Codex's and the Cursor CLI's processes
+
+
+def twin(e: Event, script: str) -> bool:
+    """The agent is running a copy of this hook from another agent's file while Shabash's own entry in its own hooks
+    file runs this script for this very step: this call steps aside, so the step is seen once. Cursor runs the copy in
+    ~/.claude/settings.json (it loads Claude Code's hooks too, and runs every source's); Grok Build runs that one and
+    the one in ~/.cursor/hooks.json. The own entry is told by its mark (own_entry), and it covers the step when its
+    matcher matches: for Cursor a regex over its own tool name (over the command for its shell step, whose own entry
+    is beforeShellExecution's); for Grok only one that names the tool exactly as Grok does, whole (^read_file$, as
+    agent_grok writes it), one of the MCP patterns Shabash writes there (server__tool, no Claude name in it), or none,
+    so a copy never steps aside on a guess at how Grok reads a regex. script: the
+    hook's name ("before_tool")."""
+    p = profile(e)
+    if not p.runs_claude_hooks or own_entry(e):
+        return False
+    try:
+        settings = reads.at(os.path.expanduser(p.hooks_file), "setup")
+        if not settings.isfile():
+            return False  # no hooks file: this copy is the only one, and nothing read
+        with settings.open_text() as fh:
+            hooks = __import__("json").load(fh)["hooks"]
+        ev = e.get("cursor_event") if cursor_format(e) else e.get("hook_event_name")
+        shell = ev == "preToolUse" and e.get("tool_name") == "Bash"  # Cursor's own event, checked before it runs
+        where = [(w, hooks.get(w) or []) for w in [ev] + (["beforeShellExecution"] if shell else [])]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False  # no hooks file, or one that doesn't read: this copy is the only one
+    import re  # the script with python3, or the app's compiled program by its name (~/.shabash/bin/session_event)
+
+    named = re.compile(r"[/\\]" + re.escape(script) + r"(\.py)?[\"']?\s+--" + re.escape(p.id) + r"\s*$")
+    tool = str((e.get("cursor_tool") if cursor_format(e) else e.get("tool_name")) or "")
+    # the MCP patterns Shabash's own entries in Grok's file are written with (agent_grok, from agent_claude's mcp__ ones),
+    # which Grok tests as written on the same server__tool name: each written out here, the set of them checked equal
+    # to Grok's profile by test_agent_hooks, and one counts only where Grok's profile gives it to this script and event
+    mine = {
+        ".*merge_pull_request": re.compile(r"merge_pull_request"),  # the same, searched: a leading .* adds nothing
+        "t3-code__pull_request_(create|update|merge)": re.compile(r"t3-code__pull_request_(create|update|merge)"),
+        "github__create_pull_request": re.compile(r"github__create_pull_request"),
+    }
+    mcp = {m: mine[m] for m, s in p.hook_entries.get(str(ev), []) if m in mine and s == script + ".py"}
+
+    def covers(x: object, w: object) -> bool:
+        m = x.get("matcher") if isinstance(x, dict) else None
+        if not cursor_format(e):  # Grok's: no matcher, the tool's own name whole, or an MCP pattern Shabash writes
+            raw = str(e.get("toolName") or "")
+            return m in (None, "") or m == "^" + raw + "$" or (m in mcp and bool(mcp[m].search(raw)))
+        on = str(tool_input(e).get("command") or "") if w == "beforeShellExecution" else tool
+        try:
+            return m in (None, "", "*") or bool(re.search(str(m), on))
+        except re.error:
+            return False  # a matcher Python can't read: this copy runs, so the step is still seen
+
+    def commands(x: dict[str, object]) -> list[str]:  # Cursor's entry is its command; Grok's holds a list of them
+        inner = x.get("hooks")
+        return [str(x.get("command") or "")] + [
+            str(h.get("command") or "") for h in (inner if isinstance(inner, list) else []) if isinstance(h, dict)
+        ]
+
+    return any(
+        isinstance(x, dict) and any(named.search(c) for c in commands(x)) and covers(x, w)
+        for w, entries in where
+        for x in (entries if isinstance(entries, list) else [])
+    )
+
+
+def helper_ready(agent: str, call: str | None = None) -> bool:
+    """Shabash's helper (shabash_mcp.py) is set up in this agent, so it can save its task and checklist without asking.
+    Never while the last install left a note that it stayed out (hooks.helper_notes: a `shabash` server of the
+    person's own, a file that didn't read). For Claude Code, whose own program puts the helper in (no helper_file),
+    by what the install kept: its saves went through a press of Add these or Update (hooks._saves_now). call: also
+    that this one save (one of kinds.SAVES_OF the agent) runs without asking, by the same record (kinds.saves_shown):
+    one this build added that no press has shown yet asks first, and Settings says to press Update."""
+    import flags, kinds
+
+    kept = [own.read_dict(os.path.join(flags.home(), x)) or {} for x in (kinds.HOOKS_ADDED, kinds.HELPER_NOTES)]
+    if agent in kept[1]:
+        return False
+    if call is not None:
+        entry = kinds.save_entries(agent, (call,))
+        if not entry or kinds.saves_shown(agent, kept[0]).get(entry[0]) is None:
+            return False
+    f = agents.get(agent).helper_file
+    if not f:
+        form = kinds.SAVE_FORMS.get(agent)  # none for an agent with no helper (Goose): nothing it saves
+        if form is None:
+            return False
+        saves = kept[0].get("saves")
+        return isinstance(saves, dict) and any(str(r).startswith(form[0]) for r in saves)
+    try:
+        config = reads.at(os.path.expanduser(f), "setup")
+        if not config.isfile():
+            return False  # no config: the helper isn't set up, and nothing read
+        with config.open_text() as fh:
+            if f.endswith(".json"):  # Cursor's mcp.json
+                return "shabash" in ((__import__("json").load(fh) or {}).get("mcpServers") or {})
+            return "[mcp_servers.shabash]" in fh.read()  # Codex's config.toml
+    except (OSError, ValueError, AttributeError):
+        return False  # no config, or one that doesn't read: the helper isn't set up

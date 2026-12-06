@@ -1,0 +1,298 @@
+"""One thread per branch, held at the command (Robin, 20 Oct: "you don't need
+me for these decisions", after #147 was filed under the thread its chat had left). Each thread's branch is linked by
+its ID when the chat starts it (chat_branch.thread_branch); these keep it true afterwards, by the checklist
+index's links:
+
+- `git commit` on a branch linked to another thread than the chat's is refused, naming the chat's thread's branch.
+  A merge, cherry-pick, revert or rebase in progress passes: it finishes work already on the branch. A subagent's
+  commit (Claude Code's `agent_id`) on another thread's branch passes: it counts for that branch's thread (Robin,
+  31 Oct: an agent sent to review a PR commits on its branch; agentwork.left asks nothing for it). Its commit on the
+  default branch is refused while the thread its chat sent it for has a branch of its own.
+- `gh pr create` follows the task's saved scope route: `main` must target the default branch; coordinated work in a chat
+  with its own branch must target that chat branch. A mismatched base is refused with the branch to use.
+- A subagent's (`agent_id`) `git push` or `gh pr create` is refused while its chat is on a thread: only the chat
+  pushes the thread's one branch, after merging its agents' work in (Robin, 25 Oct: "1 thread = 1 pr = 1 branch").
+
+- The chat's `git commit` on a branch linked to no thread, while the chat's thread has a branch of its own, is
+  refused, naming that branch (Robin, 30 Oct): a thread's work stays on its one branch. When that branch was named
+  and never made, the branch Claude is on becomes the thread's instead and the commit goes (Robin, 14 Nov).
+
+Nothing is refused where the chat has no task, the folder isn't one Shabash knows, or the person hasn't added the
+refusal's block for the repo (blocks.py; Robin, 3 Dec: none until added): a commit's under own-branch, a PR's base
+under right-base, an agent's push or PR under who-does-git. Quoted text (a grep for "gh pr create", a
+commit message) is never read as a command. Matched by IDs only, never by names. before_tool.held runs this for a
+command that says `commit` or `pr create`; anything else costs that one string test."""
+
+from __future__ import annotations
+
+import re
+
+import base
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from records import Project
+    from session_types import Event, Place
+    from rulebook import Said
+
+# what git leaves in the repo's folder while it's finishing a merge, cherry-pick, revert or rebase
+UNDERWAY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+
+
+def unquoted(cmd: str) -> str:
+    """The command with every quoted string's insides blanked, the same length, so what's said in quotes (a grep's
+    pattern, a commit message) is never read as a command, and positions still match the command."""
+    return QUOTED.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], cmd)
+
+
+def held(e: Event, home: str) -> tuple[Said, str] | None:
+    """(why this step is refused, as the agent is told, with its rule: an agent's push, PR or commit on the default
+    branch (R-agent-commits), else a commit or PR outside its thread's one branch (R-one-branch); the line the person
+    sees), or None."""
+    import agentio, chat_marks, tool_call  # the prompt hook's parts (session_event.py), beside it on the path before_tool set
+
+    raw, cwd, sid = tool_call.command(e), e.get("cwd"), agentio.session_id(e)
+    run = unquoted(tool_call.shell(raw))
+    agent = e.get("agent_id")
+    why = _agent(home, run, cwd, sid) if agent else None
+    if why:
+        return _as("R-agent-commits", why)
+    commits = list(tool_call.COMMIT_CMD.finditer(run))
+    pr = tool_call.PR_CMD.search(run)
+    if not cwd or not sid or not (commits or pr):
+        return None
+    tasks = chat_marks.session_tasks(home, sid)
+    # an agent is held for the thread its chat sent it for (agentwork), whatever the chat is on now; its commit on
+    # another thread's branch counts for that thread (_commit)
+    chat = _sent_for(home, sid, str(agent)) if agent else tasks[-1][1] if tasks else None
+    for m in commits:
+        d = tool_call.ran_in(run, m, cwd)
+        why = _agent_on_default(home, d, chat) if agent and chat and not _underway(d) else None
+        if why:
+            return _as("R-agent-commits", why)
+        why = _commit(home, d, chat, bool(agent))
+        if why:
+            return _as("R-one-branch", why)
+    why = _pr(home, run, pr, cwd) if pr else None
+    return _as("R-one-branch", why) if why else None
+
+
+def _as(rule: str, got: tuple[str, str]) -> tuple[Said, str]:
+    """A refusal and its person's line, the refusal carrying its rule (rulebook.held)."""
+    import rulebook
+
+    return rulebook.held(rule, got[0]), got[1]
+
+
+def _agent(home: str, run: str, cwd: str | None, sid: str | None) -> tuple[str, str] | None:
+    """An agent the chat sent never pushes or opens a PR while its chat is on a thread: its commits stay where it made
+    them, and the chat merges them into the thread's one branch (Robin, 25 Oct: "1 thread = 1 pr = 1 branch always").
+    Where the person added the who-does-git block for the repo, whatever its value (blocks.git_who)."""
+    import blocks, chat_marks, chat_place, gitcmd, tool_call
+
+    push = bool(gitcmd.PUSH_CMD.search(run))
+    sends = "push this branch" if push else "open a PR" if tool_call.PR_CMD.search(run) else None
+    tasks = chat_marks.session_tasks(home, sid) if sends and cwd and sid else []
+    w = chat_place.where(cwd, home) if tasks and tasks[-1][1] else None
+    if not w or not blocks.git_who(w[1]):
+        return None
+    return (
+        f"instead of this, commit your work here and finish: the chat that sent you merges it into its thread's branch "
+        f"and pushes that, so the thread stays one branch and one PR (you're an agent, so you don't {sends}).",
+        "Held an agent's push: the chat pushes its thread's branch"
+        if push
+        else "Held an agent's PR: the chat opens its thread's PR",
+    )
+
+
+def _linked(home: str, d: str | None, block: str, branch: str | None = None) -> tuple[Project, str, str] | None:
+    """(the project, the branch, the thread its link names) for the folder d, when the person added block for its repo
+    and the branch is linked to a thread; else None."""
+    import blocks, chat_marks, chat_place, checklist
+
+    w = chat_place.where(d, home) if d else None
+    br = branch or (w[2] if w else None)
+    if not w or not br or not blocks.on(w[1], block):
+        return None
+    tid = chat_marks.thread_of(checklist.thread_of_branch(w[0]["key"], br))
+    return (w[0], br, tid) if tid else None
+
+
+def _sent_for(home: str, sid: str, agent: str) -> str | None:
+    """The thread an agent was sent for, as written when it started (agentwork), or None."""
+    import agentwork
+
+    return next(
+        (
+            base.maybe_text(m.get("thread"))
+            for m in agentwork.records(home, sid)
+            if m.get("event") == "start" and m.get("agent") == agent
+        ),
+        None,
+    )
+
+
+def _commit(home: str, d: str | None, chat: str | None, agent: bool = False) -> tuple[str, str] | None:
+    """(why the chat's commit in d files its thread's work outside its one branch, the person's line), or None (an
+    agent's on the default branch is held before this: _agent_on_default)."""
+    import checklist
+
+    got = _linked(home, d, "own-branch") if chat else None
+    if not got and chat and not agent and not _underway(d):
+        return _off_thread(home, d, chat)
+    if not got or got[2] == chat or agent or _underway(d):
+        return None  # an agent's commit on another thread's branch counts for that thread
+    p, branch, linked = got
+    names = {t.get("id"): t.get("name") for t in p.get("threads") or [] if isinstance(t, dict)}
+    mine = checklist.branches_of_thread(p["key"], chat)
+    go = (
+        f"its branch is `{mine[0]}`: `git switch {mine[0]}` if it's here, else `git switch -c {mine[0]}` from the "
+        "default branch"
+        if len(mine) == 1
+        else "make it a branch of its own from the default branch and commit there"
+    )
+    return (
+        f"`{branch}` is the branch of another thread ({_said(names, linked)}), and this chat is on "
+        f"{_said(names, chat)}, so this commit would file that thread's work under the wrong one. For "
+        f"{_said(names, chat)}, {go}. If this work is for {_said(names, linked)}, name that task again (its name and "
+        f"a line `id: {linked}` as the chat's task file) and commit.",
+        f"Held a commit on another thread's branch: told Claude to use {mine[0]}"
+        if len(mine) == 1
+        else "Held a commit on another thread's branch",
+    )
+
+
+def _off_thread(home: str, d: str | None, chat: str) -> tuple[str, str] | None:
+    """The chat's commit on a branch linked to no thread, while the chat's thread has a branch of its own: refused, so
+    the thread's work never lands outside its one branch (Robin, 30 Oct: Shabash refuses it rather than only asking).
+    When that one branch was named and never made (chat_branch.never_made), the commit passes, unless the chat is on the
+    default branch or a chat's own, and the branch it lands on becomes the thread's after it (Robin, 14 Nov).
+    A thread with no branch yet passes: its first commit links the branch it's on (commit_stamps.branch_to_task), and
+    so does a finished one (its list put away): the work here is the chat's next task, which the notes ask it to name.
+    Commits already made here for the thread go across one by one (`git cherry-pick`), never the whole branch."""
+    import blocks, chat_branch, chat_place, checklist, commit_stamps
+
+    w = chat_place.where(d, home) if d else None
+    if not w or not w[2] or not blocks.on(w[1], "own-branch"):
+        return None
+    mine = checklist.branches_of_thread(w[0]["key"], chat)
+    c = checklist.by_id(chat) if mine and w[2] not in mine else None
+    if not c or c.get("archived"):
+        return None
+    here = len(mine) == 1 and chat_branch._branch_here(w[1], mine[0])
+    if not here and commit_stamps.takes_unmade(home, w, chat, c):
+        # the thread's branch was named and never made, and the linker will make this branch the thread's once the
+        # commit lands (commit_stamps.takes_unmade, the one test both use): the commit goes. Nothing is written here,
+        # before git runs, so a commit that fails or doesn't run links nothing
+        return None
+    names = {t.get("id"): t.get("name") for t in w[0].get("threads") or [] if isinstance(t, dict)}
+    across = "commits already made here for it go across with `git cherry-pick <commit>`"
+    if len(mine) > 1:  # linked to several before Robin's 29 Oct rule
+        go = "commit on one of its branches: " + ", ".join(f"`{b}`" for b in mine)
+    elif here:
+        go = f"`git switch {mine[0]}` and commit there; {across}"
+    else:
+        # made from the chat's branch, which its PR goes into (Robin, 26 Oct), else from here
+        base = checklist.chat_branch(w[0]["key"], chat)
+        go = f"make it (`git switch -c {mine[0]}{f' {base}' if base else ''}`) and commit there; {across}"
+    return (
+        f"`{w[2]}` isn't this thread's branch: {_said(names, chat)} has "
+        f"{f'`{mine[0]}`' if len(mine) == 1 else 'branches of its own'}, and a commit here would leave its work outside "
+        f"it. Instead, {go}.",
+        f"Held a commit on {w[2]}, not this thread's branch: told Claude to use {mine[0]}"
+        if len(mine) == 1
+        else f"Held a commit on {w[2]}, not this thread's branch",
+    )
+
+
+def on_default(home: str, d: str | None, chat: str) -> tuple[str, list[str]] | None:
+    """(the default branch, the thread's branches) when folder d is on its repo's default branch under the git
+    standard and thread chat has branches of its own, none of them the default: work here lands outside its thread's
+    branch. None otherwise, a thread whose work lands on the default branch (a repo you're alone on) among them."""
+    import chat_place, work_level
+
+    w = chat_place.where(d, home) if d else None
+    return _on_default(w, chat) if w and work_level.git_level(w[1], w[0]) else None
+
+
+def _on_default(w: Place, chat: str) -> tuple[str, list[str]] | None:
+    """on_default for the place w, whatever turns it on: the git standard for the notes (on_default), the own-branch
+    block for the refusal (_agent_on_default)."""
+    import chat_place, checklist
+
+    default = chat_place.default_of(w[0])
+    if not default or w[2] != default:
+        return None
+    mine = checklist.branches_of_thread(w[0]["key"], chat)
+    return (default, mine) if mine and default not in mine else None
+
+
+def _agent_on_default(home: str, d: str | None, chat: str) -> tuple[str, str] | None:
+    """An agent's commit on the default branch, while the thread it was sent for has a branch of its own: refused, so
+    its work never lands outside that thread's branch (the review, 25 Oct: an agent sent with no folder of its own,
+    its chat's folder on main, committed there). Where the person added the own-branch block for the repo."""
+    import blocks, chat_place
+
+    w = chat_place.where(d, home) if d else None
+    off = _on_default(w, chat) if w and blocks.on(w[1], "own-branch") else None
+    if not off:
+        return None
+    default, mine = off
+    return (
+        f"make a branch of your own first (`git switch -c <a name>`), then commit there: this folder is on `{default}`, "
+        f"the default branch, and the chat that sent you merges your branch into its thread's branch `{mine[0]}`.",
+        f"Held an agent's commit on {default}: told it to make a branch of its own",
+    )
+
+
+def _pr(home: str, run: str, m: re.Match[str], cwd: str) -> tuple[str, str] | None:
+    import chat_place, checklist, tool_call
+
+    d = tool_call.ran_in(run, m, cwd) or cwd
+    w = chat_place.where(d, home)
+    got = _linked(home, d, "right-base", tool_call.pr_branch(run, m, w))
+    if not got:
+        return None
+    # Feature work stays stacked; independent work goes to the default branch, as its checklist records.
+    chat = checklist.chat_branch(got[0]["key"], got[2])
+    base = tool_call.pr_base(run, m)
+    task = checklist.find(got[0]["key"], thread=got[2])
+    default = chat_place.default_of(got[0])
+    if task and task.get("route") == "main" and (not default or base != default):
+        if not default:
+            return (
+                "This task's scope routes it to the default branch, but Shabash can't tell which branch that is. Check the repo's GitHub setup before opening the PR.",
+                "Held an independent task PR: couldn't identify the default branch",
+            )
+        return (
+            f"This task is independent and its recorded scope routes it to the default branch `{default}`. Open its PR "
+            f"there with `--base {default}`.",
+            f"Held a PR into {base or 'an unknown base'}: told Claude to open this independent task into {default}",
+        )
+    if chat and base != chat:
+        return (
+            f"`{got[1]}` is a thread of this chat, whose work goes into the chat's branch `{chat}`: open its PR there "
+            f"with `--base {chat}`. The chat's branch reaches the default branch in one PR of its own.",
+            f"Held a PR into {base or 'the default branch'}: told Claude to open it into {chat}",
+        )
+    return None  # its thread is stamped by its number once gh prints it (commit_stamps.stamp_pr; Robin, 6 Nov)
+
+
+def _underway(d: str | None) -> bool:
+    """Whether git is finishing a merge, cherry-pick, revert or rebase in the checkout at d."""
+    import flags, reads
+
+    argv = [flags.program("git"), "-C", d or ".", "rev-parse", "--path-format=absolute", "--git-dir"]
+    r = reads.run_captured(argv, "chat-tracking", timeout=2)
+    gd = r.stdout.strip()
+    if not gd:
+        return False
+    git_dir = reads.at(gd, "chat-tracking")
+    git_dir.looked()  # git's folder, checked by name for what it's finishing
+    return any(git_dir.exists(x) for x in UNDERWAY)
+
+
+def _said(names: dict[str | None, str | None], tid: str | None) -> str:
+    n = names.get(tid)
+    return f'"{n}" ({tid})' if n else f"`{tid}`"

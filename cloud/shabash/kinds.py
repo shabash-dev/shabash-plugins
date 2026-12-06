@@ -1,0 +1,844 @@
+"""Kinds: every closed set of words the engine and the page share, in one place.
+
+A row's state, the job a button sends, how far Claude takes git, the switches: each is a short list of plain strings
+that the engine writes into JSON and the page compares against. Each set lives here once, as a constant (a tuple
+where its order means something, a frozenset where it doesn't), with a `Literal` type of the same words for the type
+checker. JSON stays plain strings: nothing here is an Enum, so nothing about what's sent changes.
+
+The modules that used to spell a set read it from here (gitwho.LEVELS, srv_setup.SETUP_STEPS, srv_terminal.LAUNCHERS,
+...). tools/gen_types.py writes the same sets into web/types.d.ts as string unions for the page's JSDoc, and
+tools/layout.py (run by tools/lint.sh) checks the Literal types match the constants and the .d.ts is current, and
+tests/test_contract.py that every answer the server gives keeps to them.
+
+Standard library only, nothing of Shabash's imported but flags.py (itself standard library only), and no `typing` at
+runtime: the hooks carry a copy of this file (plugin/hooks/kinds.py, mac/build.sh) and import it on every prompt.
+"""
+
+from __future__ import annotations
+
+
+TYPE_CHECKING = (
+    False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import); mypy reads it the same
+)
+
+# ---------- All work: a row ----------
+CODEX_CLOUD_DONE = ("ready", "applied", "error")
+
+# Where a row stands, in the order Work lists them (work.LIST_ORDER): Claude or a person needs you; Claude is working;
+# a PR waits on CI or review; work in progress; your team's to pick up; untouched for a while; finished.
+ROW_STATES = ("needs", "working", "review", "progress", "team", "quiet", "done")
+# Where a row is in the one flow all work goes through (Robin, 13 and 16 Oct), as the page's tabs list them: Not started,
+# In progress, In review, Done. The engine says it (settle.mark_stage); the page draws it
+STAGES = ("todo", "build", "pr", "done")
+# a PR's step in In review (settle.mark_reviews): Run tests, Merge, or a Merge that waits on its CI or on the thread it
+# carries on
+REVIEW_STEPS = ("test", "merge", "merge-wait", "merge-after")
+UNDER_WAY = STAGES[:2]  # Not started and In progress: the stages whose next move is the work itself (nextmove)
+# The track a row's stops are drawn on (settle.mark_stage): code ends in a PR and its merge, commit in a commit on the
+# default branch
+TRACKS = ("code", "commit")
+# What kind of ask a row is, when it says (rows.py): Claude asked you something; Claude finished its turn; a review
+# asked of you; your team was asked to review; nobody has picked up your team's review; your PR has no reviewer; your
+# review session is open; work only on this Mac; a chat window still open at your turn.
+ROW_KINDS = frozenset(
+    {"agent", "your-turn", "review", "team-review", "claim", "ask-review", "review-open", "local", "open-session"}
+)
+# The kinds that are a review of someone else's PR: not your own work, so never in your counts or your plans
+# (grouping.NOT_YOURS, srv_work.OTHERS, plan.wants_list, web/app/work.js OTHERS).
+REVIEW_KINDS = frozenset({"review", "team-review", "review-open", "claim"})
+# Why a row is where it is, as a code beside its words: the row's "why" is the sentence the person reads, its "reason"
+# is what code branches on, so a change of wording never changes what a button does. One code per sentence rows.py,
+# settle.py or finish.py writes, whatever it fills in (an author, a count, Claude's own words); words added after it
+# (" · your review session is open") keep the code. In the order those modules write them.
+ROW_REASONS: frozenset[RowReason] = frozenset(
+    {
+        # an open or merged PR (rows._open_pr_state, rows.merged_prs)
+        "team-unclaimed",
+        "team-asked",
+        "review-requested",
+        "draft",
+        "draft-ci-failing",
+        "ci-failing",
+        "merge-conflicts",
+        "changes-requested",
+        "ci-running",
+        "check-waiting",
+        "sign-off-waiting",
+        "approved-sign-off",
+        "approved",
+        "approved-behind",
+        "approved-blocked",
+        "ready-to-merge",
+        "commented",
+        "no-reviewer",
+        "waiting-review",
+        "merged",
+        # sessions, checkouts, branches and threads (rows.py)
+        "agent-asks",
+        "working",
+        "claude-finished",
+        "closed-mid-work",
+        "left-mid-work",
+        "local-changes",
+        "leftover-files",
+        "in-progress",
+        "not-merged-default",
+        "not-pushed",
+        "not-merged",
+        "pr-closed",
+        "no-pr",
+        "untouched",
+        "not-finished",
+        "left-unfinished",
+        "reviewing",
+        "turn-finished",
+        # once its to-do list is known (settle.py)
+        "merged-todos-left",
+        "pushed-todos-left",
+        "unpushed-todos-left",
+        "committed-not-pushed",
+        "committed-pushed",
+        "all-done",
+        "all-done-pushed",
+        "all-done-unpushed",
+        "all-done-uncommitted",
+        "all-done-merged",
+        "all-done-finished",
+        "all-done-proof",  # nothing to commit, ticked with its Proof line: done (Robin, 13 Nov: work only in ignored files; 20 Nov: work that makes no commit)
+        "chat-ended",  # a chat from before Shabash's hooks that changed files on main, ended (rows.earlier_chats)
+        "thread-has-pr",  # its list is done on a branch, and its thread's PR is on another one (grouping.one_pr_per_thread)
+        "background-running",  # its chat's turn is over, background work it started still runs
+        "checks-to-try",  # its to-dos done, its checks not all passed yet (settle.checks_to_try)
+        "waits-for-date",  # its next step waits for a day that hasn't come (settle.waits_for_date)
+        "you-step",  # nothing left on its list Claude can do: only steps of the person's ("You: …")
+        # a git step Claude was turned away from (finish.refused_on): yours by Setup, or blocked by something else
+        "git-step-yours",
+        "git-step-blocked",
+    }
+)
+# The reasons that say a PR is approved, whatever else stops it (sign-offs, an out-of-date branch, GitHub's rules): the
+# menu bar's count (srv_work.urgent) and the page's (web/app/work.js APPROVED) read the same four.
+APPROVED_REASONS = frozenset({"approved-sign-off", "approved", "approved-behind", "approved-blocked"})
+
+# what Shabash's install keeps in the data folder: what it added beyond its hooks (hooks.ADDED), and each helper that
+# stayed out (hooks.HELPER_NOTES); agentio.helper_ready reads both for Claude Code
+HOOKS_ADDED, HELPER_NOTES = "hooks-added.json", "helper-notes.json"
+# whether an agent's helper went in at its last install, and if not why (hooks.helper_install, records.HelperNote): in;
+# its program not found (claude, grok: "no_claude", the name it was first given and is kept under in saved notes); its
+# mcp add refused; its file couldn't be read (Codex's, Cursor's); a server named shabash of the person's own (Claude
+# Code, Grok Build); in, with saves this build allows that no Add these or Update has put to the person yet; an allow
+# list Update couldn't write: it isn't a list; its file isn't JSON; a hook entry no press has shown; an agent of
+# Shabash's (hooks.OWN_AGENTS) the person chose that no press has written yet
+HELPER_STATES = (
+    "in",
+    "no_claude",
+    "refused",
+    "unreadable",
+    "theirs",
+    "unapproved",
+    "no_allow",
+    "not_json",
+    "fail_hook",
+    "agent_left",
+)
+# the hook entries this build has that an install from before was never shown, by agent, each (its event, its
+# script): one goes in only when Add these or Update, which show it, is pressed, never at a launch (rule 8;
+# hooks._entry_waits). Until then Settings says what Update adds (HELPER_STATES' "fail_hook")
+ENTRIES_PRESSED: dict[str, tuple[tuple[str, str], ...]] = {"claude": (("PostToolUseFailure", "session_event.py"),)}
+# the helper's calls that save, approved in each agent so none stops to ask; its three questions are approved nowhere
+SAVES = ("save_task", "save_checklist", "save_plan", "start_ask", "add_decision", "name_issue")
+# each agent's: Claude Code's leave out save_checklist (Robin, 27 Nov); Grok Build's none, as it asks before each save
+# with its own "Always allow" (hooks.HELPERS); and the ones an install from before 27 Nov showed and wrote, when there
+# was no record of them (saves_shown)
+SAVES_OF = {
+    "claude": tuple(s for s in SAVES if s not in ("save_checklist", "name_issue")),
+    "codex": SAVES,
+    "cursor": SAVES,
+    "grok": (),
+    "copilot": (),
+    "goose": (),
+    "opencode": (),
+}
+SAVES_BEFORE: dict[str, tuple[str, ...]] = {
+    "claude": (),
+    "codex": SAVES[:2],
+    "cursor": SAVES[:2],
+    "grok": (),
+    "copilot": (),
+    "goose": (),
+    "opencode": (),
+}
+# a save's entry as written in each agent's file: what goes before and after its name; none for an agent with no saves
+SAVE_FORMS = {
+    "claude": ("mcp__shabash__", ""),
+    "codex": ("[mcp_servers.shabash.tools.", "]"),
+    "cursor": ("Mcp(shabash:", ")"),
+}
+
+
+def save_entries(agent: str, names: tuple[str, ...] = SAVES) -> list[str]:
+    """The helper's saves for an agent (those of names that are its: SAVES_OF), each as the entry Shabash writes in
+    its file and Setup shows before Add these (SAVE_FORMS)."""
+    before, after = SAVE_FORMS.get(agent, ("", ""))
+    return [before + s + after for s in names if s in SAVES_OF[agent]]
+
+
+def saves_shown(agent: str, added: Mapping[str, object]) -> dict[str, bool | None]:
+    """Each save entry the person has been shown for this agent, by the record of what Shabash added
+    (added["saves"], HOOKS_ADDED): True for one Shabash put in, False for one that was the person's own already, which
+    Remove leaves, None for one shown while the agent had no file to write it in. Only entries of Shabash's own form
+    for the agent count, whatever else the record names. With none, an install from before the record: the saves it
+    showed and wrote (SAVES_BEFORE), Shabash's. hooks reads it to install and remove them; agentio.helper_ready to
+    tell a save the agent may call without asking."""
+    if agent not in SAVE_FORMS:
+        return {}  # an agent with no saves (SAVES_OF): nothing of its is Shabash's
+    was = added.get("saves")
+    start = SAVE_FORMS[agent][0]
+    its = {r: v for r, v in (was.items() if isinstance(was, dict) else ()) if str(r).startswith(start)}
+    mine: dict[str, bool | None] = {r: None if v is None else v is True for r, v in its.items()}
+    return mine or {r: True for r in save_entries(agent, SAVES_BEFORE[agent])}
+
+
+# ---------- Git: who does it, and how far Claude takes the work ----------
+
+# How far the person lets their agent take git in a repo, once they add its who-does-git block (Repos → Workflow, kept
+# per repo: repochoices.set_git_who; Robin, 3 Dec), least first: commit; commit and push; commit, push and open PRs;
+# every git step, a merge into the default branch included (blocks.LEVEL has each one's level)
+GIT_WHO_CHOICES = ("commit", "push", "pr", "all")
+# how the default branch is brought into a branch (Settings → Git; Robin, 11 Nov): a merge commit, or a rebase while the
+# branch is only on this Mac (on GitHub it merges, so nothing is force-pushed)
+BRING_IN_CHOICES = ("merge", "rebase")
+# why a repo is the person's own or a team's (gitwho.repo_kind, docs/SETTINGS.md §4.4), first that applies first: their
+# press in Settings, their Shabash team's list, a fork, who GitHub gave access ("access" when someone else has it,
+# "only_you" when no one does), and only where GitHub hasn't said, others committing to the default branch; else
+# their own
+REPO_WHY = ("you", "list", "fork", "access", "only_you", "others", "alone")
+# who turned private mode on (flags.private_by): the company's IT, in its policy file, or the person, with their own key
+PRIVATE_BY = ("company", "you")
+# Where a task's PR goes by its scope (taskbox.parse, checklist, shabash_mcp's save_task): an independent task into the
+# default branch, coordinated work into the chat's feature branch, or no PR for work only in files git ignores
+TASK_ROUTES = ("main", "feature", "none")
+# How far Claude takes the work in git, least first (gitwho.py).
+GIT_LEVELS = ("hand", "local", "push", "pr")
+# How far a job's text takes it (srv_job.git_level, loop.py): one of those, or "off": the git standard switched off.
+JOB_GITS = GIT_LEVELS + ("off",)
+# How far work goes before Claude stops, least first (finish.git_who).
+GIT_ENDINGS = ("hand", "local", "push", "pr", "automerge")
+# How a row's work ends (finish.finish_mode), each with its last to-do (gitwho.LAST_STEP, in this order).
+FINISH_MODES = ("pr", "commit", "merge", "automerge", "push", "local", "hand")
+# How a program Shabash started ended (common.run_outcome): it ran (its exit code is the caller's to read), it
+# couldn't start (not there, or macOS refused), or it ran past its time limit and was stopped
+RUN_ENDS = ("ran", "not_started", "timed_out")
+
+# ---------- GitHub: what makes a repo's answer due (ghdue.py) ----------
+
+# GitHub is read only when something happens (Robin, 26 Oct), never because time passed: the window to the front or
+# the page visible again; a project opened; Refresh; Claude pushing or opening a PR in that repo; Claude's turn ending
+# there; and the checks a push started, until they finish. ghdue.DUES says what each reads.
+# A teammate's PR's latest moment on Team's Activity (work.team_feed; Robin, 16 Nov): merged, else its checks failing,
+# else opened as a draft (still in progress, 27 Nov), else opened; and work on the team's repo with no PR (Robin, 4 Dec):
+# a branch pushed with commits not in the default branch, and a commit on the default branch that came from no PR
+FEED_KINDS = ("opened", "draft", "failing", "merged", "branch", "pushed")
+GITHUB_DUES = ("looked", "opened", "refreshed", "pushed", "turned", "ci_running")
+# the ones the page posts (/api/github/due); Refresh's is its own read (srv_work.check_github)
+PAGE_GITHUB_DUES = frozenset({"looked", "opened"})
+
+# ---------- Jobs a row's button gives Claude (loop.py, /api/work/go) ----------
+
+JOB_KINDS = (
+    "start",
+    "continue",
+    "fix-ci",
+    "address",
+    "sync",
+    "test",
+    "make-pr",
+    "commit",
+    "review",
+    "restore",
+    "init",
+    "repo-file",
+    "merge",
+    "pull",
+)
+# The jobs on an open PR's branch: fixing its CI, its review or its conflicts (they push the fix and watch CI), and
+# testing it from In review (it runs the checks and lists each failure as a step: no merge of main, no push)
+PR_FIX_JOBS = ("fix-ci", "address", "sync")
+PR_JOBS = PR_FIX_JOBS + ("test",)
+# The jobs a thread's state sends to its chat, from the drawer's own button: they go to the chat Open session would
+# open, a resumed one too (srv_job.opens; D83, Robin, 26 Oct)
+CHAT_JOBS = PR_JOBS + ("make-pr", "commit")
+
+# ---------- Where work lives (places.py) ----------
+
+# What a folder Claude starts in is: a repo, a folder holding several repos, a planning repo whose chats work in other
+# repos, or another folder.
+START_KINDS = ("repo", "repos", "planning", "folder")
+
+# ---------- History: threads and the parts of a session ----------
+
+# Where a thread stands (build._thread_status): open, or quiet once untouched for a while. Whether it's finished is
+# its list's and its PR's to say. A data.json from before 26 Oct can hold another word (stalled, dropped, done): that
+# thread has no row and isn't offered to a chat until a refresh rewrites it, and its state reads as open.
+THREAD_STATUSES = frozenset({"open", "quiet"})
+
+# ---------- What the person decided (decisions.json, /api/decide) ----------
+
+# {kind of thing: the states the person may give it}. A decisions.json from before 26 Oct can hold a state no screen
+# gives any more (a company's high, medium, low or shown; a thread's focus, done or parked): it reads as no decision.
+DECISION_STATES = {
+    "projects": frozenset({"archived"}),  # a company: hidden (archived); shown again takes the decision back
+    "threads": frozenset({"archived", "open"}),  # a thread: closed, or opened again
+    "sessions": frozenset({"done", "dismissed"}),
+    "work": frozenset(
+        {"dropped", "done", "kept", "started"}
+    ),  # a thread: let go, done, kept on purpose, or (a Not started item) started
+}
+
+
+def is_page_github_due(x: object) -> TypeGuard[PageGithubDue]:
+    """x is one of the reasons the page asks GitHub to be read (PAGE_GITHUB_DUES)."""
+    return isinstance(x, str) and x in PAGE_GITHUB_DUES  # a list can't be looked up: no reason
+
+
+def is_git_who_choice(x: object) -> TypeGuard[GitWhoChoice]:
+    """x is one of the values of a repo's who-does-git block (GIT_WHO_CHOICES): a saved choice or the page's."""
+    return isinstance(x, str) and x in GIT_WHO_CHOICES
+
+
+def is_run_mode(x: object) -> TypeGuard[RunMode]:
+    """x is one of the ways a run runs (RUN_MODES). Looked up before its type is checked, as runs.config always has:
+    a value that can't be looked up (a list in runs.json) raises TypeError there, as before."""
+    return x in RUN_MODES and isinstance(x, str)
+
+
+def is_run_cadence(x: object) -> TypeGuard[RunCadence]:
+    """x is one of a run's cadences (RUN_CADENCES), looked up first as is_run_mode is."""
+    return x in RUN_CADENCES and isinstance(x, str)
+
+
+def is_uses_git(x: object) -> TypeGuard[UsesGit]:
+    """x is one of the git question's answers (USES_GIT), as saved in uses_git."""
+    return isinstance(x, str) and x in USES_GIT
+
+
+def is_task_route(x: object) -> TypeGuard[TaskRoute]:
+    """x is one of a task's PR routes (TASK_ROUTES), as an agent wrote it."""
+    return isinstance(x, str) and x in TASK_ROUTES
+
+
+def is_decision_kind(x: object) -> TypeGuard[DecisionKind]:
+    """Whether x names a kind of decision (DECISION_STATES' keys): what the page sends is checked once, here."""
+    return isinstance(x, str) and x in DECISION_STATES
+
+
+def is_decision_state(kind: DecisionKind, x: object) -> TypeGuard[DecisionState]:
+    """Whether x is one of the states the person may give a thing of this kind (DECISION_STATES[kind])."""
+    return isinstance(x, str) and x in DECISION_STATES[kind]
+
+
+# ---------- Runs (runs.py) ----------
+
+RUN_MODES = frozenset({"interactive", "background"})  # in a terminal you see, or in the background
+RUN_CADENCES = frozenset({"daily", "weekly", "manual"})
+# A run's draft, as you move it along: waiting for you, approved, let go, sent, posted.
+DRAFT_STATUSES = frozenset({"waiting", "approved", "dropped", "sent", "posted"})
+
+# ---------- Codex (codex.py, and the Stop hook) ----------
+
+# A Codex session's source (its session file's first line) for a run with no one at the keyboard; and with its own
+# subagents and internal runs, every source no person typed in: never shown as a chat, never sent on at a Stop.
+CODEX_SCRIPTED = frozenset({"exec", "mcp"})
+CODEX_UNTYPED = CODEX_SCRIPTED | {"subagent", "internal"}
+
+# ---------- The coding agents ----------
+
+# The coding agents Shabash works with, in Setup's order (Claude Code first). What each one is, where its files are and
+# what it can't do is agents.py's: this is only the words, for the type checker and the page's types.
+AGENTS = ("claude", "codex", "cursor", "grok", "copilot", "goose", "opencode")
+
+# ---------- a session's head: where its branch stands against the default branch ----------
+
+# sessionhead.state: its PR to the default branch is open; GitHub's answer doesn't say yet which PR carried each
+# thread; its branch on no copy git has (deleted) while its work isn't all in the default branch; threads merged into
+# its branch that no merged PR to the default branch carried; every one carried; or none of it has gone that way yet
+SESSION_HEADS = ("pr-open", "unread", "gone", "not-in-main", "in-main", "no-pr")
+
+# ---------- Close all sessions for the night ----------
+
+# What Close all does with one open agent window (nightclose.kind; nightclose.MESSAGES has the message of each kind it
+# sends one): a window Shabash can't tie to a chat; a chat in no terminal window; one macOS hasn't let it close; a chat asking you;
+# one with background jobs; one mid-turn; one on no thread with a list; one whose list says done while its work copy
+# has changes; one ready to close
+# close_done's results for a window it closed (srv_terminal): Done's count
+WINDOW_CLOSED = frozenset({"closed", "closed-asking", "stopped"})
+NIGHT_LINES = (
+    "unknown-window",
+    "not-terminal",
+    "needs-ok",
+    "asking",
+    "background",
+    "working",
+    "untracked",
+    "disagrees",
+    "ready",
+)
+# Where a chat's turn is, as Close all reads it (nightclose._turn): ended, mid-turn, or waiting on the person
+NIGHT_TURNS = ("ended", "working", "asking")
+# Where a chat Close all is closing stands (nightclose.step): its message to send, sent and waiting on the reply, or
+# its window to close
+NIGHT_STAGES = ("send", "sent", "close")
+
+# A repo's row on the rules map (rulesmap.state): nothing to do, only the team's missing
+# instructions, or something to sort.
+RULES_REPO_STATES = ("sorted", "no_claude_md", "to_sort")
+
+# ---------- Git: a PR's migrations, work copies, a repo's own folder ----------
+
+# a PR's migration (applied.py): applied, changed since it was applied, or not seen applied. Each one's words are the
+# Git tab's (web/app/work.js MIGRATION_SAYS)
+MIGRATION_STATES: tuple[MigrationState, ...] = ("applied", "changed", "unseen")
+# Why a work copy is, or isn't, spent (workcopies.state_of): one per copy, and state_of covers them all
+# (tests/test_work_copies.py walks the list, so a state added without an answer fails)
+COPY_STATES = ("own-folder", "in-use", "dirty", "unmerged", "spent-merged", "spent-closed")
+# Whether a chat may work in a repo's own folder, or needs a copy of its own (gitwho.folder_state; tests/test_gitwho.py
+# fails on a case added without an answer)
+FOLDER_STATES = ("free-default", "free-no-thread", "free-mine", "free-finished", "taken", "unknown")
+
+# a pull request's state as GitHub gives it (its PullRequestState: gh's --json state, GraphQL's state)
+GH_PR_STATES = ("OPEN", "CLOSED", "MERGED")
+
+
+def gh_pr_state(pr: object) -> GhPrState | None:
+    """A PR's state from GitHub's JSON (pr: a gh or GraphQL PR object), or None when it has none of GH_PR_STATES: read
+    once here, so each comparison with it is checked against the set."""
+    s = pr.get("state") if isinstance(pr, dict) else None
+    return s if is_gh_pr_state(s) else None
+
+
+def is_gh_pr_state(x: object) -> TypeGuard[GhPrState]:
+    """Whether x is one of GitHub's PR states (GH_PR_STATES)."""
+    return isinstance(x, str) and x in GH_PR_STATES
+
+
+# ---------- A session's events (~/.shabash/events.jsonl) ----------
+
+# each line's event: the hook events session_event keeps (a prompt, a turn's end, a notice), Resumed (working again after
+# asking you), Task (Claude named its task), SessionStart, and Pushed (a push or PR, after_tool.sent_to_github); the
+# cloud inbox files UserPromptSubmit, Stop and Notification the same way (its PostToolUse, a cloud step's commits, logs
+# no line). tools/soak.py's made-up world also writes PostToolUse lines, which read as None: no comparison names it
+LOGGED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed")
+# the events session_event files a chat by (a tool's run among them: a commit stamped), and so the ones the cloud hook
+# sends for the Mac's hook to file (cloudinbox.EVENTS; a cloud step's PostToolUse only for its commits, 2 Dec)
+FILED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "PostToolUse")
+
+
+def logged_event(e: object) -> LoggedEvent | None:
+    """An events.jsonl line's event (e: the line), or None when it has none of LOGGED_EVENTS: read once here, so each
+    comparison with it is checked against the set."""
+    s = e.get("event") if isinstance(e, dict) else None
+    return s if is_logged_event(s) else None
+
+
+def is_logged_event(x: object) -> TypeGuard[LoggedEvent]:
+    """Whether x is one of the events events.jsonl holds (LOGGED_EVENTS)."""
+    return isinstance(x, str) and x in LOGGED_EVENTS
+
+
+# ---------- Words Shabash keeps for itself while it works ----------
+
+# the team's guide for a PR's description in a repo (prbody.find): its own format file, or a GitHub PR template
+PR_GUIDE_KINDS = ("format", "template")
+# what waited to control Terminal until the person said Continue (srv_terminal.allow_terminal_control): open a window,
+# bring one to the front, run a playbook's command, or close: Done's own, which Continue sends again from the page, held
+# so an older wait isn't run in its place
+TERMINAL_WAITS = ("open", "focus", "run", "close")
+# a change on the team's retro (weekmake.merged): a merged PR, or commits straight to the default branch
+TEAM_CHANGE_KINDS = ("pr", "straight")
+
+# ---------- A list's `Test:` lines (checklist.tests_in) ----------
+
+# who can try a check: Claude, you, your team, or one that takes a while of use before its day
+TEST_KINDS = ("claude", "you", "team", "time")
+# a check once it's tried
+TEST_RESULTS = ("passed", "failed")
+
+
+# what went wrong, after a failed Test line's ask (checklist.tests_in splits the line there): no check's words hold it
+PROBLEM = " · Problem: "
+
+
+def is_test_result(x: object) -> TypeGuard[TestResult]:
+    """Whether x is a tried check's result (TEST_RESULTS)."""
+    return isinstance(x, str) and x in TEST_RESULTS
+
+
+# ---------- Setup, the launcher, the switches ----------
+
+# Setup's screens, in order: each is answered with its own button, and Setup opens on the first one that isn't
+# (shabash.config.json → "setup_answered"). When it ends, everything the person ticked works (Robin, 3 Dec): What do
+# you use? (history) ticks every agent, local and cloud, and its one Allow reads their history, adds their hooks and
+# finds the programs; Programs (tools) shows only when one isn't found; Choose your repos (folders) also allows GitHub;
+# Sign in carries gh's own sign-in when gh is signed out. After it, one guided screen for each ticked tool that needs a
+# step, its Done greyed until Shabash sees the tool working: Codex's hooks trusted (trust), Claude cloud sessions
+# (cloud), Codex Cloud (codexcloud), Cursor's and Copilot's cloud agents (cursorcloud, copilotcloud: a PR of the
+# person's agent adds Shabash's hooks file to a repo) and a server of the person's own (server), each after Sign in,
+# since the cloud key is made with the account. The git question is Welcome's own buttons (Robin, 27 Nov: setup too long).
+SETUP_STEPS = (
+    "welcome",
+    "history",
+    "folders",
+    "tools",
+    "signin",
+    "trust",
+    "cloud",
+    "codexcloud",
+    "cursorcloud",
+    "copilotcloud",
+    "server",
+)
+# each yes Shabash keeps (common.CONSENT): the history Allow, GitHub with Choose your repos, the hooks Allow adds,
+# crash reports, and the rules map's Look
+CONSENTS = ("history", "github", "hooks", "reports", "rules")
+# Setup's git question (Robin, 22 Nov), asked by Welcome's buttons: kept as shabash.config.json "uses_git". No and Not
+# sure say git's steps in plain words (choices.plain_git)
+USES_GIT = ("yes", "no", "unsure")
+# the cloud agents that run Shabash's hook from a hooks file in the repo (cloudinbox.repo_files, cloud_hook.CLOUD_AGENTS)
+CLOUD_AGENTS = ("cursor", "copilot")
+# the asks Setup leaves for later, where each is used (Robin, 20 Nov: setup gets much easier): answered under the same
+# keys in setup_answered, so one answered in Setup before is never asked again; the first not answered is shown once
+# Setup is done (laterasks.js), tickets on Not started, the others on Threads
+LATER_ASKS = ("tickets", "rules", "reports")
+# Where work opens (Settings, shabash.config.json → "launcher"): a terminal, an editor (VS Code, Cursor, JetBrains), the clipboard, the Claude app,
+# or one of the terminals that open in a folder by name (srv_terminal.OTHER_TERMINALS, the last four).
+LAUNCHERS = (
+    "tmux",
+    "iTerm",
+    "Terminal",
+    "vscode",
+    "cursor",
+    "jetbrains",
+    "clipboard",
+    "desktop",
+    "Ghostty",
+    "kitty",
+    "WezTerm",
+    "Warp",
+)
+# the launchers that type Claude Code's own command, so its flags reach it (a sort chat's --disallowedTools); the Claude
+# app, an editor's panel and the clipboard can't take one
+TERMINAL_LAUNCHERS = ("tmux", "iTerm", "Terminal", "Ghostty", "kitty", "WezTerm", "Warp")
+# what the page gets as its switches (team.switches), which the engine works out: team_offer, this person is on their
+# own Anthropic key, where the team plan is the way to invites, members and the retro; team_company_off, the company's
+# policy turned teams off
+PAGE_SWITCHES = ("team_offer", "team_company_off")
+
+# ---------- a step on a thread's to-do list ----------
+
+# what kind of thing a step is, from the person's side (Robin, 19 Nov: "fixed", "bug", "ux issue" are easier to skim;
+# "bug fixes and performance issues is like the most classic way to describe updates"), in the order that settles a
+# step two fit; written on a line of its own under the step (checklist.parse); the drawer, the peek and /thread show it
+STEP_KINDS: tuple[StepKind, ...] = (
+    "Security",
+    "Bug",
+    "Performance",
+    "UX issue",
+    "Copy",
+    "Feature",
+    "Refactor",
+    "Research",
+)
+# what happened to it, written beside its kind once it's ticked: Fixed and Done come with a Now line, the others a Why
+STEP_RESULTS: tuple[StepResult, ...] = ("Fixed", "Done", "Answered", "Not a bug", "Not doing")
+
+# ---------- a thread's record (threadlog's typed lines, threadrecord.fold; docs/THREAD-RECORD.md step 3) ----------
+
+# how big the work is, said once with the asks: it sizes what a plan needs and what makes an ask done
+THREAD_WORKS: tuple[ThreadWork, ...] = ("question", "fix", "change")
+# whose a check is to run: only the agent's hold an ask's tick
+CHECK_WHOSE: tuple[CheckWhose, ...] = ("agent", "you", "team")
+# an ask, read from its thread's log each time: started or committed is progress, done has its agent checks passed
+# since its last commit, rerun was done but for a result older than a commit, closed by a decision
+ASK_STATES: tuple[AskState, ...] = ("todo", "progress", "done", "rerun", "closed")
+# a check by its last result: rerun is a result older than its ask's last commit, or a pass with uncommitted changes
+CHECK_STATES: tuple[CheckState, ...] = ("todo", "passed", "failed", "rerun", "closed")
+# what a decision that closes an ask or a check says of it
+DECISION_RESULTS: tuple[StepResult, ...] = ("Answered", "Not a bug", "Not doing")
+# what a plan's reader made of it (planread.said): every open ask restated and nothing named, something named it
+# couldn't restate or a word it didn't know, or an answer not in its file's format (never counted as either)
+READ_RESULTS: tuple[ReadResult, ...] = ("clear", "unclear", "none")
+# why a reader named a place: it couldn't restate that ask, or met a word there it would have to guess
+READ_WHYS: tuple[ReadWhy, ...] = ("restate", "word")
+# the parts of a typed thread's spec and plan a reader can name besides an ask: a change's Design and Review Focus, a
+# fix's Cause and Fix, and the spec's Testing
+PLAN_PARTS: tuple[PlanPart, ...] = ("design", "focus", "cause", "fix", "testing")
+
+# Each set by its name in web/types.d.ts (tools/gen_types.py), and in the Literal types below.
+SETS = {
+    "CodexCloudDone": CODEX_CLOUD_DONE,
+    "RowState": ROW_STATES,
+    "Stage": STAGES,
+    "ReviewStep": REVIEW_STEPS,
+    "Track": TRACKS,
+    "RowKind": ROW_KINDS,
+    "ReviewKind": REVIEW_KINDS,
+    "RowReason": ROW_REASONS,
+    "ApprovedReason": APPROVED_REASONS,
+    "GitWhoChoice": GIT_WHO_CHOICES,
+    "BringInChoice": BRING_IN_CHOICES,
+    "RepoWhy": REPO_WHY,
+    "PrivateBy": PRIVATE_BY,
+    "GitLevel": GIT_LEVELS,
+    "JobGit": JOB_GITS,
+    "GitEnding": GIT_ENDINGS,
+    "FinishMode": FINISH_MODES,
+    "JobKind": JOB_KINDS,
+    "ThreadStatus": THREAD_STATUSES,
+    "DecisionKind": tuple(DECISION_STATES),
+    "CompanyDecision": DECISION_STATES["projects"],
+    "ThreadDecision": DECISION_STATES["threads"],
+    "SessionDecision": DECISION_STATES["sessions"],
+    "WorkDecision": DECISION_STATES["work"],
+    "RunMode": RUN_MODES,
+    "RunCadence": RUN_CADENCES,
+    "DraftStatus": DRAFT_STATUSES,
+    "SetupStep": SETUP_STEPS + LATER_ASKS,
+    "Consent": CONSENTS,
+    "UsesGit": USES_GIT,
+    "CloudAgent": CLOUD_AGENTS,
+    "LaterAsk": LATER_ASKS,
+    "Launcher": LAUNCHERS,
+    "PageSwitch": PAGE_SWITCHES,
+    "StartKind": START_KINDS,
+    "RunEnd": RUN_ENDS,
+    "GithubDue": GITHUB_DUES,
+    "FeedKind": FEED_KINDS,
+    "PageGithubDue": PAGE_GITHUB_DUES,
+    "Agent": AGENTS,
+    "NightLine": NIGHT_LINES,
+    "NightTurn": NIGHT_TURNS,
+    "NightStage": NIGHT_STAGES,
+    "SessionHead": SESSION_HEADS,
+    "MigrationState": MIGRATION_STATES,
+    "CopyState": COPY_STATES,
+    "FolderState": FOLDER_STATES,
+    "TestKind": TEST_KINDS,
+    "TestResult": TEST_RESULTS,
+    "GhPrState": GH_PR_STATES,
+    "LoggedEvent": LOGGED_EVENTS,
+    "PrGuideKind": PR_GUIDE_KINDS,
+    "TerminalWaitKind": TERMINAL_WAITS,
+    "TeamChangeKind": TEAM_CHANGE_KINDS,
+    "TaskRoute": TASK_ROUTES,
+    "StepKind": STEP_KINDS,
+    "HelperState": HELPER_STATES,
+    "StepResult": STEP_RESULTS,
+    "ThreadWork": THREAD_WORKS,
+    "CheckWhose": CHECK_WHOSE,
+    "AskState": ASK_STATES,
+    "CheckState": CHECK_STATES,
+    "ReadResult": READ_RESULTS,
+    "ReadWhy": READ_WHYS,
+    "PlanPart": PLAN_PARTS,
+}
+
+if TYPE_CHECKING:
+    # the same words as the constants above, for the type checker (tools/layout.py checks they match)
+    from typing import Literal, Mapping, Union
+
+    from typing_extensions import TypeGuard  # typing's own from 3.10
+
+    StartKind = Literal["repo", "repos", "planning", "folder"]
+    HelperState = Literal[
+        "in",
+        "no_claude",
+        "refused",
+        "unreadable",
+        "theirs",
+        "unapproved",
+        "no_allow",
+        "not_json",
+        "fail_hook",
+        "agent_left",
+    ]
+    RunEnd = Literal["ran", "not_started", "timed_out"]
+    GithubDue = Literal["looked", "opened", "refreshed", "pushed", "turned", "ci_running"]
+    FeedKind = Literal["opened", "draft", "failing", "merged", "branch", "pushed"]
+    PageGithubDue = Literal["looked", "opened"]
+    Agent = Literal["claude", "codex", "cursor", "grok", "copilot", "goose", "opencode"]
+    NightLine = Literal[
+        "unknown-window",
+        "not-terminal",
+        "needs-ok",
+        "asking",
+        "background",
+        "working",
+        "untracked",
+        "disagrees",
+        "ready",
+    ]
+    NightTurn = Literal["ended", "working", "asking"]
+    NightStage = Literal["send", "sent", "close"]
+    SessionHead = Literal["pr-open", "unread", "gone", "not-in-main", "in-main", "no-pr"]
+    MigrationState = Literal["applied", "changed", "unseen"]
+    CopyState = Literal["own-folder", "in-use", "dirty", "unmerged", "spent-merged", "spent-closed"]
+    FolderState = Literal["free-default", "free-no-thread", "free-mine", "free-finished", "taken", "unknown"]
+    TestKind = Literal["claude", "you", "team", "time"]
+    TestResult = Literal["passed", "failed"]
+    GhPrState = Literal["OPEN", "CLOSED", "MERGED"]
+    LoggedEvent = Literal["UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed"]
+    PrGuideKind = Literal["format", "template"]
+    TerminalWaitKind = Literal["open", "focus", "run", "close"]
+    TeamChangeKind = Literal["pr", "straight"]
+    StepKind = Literal["Security", "Bug", "Performance", "UX issue", "Copy", "Feature", "Refactor", "Research"]
+    StepResult = Literal["Fixed", "Done", "Answered", "Not a bug", "Not doing"]
+    ThreadWork = Literal["question", "fix", "change"]
+    CheckWhose = Literal["agent", "you", "team"]
+    AskState = Literal["todo", "progress", "done", "rerun", "closed"]
+    CheckState = Literal["todo", "passed", "failed", "rerun", "closed"]
+    ReadResult = Literal["clear", "unclear", "none"]
+    ReadWhy = Literal["restate", "word"]
+    PlanPart = Literal["design", "focus", "cause", "fix", "testing"]
+    RowState = Literal["needs", "working", "review", "progress", "team", "quiet", "done"]
+    Stage = Literal["todo", "build", "pr", "done"]
+    ReviewStep = Literal["test", "merge", "merge-wait", "merge-after"]
+    Track = Literal["code", "commit"]
+    RowKind = Literal[
+        "agent", "your-turn", "review", "team-review", "claim", "ask-review", "review-open", "local", "open-session"
+    ]
+    ReviewKind = Literal["review", "team-review", "review-open", "claim"]
+    RowReason = Literal[
+        "team-unclaimed",
+        "team-asked",
+        "review-requested",
+        "draft",
+        "draft-ci-failing",
+        "ci-failing",
+        "merge-conflicts",
+        "changes-requested",
+        "ci-running",
+        "check-waiting",
+        "sign-off-waiting",
+        "approved-sign-off",
+        "approved",
+        "approved-behind",
+        "approved-blocked",
+        "ready-to-merge",
+        "commented",
+        "no-reviewer",
+        "waiting-review",
+        "merged",
+        "agent-asks",
+        "working",
+        "claude-finished",
+        "closed-mid-work",
+        "left-mid-work",
+        "local-changes",
+        "leftover-files",
+        "in-progress",
+        "not-merged-default",
+        "not-pushed",
+        "not-merged",
+        "pr-closed",
+        "no-pr",
+        "untouched",
+        "not-finished",
+        "left-unfinished",
+        "reviewing",
+        "turn-finished",
+        "merged-todos-left",
+        "pushed-todos-left",
+        "unpushed-todos-left",
+        "committed-not-pushed",
+        "committed-pushed",
+        "all-done",
+        "all-done-pushed",
+        "all-done-unpushed",
+        "all-done-uncommitted",
+        "all-done-merged",
+        "all-done-finished",
+        "all-done-proof",
+        "chat-ended",
+        "thread-has-pr",
+        "background-running",
+        "checks-to-try",
+        "waits-for-date",
+        "you-step",
+        "git-step-yours",
+        "git-step-blocked",
+    ]
+    ApprovedReason = Literal["approved-sign-off", "approved", "approved-behind", "approved-blocked"]
+    GitWhoChoice = Literal["commit", "push", "pr", "all"]
+    BringInChoice = Literal["merge", "rebase"]
+    RepoWhy = Literal["you", "list", "fork", "access", "only_you", "others", "alone"]
+    PrivateBy = Literal["company", "you"]
+    TaskRoute = Literal["main", "feature", "none"]
+    GitLevel = Literal["hand", "local", "push", "pr"]
+    JobGit = Literal["hand", "local", "push", "pr", "off"]
+    GitEnding = Literal["hand", "local", "push", "pr", "automerge"]
+    FinishMode = Literal["pr", "commit", "merge", "automerge", "push", "local", "hand"]
+    JobKind = Literal[
+        "start",
+        "continue",
+        "fix-ci",
+        "address",
+        "sync",
+        "test",
+        "make-pr",
+        "commit",
+        "review",
+        "restore",
+        "init",
+        "repo-file",
+        "merge",
+        "pull",
+    ]
+    ThreadStatus = Literal["open", "quiet"]
+    DecisionKind = Literal["projects", "threads", "sessions", "work"]
+    CompanyDecision = Literal["archived"]
+    ThreadDecision = Literal["archived", "open"]
+    SessionDecision = Literal["done", "dismissed"]
+    WorkDecision = Literal["dropped", "done", "kept", "started"]
+    CodexCloudDone = Literal["ready", "applied", "error"]
+    DecisionState = Union[CompanyDecision, ThreadDecision, SessionDecision, WorkDecision]
+    RunMode = Literal["interactive", "background"]
+    RunCadence = Literal["daily", "weekly", "manual"]
+    DraftStatus = Literal["waiting", "approved", "dropped", "sent", "posted"]
+    SetupStep = Literal[
+        "welcome",
+        "history",
+        "folders",
+        "tools",
+        "signin",
+        "trust",
+        "cloud",
+        "codexcloud",
+        "cursorcloud",
+        "copilotcloud",
+        "server",
+        "tickets",
+        "rules",
+        "reports",
+    ]
+    Consent = Literal["history", "github", "hooks", "reports", "rules"]
+    LaterAsk = Literal["tickets", "rules", "reports"]
+    UsesGit = Literal["yes", "no", "unsure"]
+    CloudAgent = Literal["cursor", "copilot"]
+    Launcher = Literal[
+        "tmux",
+        "iTerm",
+        "Terminal",
+        "vscode",
+        "cursor",
+        "jetbrains",
+        "clipboard",
+        "desktop",
+        "Ghostty",
+        "kitty",
+        "WezTerm",
+        "Warp",
+    ]
+    PageSwitch = Literal[
+        "team_offer",
+        "team_company_off",
+    ]

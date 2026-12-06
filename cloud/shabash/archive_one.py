@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Compress one transcript into ~/.shabash/archive/claude/<project folder>/<session>.jsonl.gz.
+
+Same layout and index as Shabash's archive.py, so either can restore it for `claude --resume`.
+"""
+
+from __future__ import annotations
+
+import gzip, json, os, sys, fcntl
+
+
+os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flags  # the data folder
+import own  # the data folder's files
+import reads  # what this reads outside the data folder, and why (a copy of the engine's)
+
+
+def company_policy(home: str) -> dict[str, object]:
+    """The company's policy.json (see Shabash's policy.py), read here without the engine. Unreadable means strictest."""
+    for p in flags.policy_files(home):
+        policy = reads.at(p, "setup")
+        policy.looked()
+        if policy.exists(p):
+            try:
+                with policy.open_text() as fh:
+                    d = json.load(fh)
+                return d if isinstance(d, dict) else {"archive": False}
+            except (OSError, ValueError):
+                return {"archive": False}
+    return {}
+
+
+def main(src: str) -> None:
+    home = flags.home()
+    if company_policy(home).get("archive") is False:
+        return
+    sid = os.path.basename(src)[:-6]
+    project_dir = os.path.basename(os.path.dirname(src))
+    dst = os.path.join(home, "archive", "claude", project_dir, sid + ".jsonl.gz")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    chats = reads.at(os.path.dirname(src), "claude-history")  # the chat, named on its folder's line
+    index = os.path.join(home, "archive", "index.json")
+    # the copy and the index under one lock, as archive.py's run holds it: sessions can end at the same moment, and a
+    # Refresh's archive writes the same copy (1 Dec: a chat ending during a Refresh took its .tmp from under it, and
+    # the Refresh ended on FileNotFoundError)
+    with open(index + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        size = chats.getsize(src)  # the size the index keeps is the size copied, should the chat grow meanwhile
+        with chats.open_bytes(src) as fi, gzip.open(dst + ".tmp", "wb", compresslevel=6) as fo:
+            left = size
+            while left > 0:
+                chunk = fi.read(min(1 << 20, left))
+                if not chunk:
+                    break  # shorter than it was a moment ago: what's there is what's kept
+                fo.write(chunk)
+                left -= len(chunk)
+        size -= left
+        os.chmod(dst + ".tmp", 0o600)  # as private as Claude Code's own transcript
+        os.replace(dst + ".tmp", dst)
+        data = json.load(own.open_text(index)) if own.exists(index) else {}
+        data[sid] = {"project_dir": project_dir, "size": size, "archived": own.getsize(dst)}
+        json.dump(data, open(index + ".tmp", "w"))
+        os.replace(index + ".tmp", index)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -1,0 +1,273 @@
+"""At the end of a turn, an agent that went past one of Shabash's notes is sent back to fix it (Robin,
+5 Nov: a problem goes to the agent to fix, never a record for the person to read). Claude Code, Codex and
+Cursor alike, through each one's own Stop answer (agentio.carry_on). Two notes that only said it before, and one
+new (Robin, 1 Dec: a merged migration nobody applied left the server behind main for a day). A recorded thread's list
+and Proof line are Shabash's, from its record, so neither is a note of the agent's to go past:
+
+  the note                                           sent back when the turn ends with
+  merge the default branch in when behind it         the branch behind origin/<default> as this Mac last fetched it,
+    (gitwho.keep_current_now)                        where the agent does git and may pull (work_level.keep_up's terms)
+  a migration's number                               the branch adding a migration whose number origin/<default> has
+    is its own                                       for another file (applied.taken)
+  apply a migration once it's merged                 a migration a commit of this chat added, now on origin/<default>,
+                                                     with no record of the repo's own apply command running it as it is
+                                                     there (applied.state), in a repo whose rules name that command
+
+Never a loop, and never a count of tries (Robin, 5 Nov: "don't encode like # of tries either because that's hacky"):
+each send is kept with the state it was sent for (where the default branch stands, a migration's state), and the same
+state is never sent for again. A fix changes the state and clears the note; a fix the agent can't make (a merge that
+conflicts) leaves the state as it was, so nothing is sent again until the default branch moves on. Only after a turn
+of the agent's own work (_agents_turn: not one that answered the person, ends on a NEEDS YOU line, or left a job
+running), never in a parked thread or a finished list put away. stop_sends._send_on asks this after the thread's doc
+and after keep going, so it never holds the agent back from its next step.
+"""
+
+from __future__ import annotations
+
+import os, re
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    import subprocess
+    from session_types import Event
+    from rulebook import Said  # a note's words and their rule
+    from typing import Iterator
+
+RULE = {
+    "behind": "R-branch-current",
+    "taken": "R-migration-applied",
+    "unapplied": "R-migration-applied",
+}
+LINES = {
+    "behind": "Sent Claude back to merge the default branch in",
+    "taken": "Sent Claude back to renumber a migration",
+    "unapplied": "Sent Claude back to apply a merged migration",
+}
+
+
+def at_stop(e: Event, home: str, sid: str) -> tuple[Said, str] | None:
+    """(what the agent is told, the ◆ Shabash line that says which) for the first note it went past whose state hasn't
+    been sent for yet, else None."""
+    import flags, row_link
+
+    if not sid or not flags.person_on("checklist_notes"):
+        return None
+    c = row_link.open_list(sid, e.get("cwd"), home)
+    if not c or not _agents_turn(e, home, sid):
+        return None
+    sent = _sent(home, sid)
+    for rule, state, why in _left(e.get("cwd"), home, sid):
+        if sent.get(rule) == state:
+            continue  # sent for this very state already: the agent fixed nothing it could, so nothing more is said
+        sent[rule] = state
+        _keep(home, sid, sent)
+        import rulebook
+
+        return rulebook.told(RULE[rule], why), LINES[rule]
+    return None
+
+
+def _agents_turn(e: Event, home: str, sid: str) -> bool:
+    """Whether the turn that ended was the agent working, as keep going reads it (stop_sends.keep_going; Robin, 8 Oct:
+    sends after his questions, or while a background job did the step, changed nothing): not a run with no one typing,
+    not a turn that only answered the person (no tool since their message) or ends on a NEEDS YOU line, and nothing it
+    started still running."""
+    import cleanup_ask, event_log, turns
+
+    turn = turns.turn_of(e, home, sid)
+    if turn.get("scripted") or turn.get("tools") == 0 or event_log._turn_end(e).get("needs"):
+        return False
+    return not cleanup_ask.bgjobs_running(turns.own_transcript(e), home, sid)
+
+
+def _left(cwd: str | None, home: str, sid: str) -> Iterator[tuple[str, str, str]]:
+    """(the rule, the state it's sent for, what the agent is told) for each note this branch is past now."""
+    behind = _behind(cwd, home)
+    if behind:
+        yield "behind", behind[0], behind[1]
+    taken = _taken(cwd, home)
+    if taken:
+        yield "taken", taken[0], taken[1]
+    unapplied = _unapplied(cwd, home, sid)
+    if unapplied:
+        yield "unapplied", unapplied[0], unapplied[1]
+
+
+def _behind(cwd: str | None, home: str) -> tuple[str, str] | None:
+    """(the branch's commit and its base's, the note to merge it in) when the branch is behind the branch it keeps up
+    with, where the agent does git and may pull (work_level.keep_up's terms), else None: its chat's branch for a row's
+    branch that goes into one (checklist.pr_base, as keep_up names it), else origin/<default>. git on this Mac only:
+    what it last fetched, never the network."""
+    import checklist, chat_place, flags, reads, work_level
+
+    note = work_level.keep_up(cwd, home)
+    w = chat_place.where(cwd, home) if note else None
+    base = (checklist.pr_base(w[0]["key"], w[2]) or chat_place.default_of(w[0])) if w else None
+    if not note or not w or not base:
+        return None
+    # the chat's own folder, never the repo's (w[1]): in a work copy of its own, the repo's folder has another HEAD
+    # (13 Nov: a main checkout 1,047 behind sent this note at each turn's end to a branch 0 behind)
+    git = [flags.program("git"), "-C", cwd or w[1]]
+    r = reads.run_captured([*git, "rev-parse", "HEAD", f"origin/{base}"], "chat-tracking", timeout=2)
+    shas = r.stdout.split()
+    if r.returncode or len(shas) != 2:
+        return None  # no origin/<base> here (never fetched): nothing to say it's behind
+    n = reads.run_captured([*git, "rev-list", "--count", f"HEAD..{shas[1]}"], "chat-tracking", timeout=2).stdout
+    # the state is where its base stands: sent once per position of it, so a merge that conflicts isn't asked again
+    # for each commit the agent makes meanwhile, only once the base moves on
+    return (shas[1], note) if n.strip().isdigit() and int(n) > 0 else None
+
+
+def behind_note(cwd: str | None, home: str) -> str | None:
+    """keep_current's note at one of its own moments (a commit made, a step ticked), only while the branch is behind
+    the branch it keeps up with as this Mac last fetched it (_behind): never to a branch already up to date (13 Nov:
+    it came after each commit and tick, and at each turn's end, with nothing to bring in)."""
+    b = _behind(cwd, home)
+    return b[1] if b else None
+
+
+def _taken(cwd: str | None, home: str) -> tuple[str, str] | None:
+    """(the clash, the note to renumber) for the first migration this branch adds, committed or not, whose number
+    origin/<default> already has for another file, else None. The number it suggests is past every one in that folder
+    there and in the work copy, untracked files too. git on this Mac only, as _behind reads it. The state is
+    the file and the one with its number, so it's sent once; a renumbered file is another clash, or none."""
+    import applied, chat_place, gates
+
+    w = chat_place.where(cwd, home)
+    default = chat_place.default_of(w[0]) if w else None
+    if not w or not default:
+        return None
+    base = f"origin/{default}"
+    # the top of the chat's own checkout: a work copy's tree, never the repo's folder's, and its paths read from the
+    # top, as diff gives them (the review of #942: from a subfolder, ls-tree's pathspec read relative to it)
+    import gitplace
+
+    here = gitplace.find(cwd, "chat-tracking") if cwd else None
+    top = here[0] if here else w[1]
+
+    def git(*a: str) -> list[str]:
+        r = _git(top, *a)
+        # no origin/<default> here (never fetched), or git said no: nothing to compare against, so no note
+        return [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else []
+
+    added = git("diff", "--name-only", "--diff-filter=A", "-z", "--merge-base", base)
+    for p in gates.paths_of(added, gates.repo_rules(top), applied.KIND):
+        n = applied.number(p)
+        if not n:
+            continue
+        on_base = git("ls-tree", "-r", "-z", "--name-only", base, "--", n[0])
+        hit = applied.taken(p, on_base)
+        if hit:
+            free = applied.next_free(p, on_base + git("ls-files", "-z", "-co", "--exclude-standard", "--", n[0]))
+            return f"{p}|{hit}", (
+                f"Shabash: this branch adds `{p}`, but `{default}` already has `{hit}`. Renumber yours to {free} (and"
+                " every place that names it), then commit. Don't mention this note unless asked."
+            )
+    return None
+
+
+def _unapplied(cwd: str | None, home: str, sid: str) -> tuple[str, str] | None:
+    """(the file and its blob there, the note to apply it) for the first migration a commit of this chat added (its
+    stamp in commit-marks.jsonl, a rebase's copy by its new ID) that is now on origin/<default>, with no record of an
+    apply that ran it as it is there (_ran), else None. Only in a repo whose .shabash/rules.json
+    names its apply command (migration_apply): elsewhere Shabash can't say how its migrations ship. git on this Mac
+    only, as _behind reads it: a merge counts once this Mac fetched it. The state is the file and its blob, so each is
+    sent once, and again only for a changed file."""
+    import applied, chat_place, gates, gitplace, rewrites
+
+    w = chat_place.where(cwd, home)
+    default = chat_place.default_of(w[0]) if w else None
+    here = gitplace.find(cwd, "chat-tracking") if cwd else None
+    if not w or not default or not here:
+        return None
+    top, rules = here[0], gates.repo_rules(here[0])
+    named = rules.get("migration_apply")
+    how = (
+        [named]
+        if isinstance(named, str)
+        else [x for x in named if isinstance(x, str)]
+        if isinstance(named, list)
+        else []
+    )
+    shas = [str(m["sha"]) for m in rewrites.current_stamps(home) if m.get("sid") == sid and m.get("sha")]
+    if not how or not shas:
+        return None
+    base = f"origin/{default}"
+
+    def git(*a: str) -> tuple[int, str]:
+        r = _git(top, *a)
+        return r.returncode, r.stdout
+
+    mine = [r for r in applied.load(home) if r.get("repo") == os.path.realpath(here[2])]
+    # every commit on the default branch as this Mac last fetched it, in one read (a chat's commit is merged when it's
+    # one of them); none when there's no origin/<default> here
+    code, listed = git("rev-list", base)
+    on_base = set(listed.split()) if code == 0 else set()
+    merged = [h for h in dict.fromkeys(shas) if h in on_base]  # not merged as this Mac last fetched it: not yet
+    if not merged:
+        return None
+    # each merged commit's own added files, in one read: --no-walk shows those commits alone, never an ancestor's
+    # (log -1 walked back to the first one that added a file, so a merge or an edit took an older commit's migration),
+    # and a merge adds none of its own (another branch's, such as main's)
+    _, out = git(
+        "log",
+        "--no-walk=unsorted",
+        "--diff-merges=off",
+        "--diff-filter=A",
+        "--name-only",
+        "-z",
+        "--format=%x01",
+        *merged,
+    )
+    added = [x for x in re.split(r"[\0\n\x01]", out) if x]
+    strict = isinstance(rules.get("migration_apply_prints"), str)  # the repo says which line marks a file applied
+    for p in dict.fromkeys(gates.paths_of(added, rules, applied.KIND)):
+        code, blob = git("rev-parse", f"{base}:{p}")
+        if code != 0 or _ran(p, blob.strip(), mine, strict):
+            continue  # gone from the default branch since, or run as it is there
+        return f"{p}|{blob.strip()}", (
+            f"Shabash: `{p}` is merged into `{default}`, and no run of this repo's apply command"
+            f" (`{'`, `'.join(how)}`) with the file as it is there was recorded. Apply it now, the way the repo"
+            " says its migrations ship, unless the person said it waits. Don't mention this note unless asked."
+        )
+    return None
+
+
+def _ran(path: str, blob: str, mine: list[dict[str, object]], strict: bool) -> bool:
+    """Whether a record of this repo's apply command ran the file as it is (its blob). strict: the repo's rules name
+    the line its command prints for each file it applies, so only a record whose run printed it for this file (ran)
+    counts; a record from before, which says only which files were there, never does."""
+    import base
+
+    for r in mine:
+        ran = r.get("ran")
+        if base.obj(r.get("blobs")).get(path) == blob and (path in ran if isinstance(ran, list) else not strict):
+            return True
+    return False
+
+
+def _git(top: str, *a: str) -> subprocess.CompletedProcess[str]:
+    """git in the chat's checkout, on this Mac only, within 2 seconds."""
+    import flags, reads
+
+    return reads.run_captured([flags.program("git"), "-C", top, *a], "chat-tracking", timeout=2)
+
+
+def _file(home: str, sid: str) -> str:
+    return os.path.join(home, "notes-left", os.path.basename(sid) + ".json")
+
+
+def _sent(home: str, sid: str) -> dict[str, str]:
+    """The state each rule was last sent for in this session ({} when none was)."""
+    import own
+
+    # none sent yet, or a file cut off: send as if none was
+    return {str(k): str(v) for k, v in (own.read_dict(_file(home, sid)) or {}).items()}
+
+
+def _keep(home: str, sid: str, sent: dict[str, str]) -> None:
+    import own
+
+    p = _file(home, sid)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    own.write_json(p, sent)

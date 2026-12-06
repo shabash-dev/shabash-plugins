@@ -1,0 +1,315 @@
+"""The line events.jsonl gets for each event: when, where, the agent's process and terminal, and how a turn ended
+(its NEEDS YOU line). Part of the prompt hook (session_event.py)."""
+
+from __future__ import annotations
+
+import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
+import agentio, agents, base, kinds, own, reads  # the hooks' shared modules, most of them copies of the engine's
+
+TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from session_types import Event
+
+
+def last_said(transcript: str) -> str | None:
+    """The last assistant message's text, from a Claude Code transcript or a Cursor one ({"role": "assistant",
+    "message": {"content": [...]}}), with Cursor's [REDACTED] reasoning stand-ins taken out; None if there isn't one."""
+    chats = reads.at(os.path.dirname(transcript), "chat-tracking")  # the chat, named on its folder's line
+    try:
+        with chats.open_bytes(transcript) as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 60000))
+            tail = fh.read().decode("utf-8", "ignore").splitlines()
+    except (OSError, TypeError):  # no transcript there: no last message to read
+        return None
+    for line in reversed(tail):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue  # a line cut by the 60 KB window, or half-written: skip it
+        if not isinstance(d, dict) or (d.get("type") or d.get("role")) != "assistant":
+            continue
+        for block in reversed((d.get("message") or {}).get("content") or []):
+            if isinstance(block, dict) and block.get("type") == "text":
+                t = re.sub(r"(?:(?<!\s)|(?!\s))\s*\[REDACTED\]\s*", " ", block.get("text") or "").strip()
+                if t:
+                    return t
+        if d.get("type") == "assistant":
+            return None  # Claude's last message had no words; Cursor's may be a tool step
+    return None
+
+
+# a line that starts "NEEDS YOU:" (after a list mark or bold), never the words quoted mid-sentence: on 7 Oct a reply
+# that explained the convention ("it ends with `NEEDS YOU:`, and the app notifies you…") showed as Claude asking
+NEEDS = re.compile(r"^[ \t>*_-]*NEEDS YOU:[*_]*[ \t]*(\S.*)$", re.M)
+
+
+def needs_line(transcript: str) -> str | None:
+    """The last assistant message's 'NEEDS YOU: …' line, if the turn ended with one."""
+    chats = reads.at(os.path.dirname(transcript), "chat-tracking")  # the chat, named on its folder's line
+    try:
+        with chats.open_bytes(transcript) as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 60000))
+            tail = fh.read().decode("utf-8", "ignore").splitlines()
+    except OSError:  # no transcript there: nothing asked
+        return None
+    for line in reversed(tail):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue  # a line cut by the 60 KB window, or half-written: skip it
+        if d.get("type") != "assistant":
+            continue
+        for block in reversed((d.get("message") or {}).get("content") or []):
+            if isinstance(block, dict) and block.get("type") == "text":
+                m = NEEDS.search(block.get("text") or "")
+                return m.group(1).strip()[:240] if m else None
+        return None
+    return None
+
+
+def process() -> tuple[str | None, int | None]:
+    """(terminal, pid) of the Claude Code process running this hook: its terminal (/dev/ttys003), so Shabash can bring
+    that window forward, and its pid, so a terminal reused by a later session isn't mistaken for this one. Walks up
+    from this hook's parent; (None, pid or None) in an editor or the desktop app."""
+    tty, pid, _ = _walk(surroundings=False)
+    return tty, pid
+
+
+def note_window(rec: dict[str, object], tty: str | None, pid: int | None) -> None:
+    """Puts the window a record's session runs in on it: its terminal and Claude's pid (process()), each when known."""
+    if tty:
+        rec["tty"] = tty
+    if pid:
+        rec["pid"] = pid
+
+
+def surroundings() -> tuple[str | None, int | None, dict[str, object]]:
+    """process(), and where the session runs, from the same process list walked further up (rule 2: never the
+    environment): {"app": the first program inside an .app above Claude (Terminal, iTerm, an editor, Claude's desktop
+    app), "tmux": True inside tmux, "terminal": True when it has a terminal}."""
+    return _walk(surroundings=True)
+
+
+def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]]:
+    """The walk process() and surroundings() share: with surroundings it goes further up and fills the third part."""
+    import subprocess
+
+    pid, tty, claude, app, tmux = os.getppid(), None, None, None, False
+    # with surroundings the walk goes up to 20 processes: one `ps -A` (the process list the app already reads, Setup
+    # names it) instead of a `ps -p` per step. Without, it usually stops at the first or second: one `ps -p` each
+    table = _ps_table() if surroundings else None
+    for i in range(20 if surroundings else 5):
+        if table is not None:
+            out = _ps_row(table, pid)
+        else:
+            ps = ["ps", "-o", "ppid=,tty=,comm=", "-p", str(pid)]
+            try:
+                out = reads.run_captured(ps, "chat-tracking", timeout=2).stdout.split(None, 2)
+            except (OSError, subprocess.TimeoutExpired):  # ps can't run: the walk stops with what it has
+                break
+        if len(out) < 3:
+            break
+        comm = out[2].strip()
+        if out[1] not in ("??", "-") and not tty:
+            tty = "/dev/" + out[1]
+        if (
+            claude is None and i < 5 and os.path.basename(comm) in agentio.AGENT_PROCS
+        ):  # Claude Code, Codex or the Cursor CLI
+            claude = pid
+            if not surroundings:
+                break
+        if surroundings:
+            if os.path.basename(comm).split(":")[0] == "tmux":
+                tmux = True
+            if "iTermServer" in os.path.basename(comm):
+                app = "/Applications/iTerm.app"
+                break  # iTerm's own session keeper
+            m = re.match(r"^(/.+?\.app)/Contents/", comm)
+            if m:
+                app = m.group(1)
+                break
+        if not out[0].isdigit() or int(out[0]) <= 1:
+            break
+        pid = int(out[0])
+    if not surroundings:
+        return tty, claude, {}
+    w: dict[str, object] = {k: v for k, v in (("app", app), ("tmux", tmux), ("terminal", bool(tty))) if v}
+    return tty, claude, w
+
+
+def _ps_table() -> dict[bytes, bytes]:
+    """Every process, read once: {pid: the bytes `ps -o ppid=,tty=,comm= -p <pid>` prints for it (ppid, tty, then comm,
+    which may hold spaces)}. Kept as bytes: a row is decoded only when the walk reaches it (_ps_row), as `ps -p` text
+    was, so a name that isn't text elsewhere on the Mac changes nothing. {} when ps can't run: the walk stops at once."""
+    import subprocess
+
+    ps = ["ps", "-A", "-o", "pid=,ppid=,tty=,comm="]
+    try:
+        out = reads.run_process(ps, "chat-tracking", capture_output=True, timeout=2).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    table: dict[bytes, bytes] = {}
+    for line in out.split(b"\n"):
+        pid, _, rest = line.lstrip().partition(b" ")
+        if pid:
+            table.setdefault(pid, rest)
+    return table
+
+
+def _ps_row(table: dict[bytes, bytes], pid: int) -> list[str]:
+    """The walk's step from the table: what `ps -p` text gave, split the same way ([ppid, tty, comm]; fewer when the
+    process is gone). Decoded as subprocess's text mode decodes (the locale's encoding, strict, universal newlines)."""
+    import io
+
+    raw = table.get(str(pid).encode())
+    if raw is None:
+        return []
+    enc = io.TextIOWrapper(io.BytesIO()).encoding
+    return raw.decode(enc).replace("\r\n", "\n").replace("\r", "\n").split(None, 2)
+
+
+def terminal() -> str | None:
+    return process()[0]
+
+
+def _turn_end(e: Event) -> dict[str, str]:
+    """How a turn ended, for its record: {"needs": the NEEDS YOU line} when Claude asked the person something, else
+    {"said": its last line}, else {}."""
+    # Claude Code and Codex hand the turn's last message to the hook; Cursor and older Claude Codes only the transcript
+    last = e.get("last_assistant_message")
+    if not isinstance(last, str) and not agentio.profile(e).stop_gives_last and e.get("transcript_path"):
+        last = last_said(e["transcript_path"])
+    m = NEEDS.search(last) if isinstance(last, str) else None
+    need = (
+        m.group(1).strip()[:240]
+        if m
+        else (needs_line(e["transcript_path"]) if e.get("transcript_path") and not isinstance(last, str) else None)
+    )
+    if need:
+        return {"needs": need}
+    if isinstance(last, str) and last.strip():  # no question, but a turn that ended: what Claude said last
+        return {"said": re.sub(r"\s+", " ", last.strip().splitlines()[-1] if last.strip().splitlines() else last)[:160]}
+    return {}
+
+
+def _record(e: Event, kind: str) -> dict[str, object]:
+    """The line events.jsonl gets for this event: when, where, the agent, what a notification or prompt said, the
+    window the session runs in (one ps), and how a turn ended."""
+    import datetime
+
+    rec: dict[str, object] = {
+        "sid": e.get("session_id"),
+        "event": kind,
+        "at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "cwd": e.get("cwd"),
+    }
+    rec.update(agents.stored(e["agent"]))
+    if e.get("transcript_path"):
+        rec["transcript"] = e["transcript_path"]  # its last write says whether Claude is still going
+    if kind == "Notification":
+        if (
+            e.get("hook_event_name") == "PermissionRequest"
+        ):  # Codex: what it wants to run, as Claude's prompt would say it
+            inp = agentio.tool_input(e)
+            what = inp.get("description") or inp.get("command") or e.get("tool_name") or ""
+            rec["msg"] = ("Codex needs your permission: " + re.sub(r"\s+", " ", str(what)))[:200]
+            rec["type"] = "permission_prompt"
+        else:
+            rec["msg"] = str(e.get("message") or "")[:200]
+            if e.get("notification_type"):
+                rec["type"] = e["notification_type"]
+    if kind == "UserPromptSubmit":
+        # its latest prompt: finds a PR's review chat (rows.review_sessions); never a title
+        rec["prompt"] = str(e.get("prompt") or "").strip()[:120]
+    if e.get("cloud") is True:
+        # a Claude cloud session's event, handed on by the Mac from its sealed inbox (cloudinbox.py): it runs on
+        # Anthropic's servers, so no process here is its own, and it happened when the cloud said, not when the Mac
+        # took it in
+        rec["where"] = "cloud"
+        if e.get("server"):
+            rec["server"] = e["server"][:80]  # on a server of the person's own, by its name (cloudinbox.server_script)
+        if isinstance(e.get("at"), str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", e["at"]):
+            rec["at"] = e["at"]
+    elif kind in ("Stop", "Notification", "UserPromptSubmit", "Resumed"):
+        # where this session lives, so Shabash can bring the right window forward: tmux, a terminal app, an editor
+        # (VS Code, JetBrains) or the desktop app, from the process list above Claude, never the environment (rule 2).
+        # Every line that can be a session's latest says its pid, so it's open only by its own process (live._from_procs)
+        tty, pid, around = surroundings()
+        note_window(rec, tty, pid)
+        if around:
+            rec["where"] = around
+    if kind == "Stop":
+        rec.update(_turn_end(e))
+        rec["event_id"] = os.urandom(8).hex()  # the app reads this turn's repo on GitHub once, by this ID (ghdue.py)
+    return rec
+
+
+def log(home: str, rec: Mapping[str, object]) -> None:
+    """One line in ~/.shabash/events.jsonl, trimmed by size so it's rewritten rarely."""
+    base.append_lines(os.path.join(home, "events.jsonl"), [rec], _trim)
+
+
+def _trim(path: str) -> None:
+    """events.jsonl past 900 KB cut to its last 300 KB, keeping each still-running chat's latest stretch."""
+    try:
+        if own.getsize(path) > 900_000:
+            with own.open_bytes(path) as fh:
+                raw = fh.read()
+            cut = raw.rfind(b"\n", 0, len(raw) - 300_000) + 1
+            tail = raw[cut:]
+            with open(path + ".tmp", "wb") as fh:
+                fh.write(still_running(raw[:cut], tail) + tail)
+            os.replace(path + ".tmp", path)
+    except OSError:  # the line is written; trimming waits for the next one
+        pass
+
+
+def still_running(head: bytes, tail: bytes) -> bytes:
+    """From the lines a cut drops, each chat's last stretch (its lines from its latest prompt on) when the chat has no
+    line in what's kept and its process still runs: the only record of that chat's window, which Resume brings forward,
+    and of what its turn ended on (3 Nov: four chats open in Terminal had their lines cut after a day and a half quiet,
+    so Resume reopened them). A few lines per open chat, so the log stays bounded; a chat whose process ended goes with
+    the cut, as before."""
+    kept = {rec.get("sid") for rec in map(_parsed, tail.splitlines()) if rec}
+    stretch: dict[str, list[bytes]] = {}
+    pids: dict[str, int] = {}
+    for line in head.splitlines():
+        rec = _parsed(line)
+        sid = (rec or {}).get("sid")
+        if not rec or not isinstance(sid, str) or sid in kept:
+            continue
+        if kinds.logged_event(rec) == "UserPromptSubmit" or sid not in stretch:
+            stretch.pop(sid, None)  # re-added last, so the chats kept stay in the order they last wrote
+            stretch[sid] = []
+        stretch[sid].append(line)
+        pid = rec.get("pid")
+        if isinstance(pid, int) and pid > 0:
+            pids[sid] = pid
+    return b"".join(
+        line + b"\n" for sid, lines in stretch.items() if sid in pids and _alive(pids[sid]) for line in lines
+    )
+
+
+def _parsed(line: bytes) -> dict[str, object] | None:
+    """One log line as written, or None for a line cut mid-write or not a record."""
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _alive(pid: int) -> bool:
+    """Whether a process with this pid runs now (signal 0 checks, sends nothing). A pid taken by another program since
+    reads as running here; live._from_procs counts the chat open only when ps shows an agent with that pid."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # running, as another user
+        return True
+    return True
