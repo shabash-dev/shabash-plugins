@@ -157,3 +157,38 @@ def not_in_repo(names: list[str], cwd: str) -> list[str]:
         return []
     made = {a or b for a, b in DEFINED.findall(r.stdout)}
     return [n for n in names if n not in made]
+
+
+# each repo's tracked files' names and its top folders that hold one, by its top, with its HEAD
+_NAMES: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {}
+
+
+def tracks(top: str, name: str, folder: bool = False) -> bool:
+    """Whether a file of that name (its last part, `theme.json`) is tracked anywhere in the repo at top, so a line an
+    agent writes is told to hold no file names only for files the repo has, never for a word with a dot (`Next.js`,
+    `shaba.sh`). One `git ls-files` a repo, kept until its HEAD moves (Robin, 20 Nov: git of a ticked repo, on this
+    Mac, nothing kept or sent). False outside a folder the person ticked, or when git can't say (written down).
+    folder: whether a folder of that name at the repo's top holds a tracked file, so a line's `web/app` is a path and
+    `read/write` isn't."""
+    import agentio, flags, gitplace, subprocess
+
+    if not top or not flags.ticked(top, "design-checks"):
+        return False
+    head = gitplace.commit(top, "design-checks") or ""
+    if _NAMES.get(top, ("", frozenset(), frozenset()))[0] != head or not head:
+        ask = [flags.program("git"), "-C", top, "ls-files", "-z"]
+        try:
+            r = reads.run_captured(ask, "design-checks", timeout=3)
+        except (OSError, subprocess.TimeoutExpired) as err:  # no git, or it hung: no name counts, written down
+            agentio.trace(f"judgment: git ls-files {type(err).__name__}")
+            return False
+        if r.returncode:
+            agentio.trace(f"judgment: git ls-files exited {r.returncode}")
+            return False
+        paths = [p for p in r.stdout.split("\0") if p]
+        _NAMES[top] = (
+            head,
+            frozenset(p.rpartition("/")[2] for p in paths),
+            frozenset(p.split("/")[0] for p in paths if "/" in p),
+        )
+    return name in _NAMES[top][2 if folder else 1]

@@ -107,7 +107,8 @@ REASONS = {
     "rules-map": Reason("where your rules for Claude belong", "the Your agents' docs card on Threads, or Settings"),
     "pr-receipt": Reason("the receipt in your PR", f"the PR receipts setting in {OWN_SETTINGS}"),
     "design-checks": Reason(
-        "the checks on Claude's fixes and plans, and each helper a plan says it reuses, looked for by name in the repo",
+        "the checks on Claude's fixes and plans, each helper a plan says it reuses, looked for by name in the repo, and "
+        "the names of the repo's files, so the lines your agent writes for you name none",
         HOOKS,
     ),
     "check-run": Reason(

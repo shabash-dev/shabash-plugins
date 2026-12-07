@@ -37,6 +37,12 @@ def split(cmd: str) -> list[list[str]]:
     return [w for w in _split(cmd)[0] if w]
 
 
+def split_joined(cmd: str) -> tuple[list[list[str]], list[str]]:
+    """split's commands, an empty one kept, and what joins each to the next (`;` for a new line): enough to write the
+    command line again (restpr.as_gh)."""
+    return _split(cmd)
+
+
 def chained(cmd: str) -> bool:
     """Whether a command line's exit code is its commands' own: simple commands joined by `&&` alone (a leading
     `cd <dir> &&` too), so it is 0 only when every one passed. False for a pipe, `;`, `||`, `&`, a second line, a

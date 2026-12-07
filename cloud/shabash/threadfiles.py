@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from typing import Iterable, Optional
 
     import kinds
-    from records import DecisionLine, ListStep, TestLine
+    from records import DecisionLine, ListStep, ReviewComment, TestLine
 
 TEST = {"agent": "Test", "you": "Test (you)", "team": "Test (team)"}  # a check's line by whose it is to run
 
@@ -146,18 +146,32 @@ def _part(ask: threadrecord.Ask, plan: threadlog.Event, head: str) -> list[str]:
     return [*lines, ""]
 
 
+def _runs(c: threadrecord.Check) -> list[str]:
+    """A check's `Runs:` line, what its agent said runs it: none for a check saved before ways were asked, which
+    has no run (threadrecord._check), so an old thread's plan reads as it did."""
+    return [f"Runs: {checklist.plain(c['run'])}"] if c["run"] else []
+
+
+def _check_lines(c: threadrecord.Check) -> list[str]:
+    """A check's lines in its plan: `Check:`, its `Runs:`, and for a CI job its PR's head doesn't report, the names
+    it does (threadrecord.not_reported), so the agent can fix its run."""
+    gone = checklist.plain(threadrecord.not_reported(c))
+    return [f"Check: {checklist.plain(c['text'])}", *_runs(c), *([gone] if gone else [])]
+
+
 def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
     """The plan's text. A fix's: `## Cause`, then `## Fix` with a part for each ask and its checks' words (in lines
     that aren't `Test:` lines: the spec's Testing has those). A change's: `## Design`, `## Review Focus` from its
     risks (each `- Risk:` its words, and under it `Check:` the check that covers it: checklist.risks), and a part
-    for each ask. No line starts with the agent's words: each has its label first, so none reads as a line of
+    for each ask, with each of its checks that says what runs it (`Check:`, then `Runs:`).
+    No line starts with the agent's words: each has its label first, so none reads as a line of
     another kind (a `Test passed:`, a heading, a fence)."""
     read = ["Standards read: " + _each(plan["standards"]), ""] if plan.get("standards") else []
     if record["work"] == "fix":
         out = [*read, "## Cause", f"Cause: {checklist.plain(plan.get('cause'))}", "", "## Fix"]
         for ask in record["asks"]:
             part = _part(ask, plan, "###")
-            checks = [f"Check: {checklist.plain(c['text'])}" for c in record["checks"] if c["ask"] == ask["id"]]
+            checks = [x for c in record["checks"] if c["ask"] == ask["id"] for x in _check_lines(c)]
             out += [*part[:-1], *checks, ""]
         return "\n".join(out[:-1]) + "\n"
     design = [
@@ -182,7 +196,8 @@ def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
     focus = focus or ([f"None: {checklist.plain(plan['no_risks'])}"] if plan.get("no_risks") else [])
     out = [*read, "## Design", *design, "", "## Review Focus", *focus, ""]
     for ask in record["asks"]:
-        out += _part(ask, plan, "##")
+        runs = [x for c in record["checks"] if c["ask"] == ask["id"] and _runs(c) for x in _check_lines(c)]
+        out += [*_part(ask, plan, "##")[:-1], *runs, ""]
     return "\n".join(out[:-1]) + "\n"
 
 
@@ -291,9 +306,11 @@ def recorded(home: str, p: object) -> bool:
     return isinstance(p, str) and bool(p) and thread_of(home, p) is not None
 
 
-def sized(home: str, p: str, repos: Iterable[str] = (), follows: str | None = None, ignored: bool = False) -> bool:
+def sized(
+    home: str, p: str, repos: Iterable[str] = (), follows: str | None = None, ignored: bool | None = None
+) -> bool:
     """Shabash's own change to the head of the list at p (a repo its work reached, the thread it's built on, its
-    work named as only files git ignores), for a typed thread: a `sized` line by Shabash, these repos after the ones
+    work named as only files git ignores, or taken back), for a typed thread: a `sized` line by Shabash, these repos after the ones
     the record has, the thread it follows and ignored, each only when new, then its files. -> False for any other list: its caller writes the file as today. A log
     that can't be read or written is said in errors.log, and the files stay as they were."""
     try:
@@ -309,8 +326,8 @@ def sized(home: str, p: str, repos: Iterable[str] = (), follows: str | None = No
                 e["repos"] = [*now["repos"], *more]
             if follows and follows != now["follows"]:
                 e["follows"] = follows
-            if ignored and not now["ignored"]:
-                e["ignored"] = True
+            if ignored is not None and ignored != now["ignored"]:  # False: named `not ignored`, taken back
+                e["ignored"] = ignored
             return e if len(e) > 2 else None
 
         if threadlog.append_made(home, tid, made) is not None:
@@ -330,8 +347,9 @@ def checks(record: threadrecord.Record) -> list[TestLine]:
     which a press sends back, its state (kinds.CHECK_STATES; `unrecorded` for an agent's check with no result when
     the agent that saved the plan has hooks that can't tell how a run went: agents' tells_passed), whether it's
     stale, who made its last result and the commit that ran on, 7 long, and, for a check that is the agent's, that
-    agent's short name (the one that saved the plan). One a decision closed is left out, as its line in the spec is
-    no check's."""
+    agent's short name (the one that saved the plan) and how it's run (its way and run, saved since 3 Dec: a test's
+    links to its file), and a CI check's result its job's page. One a decision closed is left out, as its line in the
+    spec is no check's."""
     saved = (record["plan"] or {}).get("by", "").partition(":")
     agent = agents.of({"agent": saved[2]}) if saved[0] == "agent" else None
     told = not agent or agents.get(agent).tells_passed
@@ -352,25 +370,54 @@ def checks(record: threadrecord.Record) -> list[TestLine]:
             t["by"] = threadview.by(c["by"])
         if c["sha"]:
             t["sha"] = c["sha"][:7]
+        if c["way"] and c["run"]:
+            t["way"], t["run"] = c["way"], c["run"]
+        if c["url"]:
+            t["url"] = c["url"]
         out.append(t)
     return out
 
 
 def steps(record: threadrecord.Record, items: list[ListStep]) -> list[ListStep]:
     """A typed thread's list steps (items, as checklist.read_file gives them from the record: threadview.steps) as
-    the Work tab draws them, each an ask a decision changed with that change: `changed` while the ask is open
-    (Ask.changed), and `last_change` whatever its state (Ask.last_change), so a done step still traces what changed
-    and why. Matched by the ask's ID each step carries; a question's step (Q<n>) is never an ask's."""
-    by = {a["id"]: a for a in record["asks"] if a["last_change"]}
+    the Work tab draws them, each with its commits (Ask.commits: the shas that name it, a review fix's included),
+    listed where the step opens, its lines added and removed over them, only when every one of them was counted (a
+    merge's never is: commit_asks), the thread's own PR a decision says did its work (Ask.pr), and its PRs' review
+    comments made on one of them, by any whole sha it has had
+    (Commit.ids), as GitHub and the hooks both give it (reviews): a comment made before a rebase stays on its step.
+    Matched by the ask's ID each step carries; a question's step (Q<n>) is never an ask's."""
+    by, said = {a["id"]: a for a in record["asks"]}, reviews(record)
+    ids = {c["sha"]: c["ids"] for c in record["commits"]}
+    counts = {c["sha"]: (c["added"], c["removed"]) for c in record["commits"]}
     out: list[ListStep] = []
     for x in items:
         a = by.get(x.get("id", ""))
         y: ListStep = {**x}
-        if a and a["last_change"]:
-            y["last_change"] = a["last_change"]
-        if a and a["changed"]:
-            y["changed"] = a["changed"]
+        if a and a["pr"]:
+            y["pr"] = a["pr"]
+        if a and a["commits"]:
+            y["commits"] = a["commits"]
+            each = [counts.get(s, (None, None)) for s in a["commits"]]
+            if all(add is not None and rm is not None for add, rm in each):
+                y["added"], y["removed"] = sum(add or 0 for add, _ in each), sum(rm or 0 for _, rm in each)
+            made = {i for s in a["commits"] for i in ids.get(s, [s])}
+            on = [c for c in said if c["sha"] in made]
+            if on:
+                y["reviews"] = on
         out.append(y)
+    return out
+
+
+def reviews(record: threadrecord.Record) -> list[ReviewComment]:
+    """A typed thread's PRs' review comments (Record.reviews), each with its PR's number, as the Work tab draws them:
+    each under the step whose commits hold the commit it was made on, by sha (steps), and counted on its PR's link,
+    by number."""
+    out: list[ReviewComment] = []
+    for n, cs in record["reviews"].items():
+        for c in cs:
+            x: ReviewComment = {**c}
+            x["pr"] = n
+            out.append(x)
     return out
 
 

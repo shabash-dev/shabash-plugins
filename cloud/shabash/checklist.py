@@ -71,8 +71,9 @@ class _Line:
 ITEM = _Line(r"^\s*[-*]\s+\[( |x|X|>)\]\s+(.+)$", r"^\s*[-*]\s+\[( |x|X|>)\]\s+(\s)$")  # "- [ ]  ": a step, " "
 FOLLOW = re.compile(r"(?im)^##\s*follow[- ]?ups?\b.*$")
 # A list is the work alone (D60, Robin, 13 Oct: "i want the tasks to be pure to the work, so that they can actually
-# finish"): what's tried goes under Testing as `Test:` lines, and what has to happen in review (a migration applied, a
-# deploy, a sign-off) under In review. Neither counts toward the list being finished
+# finish"): what's tried goes in `Test:` lines, under each step since 3 Dec and under Testing on a list from before
+# (and in a typed thread's spec), and what has to happen in review (a migration applied, a deploy, a sign-off) under
+# In review. Neither counts toward the list being finished
 TESTING = "## Testing"
 REVIEW = re.compile(r"(?im)^##\s*in review\b.*$")
 REVIEW_HEAD = "## In review"
@@ -1012,9 +1013,9 @@ def doc_written(p: str) -> bool:
 
 
 def _written(spec: str | None, plan: str | None) -> bool:
-    """A doc with these texts (None: not written) is written: its spec and its plan, or a spec from before 20 Oct,
-    which holds its own plan (holds_plan)."""
-    return spec is not None and (plan is not None or holds_plan(spec))
+    """A doc with these texts (None: not written) is written: its plan, or a spec from before 20 Oct, which holds its
+    own plan (holds_plan). A plan needs no spec beside it: since 3 Dec the to-do list is the spec (standards.doc_ask)."""
+    return plan is not None or (spec is not None and holds_plan(spec))
 
 
 def _self_served(own: list[DocPart]) -> list[DocPart]:
@@ -1023,12 +1024,11 @@ def _self_served(own: list[DocPart]) -> list[DocPart]:
 
 
 def doc_ask(p: str) -> str:
-    """The ask for the spec and plan of the list at p (standards.doc_ask), with their paths and the guide's as Claude
+    """The ask for the plan of the list at p (standards.doc_ask), with its path, the list's and the guide's as Claude
     is shown them."""
     import standards
 
     return standards.doc_ask(
-        standards.shown(doc_path(p)),
         standards.shown(plan_path(p)),
         standards.shown(p),
         standards.shown(standards.guide(ROOT)),
@@ -1469,25 +1469,6 @@ def asks_said(company: str, sid: str) -> list[dict[str, str]]:
 
     got = chat_asks(company, sid)
     return [{"ask": ask, "to": threadid.resolve(to) or to} for ask, to in (got["asks"] if got else [])]
-
-
-def thread_asks(company: str, tid: str | None) -> list[str]:
-    """What the person asked that the chats' ask checks filed under the thread tid (chat_asks: each line `- <ask> →
-    <repo>/<thread id>`, an old ID read as its replacement), in each file's words, the chats in the order their ask
-    files were last written, so the newest chat's come last (Robin, 27 Nov: the Work tab's Asked). Only the company's
-    own folder is read; [] with none."""
-    import threadid
-
-    tid = threadid.resolve(tid)
-    try:
-        names = sorted(n for n in own.listdir(folder(company)) if n.startswith("chat-") and n.endswith(".asks.md"))
-    except OSError:  # no folder for the company yet
-        return []
-    if not tid:
-        return []
-    old = threadid.old_to_new()  # read once, not a look at the map's file for each line
-    got = [(c["at"], c["asks"]) for n in names if (c := chat_asks(company, n[len("chat-") : -len(".asks.md")]))]
-    return [ask for _, asks in sorted(got, key=lambda x: x[0]) for ask, to in asks if old.get(to, to) == tid]
 
 
 def chat_of_branch_id(company: str, branch: str | None) -> str | None:
@@ -2037,21 +2018,22 @@ def _from_text(p: str, text: str, st: os.stat_result, events: Iterable[threadlog
         out["scope"] = scope.group(1)
     if f := PROOF.search(text):
         out["proof"] = cut(words(f), levers.PROOF_SHOWN_MAX)
-    if t := with_doc_tests(p, tests_in(text)):
+    if t := with_doc_tests(p, tests_in(text, steps=True)):
         out["tests"] = t
     if r := review_in(text):
         out["review"] = r
     return out
 
 
-def tests_in(text: str) -> list[TestLine]:
+def tests_in(text: str, steps: bool = False) -> list[TestLine]:
     """A list's `Test:` lines, in order: [{"text", "kind": "claude" | "you" | "team" | "time", "until"?, "result"?:
     "passed" | "failed"}]. A line under Follow-up is one too: where it's written doesn't change what it asks. A line
     whose words open with "none" ("Test (you): none; nothing on screen changes") says there's no check, by the rule a
     Review Focus line with none is read (RISK_NONE), so it's no check: not shown, counted or waited for (Robin, 27 Nov:
-    470 of the 7,164 on his Mac, 451 of them the person's)."""
+    470 of the 7,164 on his Mac, 451 of them the person's). steps: text is a list's, whose checks are its steps'
+    sub-items, indented under them (Robin, 3 Dec: the checklist is the spec); a doc's start their line, as before."""
     out: list[TestLine] = []
-    text = "\n".join(TEST_BOX.sub("- ", line) for line in (text or "").split("\n"))
+    text = "\n".join(TEST_BOX.sub("- ", line.lstrip() if steps else line) for line in (text or "").split("\n"))
     for m in TEST_LINE.finditer(text):
         if RISK_NONE.match(words(m, 3)):
             continue
@@ -2103,17 +2085,19 @@ def mark_test(p: str, text: str, result: str | None, problem: str = "", by: str 
     if not c or result not in TEST_RESULTS + (None,):
         return None
     for where, now in [(p, c["text"]), *doc_files(p)]:
-        got = _marked(now, text, result, problem, by)
+        got = _marked(now, text, result, problem, by, where == p)
         if got is not None:
             _write(where, got)
             return read_file(p)
     return None
 
 
-def _marked(now: str, text: str, result: str | None, problem: str, by: str) -> str | None:
-    """now with its first `Test` line asking text marked (mark_test), or None when it has none."""
+def _marked(now: str, text: str, result: str | None, problem: str, by: str, steps: bool = False) -> str | None:
+    """now with its first `Test` line asking text marked (mark_test), or None when it has none. steps: now is a
+    list, whose checks are indented under their steps (tests_in); its indent stays as it is."""
     lines = now.splitlines()
-    for k, line in enumerate(lines):
+    for k, whole in enumerate(lines):
+        line = whole.lstrip() if steps else whole
         box = TEST_BOX.match(line)  # a plan box's tried check: its box stays as it is
         m = TEST_LINE.match(line[box.end() :] if box else line)
         asked = _by(words(m, 3))[0].partition(kinds.PROBLEM)[0].strip() if m else ""
@@ -2121,7 +2105,9 @@ def _marked(now: str, text: str, result: str | None, problem: str, by: str) -> s
             how = f" ({m.group(1).strip()})" if m.group(1) else ""
             said = kinds.PROBLEM + _plain(problem)[:200] if result == "failed" and _plain(problem) else ""
             who = f" · by {_plain(by)[:40]}" if result and _plain(by) else ""
-            bullet = line[: box.end()] if box else line[: len(line) - len(line.lstrip("-* \t"))]  # "- " before it stays
+            bullet = whole[: len(whole) - len(line)] + (
+                line[: box.end()] if box else line[: len(line) - len(line.lstrip("-* \t"))]
+            )
             lines[k] = f"{bullet}Test{how}{' ' + result if result else ''}: {asked}{said}{who}"
             return "\n".join(lines) + "\n"
     return None
@@ -2252,10 +2238,11 @@ def set_owner(c: ListFile | None, name: object) -> ListFile | None:
 
 def set_ignored(c: ListFile | None, ignored: object) -> ListFile | None:
     """The list's `Files: ignored by git` line, when Claude named the work as changing only files git ignores (its mark's
-    `ignored`), made under the title. Nothing else in the file changes."""
-    if not c or c.get("archived") or ignored is not True or c.get("ignored"):
+    `ignored`), made under the title, or taken out when it named the work `not ignored` (ignored False): work that
+    turned out to change a tracked file. Nothing else in the file changes."""
+    if not c or c.get("archived") or ignored not in (True, False) or bool(c.get("ignored")) is ignored:
         return c
-    return header_line(c, IGNORED, IGNORED_LINE)
+    return header_line(c, IGNORED, IGNORED_LINE if ignored else None)
 
 
 def set_company(c: ListFile | None, name: object) -> ListFile | None:
@@ -2310,12 +2297,16 @@ def set_route(c: ListFile | None, route: object, scope: object = "") -> ListFile
     return read_file(c["path"])
 
 
-def header_line(c: ListFile, pattern: re.Pattern[str], line: str) -> ListFile | None:
+def header_line(c: ListFile, pattern: re.Pattern[str], line: str | None) -> ListFile | None:
     """The list with this header line (`Repos:`, `Carries on:`) in place of the one pattern finds, else made under the
-    title. Nothing else in the file changes. Returns the list as read again."""
+    title; None takes the one found out. Nothing else in the file changes. Returns the list as read again."""
     lines = c["text"].splitlines()
     at = next((k for k, l in enumerate(lines) if pattern.match(l)), None)
-    if at is not None:
+    if line is None:
+        if at is None:
+            return c
+        del lines[at]
+    elif at is not None:
         lines[at] = line
     else:
         title = next((k for k, l in enumerate(lines) if l.startswith("# ")), -1)
@@ -2411,24 +2402,34 @@ def write_list(
     given = items if isinstance(items, (list, tuple)) else []  # a list of steps (one string is no list)
     said = [(i.get("text"), i.get("done")) if isinstance(i, dict) else (i, False) for i in given]
     steps = [(_plain(t)[:160], done) for t, done in said if _plain(t)][:12]
-    # a check written as a step goes under Testing, where it's a check (16 Oct: a new list had a `- [ ] Test:` box,
-    # counted as work and holding the thread open); the steps are the work alone
-    checks = [t for t, _ in steps if TEST_LINE.match(t)]
-    steps = [(t, done) for t, done in steps if not TEST_LINE.match(t)]
-    if not steps:
+    # a check written as a step is a sub-item of the step above it, the first's for one above them all (16 Oct: a new
+    # list had a `- [ ] Test:` box, counted as work and holding the thread open; Robin, 3 Dec: each step's checks are
+    # under it); the steps are the work alone
+    work = [(t, done) for t, done in steps if not TEST_LINE.match(t)]
+    if not work:
         return None
     p = path(company, key)
     # the list is the work alone (D60, Robin, 13 Oct): no git step or check. A git step the agent wrote is taken off
     # wherever it sits (moving the work on is the person's Done, or Claude's once every step is ticked; 14 Nov: "Open
     # its PR … and merge it" above a last step stayed, and held its own merge), and the repo's steps for review (a
     # migration applied, a deploy, a sign-off: repo_rules.ship_tail) go under In review
-    steps = [(t, done) for t, done in steps if not is_ending(t)] or steps[:1]
+    keep = [not is_ending(t) for t, _ in work]
+    keep = keep if any(keep) else [k == 0 for k in range(len(work))]
+    shown: list[list[str]] = []  # each kept step's line, then its checks, by its place, so two alike keep their own
+    above: list[str] = []  # checks above every kept step: the first's
+    n = 0
+    for t, done in steps:
+        if TEST_LINE.match(t):
+            (shown[-1] if shown else above).append("  " + t)
+            continue
+        shown += [[item_line(t, done)]] if keep[n] else []
+        n += 1
+    shown[0][1:1] = above
     # no "Standards that apply" first step or clean-up last step since 15 Oct: the thread's doc names the standards
     # it read (list_note.doc_line), and the tick that finishes a list asks for the clean-up (cleanup_ask.end_ticked)
     names = repo_list(repos)  # repos: the work's repos, when it names them
     lines = [f"# {_plain(title) or 'Work'}"] + (["Repos: " + ", ".join(names)] if names else []) + [""]
-    lines += [item_line(t, done) for t, done in steps]
-    lines += ["", TESTING] + checks if checks else []
+    lines += [line for step in shown for line in step]
     lines += review_lines(before)
     return _write_seeded(company, key, p, lines, ids, new=True)
 

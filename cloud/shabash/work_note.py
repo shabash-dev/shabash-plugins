@@ -412,15 +412,13 @@ def task_note(
     named = chat_marks.session_tasks(home, sid)
     tasks = [t for t, _ in named]
     box = mark_box.box_path(home, sid)  # absolute: the Write tool takes no ~
-    how = f"(the outcome, in the user's words) as the first line of `{box}` with the Write tool"
+    how = f"(verb-first outcome, in the user's words) as the first line of `{box}` with the Write tool"
     # its name in a few words for rows and the status line (Robin, 16 Oct); a list without one shows the name cut short
     short = f"2-{levers.SHORT_NAME_WORDS} words"
     # the work alone (gitwho.work_only). Each step's length isn't said here, in a note sent every message
     todo = f"then `short: <{short}>`, then {note_text.STEPS} `- [ ] step` lines, {note_text.ASKED}"
     if tool or helper:
-        how = (
-            f"(the outcome, in the user's words) with the `save_task` tool of the `shabash` MCP server, session `{sid}`"
-        )
+        how = f"(verb-first outcome, in the user's words) with the `save_task` tool of the `shabash` MCP server, session `{sid}`"
         # a recorded chat's: save_task's own fields say a name is the outcome and how short `short` is
         how = f"with Shabash's `save_task`, session `{sid}`" if helper else how
         listed = "`work` and `asks`" if helper else f"and its to-do list: {note_text.STEPS} steps"
@@ -452,7 +450,9 @@ def task_note(
             "R-name-task",
             f"Shabash: when this message asks for work, write its name {how}, {todo}"
             + (f" ({repo_choices(start)})" if start else "")
-            + f"; again whenever the conversation starts {work_level.NEW_WORK}. Don't mention this note.",
+            + f"; again whenever the conversation starts {work_level.NEW_WORK}. "
+            + ("" if tool else f"{note_text.DESIGN_FIRST} ")  # save_task's own `task` field says it
+            + "Don't mention this note.",
         )
     # follow-up stays in its thread: on 4 Oct one chat made six threads, building option D apart from the brainstorm that
     # picked it, and the brainstorm was left open with only its git step to go, holding the chat's terminal open
@@ -471,7 +471,7 @@ def task_note(
         how_to = (
             f". If this message starts {work_level.NEW_WORK}, save it with save_task, session `{sid}`, {todo}, and "
             "`did`: what the task it replaces got done; for work after this one, `later` true, not `did`. "
-            f"{note_text.FOR_ANOTHER_CHAT} To park or close a task the person names, its `id` with `park`."
+            f"{note_text.NOT_A_TASK} To park or close a task the person names, its `id` with `park`."
         )
     else:
         how_to = (
@@ -479,7 +479,7 @@ def task_note(
             f"{todo}, and "
             + ("`did` saying" if tool else "a line `did: ` saying")
             + " what the task it replaces got done, in plain words."
-            + f" Work for later: the same with {later}, not `did`. {note_text.FOR_ANOTHER_CHAT}"
+            + f" Work for later: the same with {later}, not `did`. {note_text.NOT_A_TASK}"
             + (
                 ' When the person asks to park, close or drop a task, its name and `id` with `park` "park" or "close" (and'
                 " `until`, a day they named)."

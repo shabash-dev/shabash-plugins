@@ -137,6 +137,7 @@ R-one-branch | P1 | list_made agent_starts command | threadgate:held | threadgat
 R-agent-commits | P1 | agent_starts agent_stops command | agentwork:started | threadgate | git_standards | claude | An agent commits in its folder; its chat merges it
 R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | - | all | A recorded thread's list, spec and plan are written by Shabash
 R-plan-first | P1 | command | before_tool:_plan_first | before_tool | design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
+R-step-first | P1 | command | before_tool:_step_first | before_tool | design_checks | all | Each commit lands under a started step
 R-merge-order | P1 | command | mergestage:after | mergestage | - | all | A follow-up PR merges after the one it builds on
 R-chat-branch-ready | P1 | command | sessiongate:held | sessiongate | - | all | A chat's branch merges once its threads are in
 R-merge-person | P0 | command | gates:WAITS | mergestage | - | all | A PR into main waits for a person only when it needs one

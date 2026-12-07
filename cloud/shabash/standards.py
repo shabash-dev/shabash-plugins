@@ -3,7 +3,7 @@ the agent actually read the stuff and use it while working is crucial"). A rule 
 went unread: on 12 Oct a thread id was built from a slug of a name the day after "Match by ID, never by a guess" was
 written down, and nothing checked it. So:
 
-  a new list                    Claude writes the thread's spec and plan first (doc_ask), the plan's first line
+  a new list                    Claude writes the thread's plan first (doc_ask), the plan's first line
                                 naming the rules it read by id (`Standards read:`, DOC_READ); a recorded thread's
                                 plan names them in save_plan's `standards` (threadrecord.PLAN_NEEDS)
   lists from before 15 Oct      their last step, `Stopped everything I started`, names the jobs Shabash still sees
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from typing import Iterator
 
 # the standards' pages, generated from standards/*.md (tools/gen_standards.py): the first page, then the parts
-from standards_text import PAGES
+from standards_text import BRIEF, PAGES
 
 # a rule as the pages define it: "- **E12 (P1). One change, one purpose.** What it asks.", its level from the rulebook
 # (tools/gen_standards.py), or with none on a page a team saved. Its head is read by pattern, its words by rule_lines
@@ -211,7 +211,7 @@ def overlay(data: str | None = None) -> dict[str, str]:
 
 PART = re.compile(r"(?<![\w-])([a-z][a-z0-9_-]*\.md)\b")  # a part's file name in a first page, as `speed.md` or bare
 # pages a step sends Claude to by path, or gives it whole, not through the first page's table (/pr's review; every
-# step's tests, base.tests_way; the spec and plan ask, doc_ask)
+# step's tests, base.tests_way; the plan ask, doc_ask)
 NAMED_BY_PATH = ("review.md", "tests.md", "git.md", "docs.md")  # git.md: its top (GIT_SHAPE) is never left out
 # the top of git.md, above Shabash's style lines or a team's or person's own: route tasks by independence and dependency;
 # the merge method isn't in it until a squash-merged thread is seen to land (thread 80cc89d8d4f36db6)
@@ -248,7 +248,7 @@ def _pages(mine: dict[str, str]) -> dict[str, str]:
         out = {**PAGES, **mine}
     if "git.md" in out:
         out["git.md"] = GIT_SHAPE + out["git.md"]
-    if "docs.md" in mine:  # an own spec and plan format keeps what Shabash's checks read, under its title
+    if "docs.md" in mine:  # an own checklist and plan format keeps what Shabash's checks read, under its title
         head, _, rest = (
             mine["docs.md"].partition("\n") if mine["docs.md"].startswith("# ") else ("", "", mine["docs.md"])
         )
@@ -364,8 +364,8 @@ DESIGN_LINES = (
 FOCUS_LINES = (
     "one line each for the inputs or failures that no test covers yet and that are most likely to break the work for "
     "a person, "
-    "most likely first and at most five, each naming the case and what a person would expect, and a `Test:` line in "
-    "the build step that owns the code for each; when there are none, one line saying so and why"
+    "most likely first and at most five, each naming the case and what a person would expect, and a `Test:` line for "
+    "each, under the to-do step whose code it covers; when there are none, one line saying so and why"
 )
 # how Claude marks a check it ran, where the check is written, the one form checklist.TEST_LINE reads and the drawer's
 # Testing tab shows (Robin, 6 Nov: of 354 merged threads' 963 checks Claude ran, 64 were marked, since only /test and
@@ -384,17 +384,18 @@ def doc_named(text: object, known: dict[str, tuple[str, str]] | None = None) -> 
     return []
 
 
-# Robin, 12 Nov: the spec and plan format is a guide page a team or person can change (docs.md); these are the parts
-# Shabash's checks read, which an own page always gets at its top, as git.md keeps GIT_SHAPE
+# Robin, 12 Nov: the checklist and plan format is a guide page a team or person can change (docs.md); these are the
+# parts Shabash's checks read, which an own page always gets at its top, as git.md keeps GIT_SHAPE. Robin, 3 Dec: the
+# checklist is the spec, so a thread has no spec file, and the plan names each step by its number
 DOCS_SHAPE = (
-    "Shabash reads these parts of the spec and plan, whatever the rest of this says:\n"
-    "- The spec: a heading `## S<n>. <its outcome>` for each step on the to-do list but `You:` questions, its "
-    "`Test (you): …` lines, and a last part `## Testing`. On the to-do list, `(S<n>)` ends each step it serves.\n"
+    "Shabash reads these parts of the checklist and plan, whatever the rest of this says:\n"
+    "- The checklist is the spec; there is no spec file. `(S<n>)` ends each step but `You:` questions, where n is its "
+    "place on the list. Each step's checks are its sub-items: its `Test: …` and `Test (you): …` lines, indented under it.\n"
     f"- The plan: its first line `{DOC_READ} <the ids of the rules you used>`; `## Research`, written before you design anything: "
     f"{RESEARCH_LINES}; `## Design`, built from that research, with {CHOICE_LINES}; "
     f"{DESIGN_LINES}; `## Review Focus` with {FOCUS_LINES}; each "
-    "build step as `## P<n>. <how it's built> (<the S ids it serves>)` with `- [ ]` boxes and `Test: <what to try, and "
-    f"where>` lines. {MARK_RUN}\n\n"
+    "build step as `## P<n>. <how it's built> (<the S ids of the steps it serves>)` with `- [ ]` boxes. "
+    f"{MARK_RUN}\n\n"
 )
 
 
@@ -408,8 +409,15 @@ def docs_format(data: str | None = None) -> str:
     return text.strip() + "\n\n"
 
 
-def doc_ask(spec: str, plan: str, lst: str, guide_: str, data: str | None = None) -> str:
-    """The ask for a thread's product spec at spec and its implementation plan at plan, for its to-do list at lst
+def brief(*keys: str) -> str:
+    """The copy brief (docs.md's Copy brief, standards_text.BRIEF) for a place that writes these kinds of line: its
+    shared base (who reads it, voice, what never goes in), then each key's part, in the order given. Robin, 3 Dec: one
+    source, each place given the base and only the parts it writes."""
+    return " ".join([BRIEF["base"]] + [BRIEF[k] for k in keys])
+
+
+def doc_ask(plan: str, lst: str, guide_: str, data: str | None = None) -> str:
+    """The ask for a thread's implementation plan at plan, for its to-do list at lst, which is its spec (Robin, 3 Dec)
     (paths as shown), reading the first page at guide_. 16 Oct: "Before any code" let a thread of research and
     planning go without one, so research waits too, but for what the design needs. Robin, 20 Oct: "the implementation
     plan should have been created along with the product spec in the beginning. The implementation plan should have
@@ -418,10 +426,10 @@ def doc_ask(spec: str, plan: str, lst: str, guide_: str, data: str | None = None
     over it, and the plan comes before any question to the person. Robin, 12 Nov: how to write them is the guide's
     docs.md (docs_format), which a team or person can change. Paragraphs, each ending with a blank line."""
     paths = (
-        f"Before you change any code or ask the person to decide anything, write this thread's product spec at `{spec}` and its implementation plan at "
-        f"`{plan}`. Its to-do list is `{lst}`: write one spec step for each step on it, except `You:` questions. Read "
+        f"Before you change any code or ask the person to decide anything, write this thread's implementation plan at "
+        f"`{plan}`. Its to-do list, `{lst}`, is its spec: write no spec file, and put each step's checks under it. Read "
         f"`{guide_}`, then only the parts "
-        "its table points to for this task. Until both files are written, research only what the plan's Research and "
+        "its table points to for this task. Until the plan is written, research only what its Research and "
         "Design parts need.\n\n"
     )
     return paths + docs_format(data)

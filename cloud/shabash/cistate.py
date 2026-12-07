@@ -1,12 +1,13 @@
 """What GitHub says about a pull request's checks, read into one word, and the checks that failed by name. The engine
 reads it through gitstate (rows, the pilot report); the Stop hook reads it from its plugin copy (mac/build.sh) to see
-whether the PR on Claude's branch is failing, by the same rules as the row."""
+whether the PR on Claude's branch is failing, by the same rules as the row. A thread's record reads a CI check's job
+from it too (pr_heads), so its plugin copies are the hooks' and the receipt's."""
 
 from __future__ import annotations
 
 TYPE_CHECKING = False  # the hints below are for a type checker: the Stop hook never loads typing
 if TYPE_CHECKING:
-    from typing import Iterable
+    from typing import Callable, Iterable, Optional
     from typing_extensions import TypeGuard  # typing's own from 3.10
     from records import CheckFailed, GhCheck, GhPR
 
@@ -75,3 +76,68 @@ def failing(rollup: Iterable[GhCheck] | None) -> list[CheckFailed]:
                 }
             )
     return out
+
+
+def jobs(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
+    """Each job a commit's checks report, by the name GitHub reports it under (a check run's `name`, a status's
+    `context`), with its ci_state word: a name two workflows share is one job, failing when either fails."""
+    by = {}  # type: dict[str, list[GhCheck]]
+    for c in latest(rollup):
+        name = c.get("name") or c.get("context")
+        if name:
+            by.setdefault(str(name), []).append(c)
+    return {n: ci_state(cs) for n, cs in by.items()}
+
+
+def job_links(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
+    """Each job's page on GitHub (a check run's detailsUrl, a status's targetUrl), by the name jobs reports it under:
+    only a job whose latest runs give one address, so a name two workflows share with two pages links to neither."""
+    by = {}  # type: dict[str, set[str]]
+    for c in latest(rollup):
+        name, url = c.get("name") or c.get("context"), c.get("detailsUrl") or c.get("targetUrl")
+        if name:
+            by.setdefault(str(name), set()).update([str(url)] if url else [])
+    return {n: next(iter(us)) for n, us in by.items() if len(us) == 1}
+
+
+def pr_heads(home: str) -> Callable[[str], Optional[tuple[str, dict[str, str], dict[str, str]]]]:
+    """A reader of an open PR's head commit, its jobs (jobs) and their pages (job_links), by the PR's address, from
+    GitHub's last answers as the app keeps them (github.json in the data folder, github.answer's: nothing is asked
+    anew), read again only when the file changes. Where two answers hold the PR (two checkouts of one repo), the one
+    GitHub gave later, which saw its newer head. None for a PR no answer holds open, or whose head reports no job."""
+
+    def read(url: str) -> Optional[tuple[str, dict[str, str], dict[str, str]]]:
+        pr = _open_prs(home).get(url)
+        head = pr.get("headRefOid") if pr else None
+        got = jobs(pr.get("statusCheckRollup")) if pr and isinstance(head, str) and head else None
+        return (str(head), got, job_links(pr.get("statusCheckRollup") if pr else None)) if got else None
+
+    return read
+
+
+# github.json's open PRs by address, by the file's identity as last read (_open_prs): read once for each state of it
+_OPEN: list[tuple[tuple[str, int, int], dict[str, GhPR]]] = []
+
+
+def _open_prs(home: str) -> dict[str, GhPR]:
+    """{address: the open PR GitHub answered last}, from github.json as it is now (pr_heads)."""
+    import os, own
+
+    p = os.path.join(home, "github.json")
+    try:
+        st = own.stat(p)
+    except OSError:  # none kept yet: no PR read
+        return {}
+    at = (p, st.st_mtime_ns, st.st_size)
+    if _OPEN and _OPEN[0][0] == at:
+        return _OPEN[0][1]
+    got = {}  # type: dict[str, tuple[float, GhPR]]
+    for v in (own.read_dict(p) or {}).values():
+        val = v[1] if isinstance(v, list) and len(v) == 2 and isinstance(v[1], dict) else {}
+        asked = val.get("asked_at") or 0
+        for pr in val.get("open") or [] if isinstance(val.get("open"), list) else []:
+            u = pr.get("url") if is_gh_pr(pr) else None
+            if isinstance(u, str) and (u not in got or asked > got[u][0]):
+                got[u] = (asked, pr)
+    _OPEN[:] = [(at, {u: pr for u, (_, pr) in got.items()})]
+    return _OPEN[0][1]

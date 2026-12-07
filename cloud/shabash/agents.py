@@ -379,15 +379,17 @@ def ran(e: Mapping[str, object]) -> bool | None:
 
 
 def says_ran(agent: str) -> bool:
-    """Whether this agent's hooks ever say whether a shell step passed (its ran): Claude Code's alone, until the
-    probe shows Codex's or Cursor's do (docs/SETTINGS.md §4.9). Nothing is kept of a check's run for one that doesn't."""
-    return agent == agent_claude.PROFILE["id"]
+    """Whether this agent's hooks ever say whether a shell step passed (its ran, its profile's tells_passed): Claude
+    Code's and Cursor's, as tools/hook_probe.py showed (docs/SETTINGS.md §4.9). Nothing is kept of a check's run for one
+    that doesn't (Codex, Grok Build)."""
+    return get(agent).tells_passed
 
 
 def unsaid(e: Mapping[str, object]) -> str | None:
     """Why ran says nothing of a step, when the agent can do something about it (one of check_runs.WHY's names:
-    agent_claude.unsaid), else None: nothing Codex or Cursor does makes its hooks say."""
-    return agent_claude.unsaid(e) if says_ran(of(e)) else None
+    agent_claude.unsaid), else None: in Cursor a step whose end says nothing is a timeout, a denial or an interrupt,
+    none of which the agent can run differently, and nothing Codex does makes its hooks say."""
+    return agent_claude.unsaid(e) if of(e) == agent_claude.PROFILE["id"] else None
 
 
 def stored(agent: str) -> dict[str, str]:

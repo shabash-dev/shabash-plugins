@@ -65,7 +65,7 @@ TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and 
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Mapping, Optional, Sequence, TypedDict
 
-    from typing_extensions import TypeGuard  # typing's own from 3.10
+    from typing_extensions import NotRequired, TypeGuard  # typing's own from 3.11 and 3.10
 
     class Step(TypedDict, total=False):
         """A step of a list, as a `steps` line keeps it."""
@@ -88,6 +88,11 @@ if TYPE_CHECKING:
         ask: str  # R<n>
         text: str
         whose: kinds.CheckWhose
+        way: NotRequired[kinds.CheckWay]  # an agent's check saved since 3 Dec: how it's run, and what
+        run: NotRequired[str]
+        plain: NotRequired[
+            bool
+        ]  # its words were read for code as it was saved (threadrecord._plain_words, since 3 Dec)
 
     class PlanDecision(TypedDict):
         id: str  # D<n>
@@ -102,6 +107,8 @@ if TYPE_CHECKING:
         id: str  # K<n>
         text: str
         check: str  # the check that covers it, C<n>
+
+    from records import ReviewComment  # a PR's review comment, as a `reviewed` line keeps it
 
     class Line(TypedDict, total=False):
         """What every line of a log has: the thread log's and the chat log's (chatlog.Event)."""
@@ -131,7 +138,8 @@ if TYPE_CHECKING:
         claimed: bool  # commit: made before the chat named this task, and taken by it when it did
         copy_of: Optional[str]  # commit: the commit a rebase replaced with this one (rewrites.stamp_copies)
         taken: bool  # commit: stamped again for another thread, so no longer this one's
-        number: int  # pr
+        number: int  # pr, reviewed: the PR's number
+        comments: list[ReviewComment]  # reviewed
         url: Optional[str]  # pr
         how: Optional[str]  # pr: one of prmarks.HOWS
         merged: bool  # pr: the PR an old thread's list was put away with (its `Merged in #` line), at the move
@@ -167,6 +175,7 @@ if TYPE_CHECKING:
         check: str  # decision, result: C<n>
         question: str  # decision: Q<n>
         commit: str  # decision: the commit it's about, by its ID, always with the ask it counts for
+        pr: int  # decision: one of the thread's own PRs (a `pr` line's number) that did the ask's work, with that ask
         result: kinds.StepResult  # decision: one of kinds.DECISION_RESULTS, when it closes an ask or a check
         passed: bool  # result: left out for an Undo
         dirty: bool  # result: tracked files had uncommitted changes at the run
@@ -175,6 +184,8 @@ if TYPE_CHECKING:
         touches: list[str]  # commit: the asks whose folders hold a file it changed
         outside: bool  # commit: it changed a file in no ask's folders
         brought: bool  # commit: a merge, or another commit's work carried here (a cherry-pick, a rebase's copy)
+        added: int  # commit: the lines it added (commit_asks: git's numstat), never for a merge
+        removed: int  # commit: and removed
         plan: int  # reading, read: the plan read, by its `plan` line's n
         found: kinds.ReadResult  # read: what the reader made of it (planread.said)
         unclear: list[Unclear]  # read: each place it named, by ID, never its words
@@ -319,7 +330,19 @@ SEEN: dict[str, object] = {"id": HEX, "size?": int, "ctime_ns?": int}
 _RISK: dict[str, object] = {"id": "K", "text": str, "check?": "C"}
 _PLAN: dict[str, object] = {
     "asks": {"R": {"before?": str, "after": str, "where?": str, "not_when?": STRS, "folders": STRS}},
-    "checks": [{"id": "C", "ask": "R", "text": str, "whose": kinds.CHECK_WHOSE}],
+    # an agent's check says how it's run (way) and what (run): a plan from before they were asked has neither
+    # plain: its words were read for code as it was saved (since 3 Dec), on an ask's line too
+    "checks": [
+        {
+            "id": "C",
+            "ask": "R",
+            "text": str,
+            "whose": kinds.CHECK_WHOSE,
+            "way?": kinds.CHECK_WAYS,
+            "run?": str,
+            "plain?": bool,
+        }
+    ],
     "decisions?": [{"id": "D", "picked": str, "why": str}],
     "turned_down?": [{"way": str, "why": str}],
     "risks?": [_RISK],
@@ -329,7 +352,7 @@ _PLAN: dict[str, object] = {
 SHAPES: dict[str, dict[str, object]] = {
     # an agent's ask has its kind and its chat always (_unfit): only one of yours (Add to steps on a moved thread's
     # follow-up) may have neither
-    "ask": {"id": "R", "text": ASKED, "type?": kinds.STEP_KINDS, "sid?": SID},
+    "ask": {"id": "R", "text": ASKED, "type?": kinds.STEP_KINDS, "sid?": SID, "plain?": bool},
     "sized": {
         "work?": kinds.THREAD_WORKS,  # on a thread's first `sized` line always (_write)
         "ignored?": bool,
@@ -354,6 +377,9 @@ SHAPES: dict[str, dict[str, object]] = {
         "check?": "C",
         "question?": "Q",
         "commit?": HEX,
+        # one of the thread's own PRs (a `pr` line's number) that did the ask's work, named with that ask: its commits
+        # were made where no hook stamped them for it (a stacked PR's own copy), so the PR stands for them
+        "pr?": int,
         # a moved thread's step taken off that can be no ask, by its place in the `moved` line's dropped_lines
         "line?": int,
         "result?": kinds.DECISION_RESULTS,
@@ -380,6 +406,14 @@ SHAPES: dict[str, dict[str, object]] = {
     # Shabash's hook, never an agent (before_tool._plan_first): a change's branch passed levers.PLAN_LINES changed
     # lines with no plan saved for its open asks, counted at an edit; from then on its asks need a plan (Robin, 2 Dec)
     "grown": {"lines": int, "limit": int},
+    # Shabash's, never an agent (review.log_reviews): a PR's review comments as GitHub last gave them, each by who, on
+    # which file and line, its page and the commit it was made on, never its words (Robin, 4 Dec: trust rule 1)
+    "reviewed": {
+        "number": int,
+        "comments": [
+            {"author": str, "path": str, "line?": int, "url": str, "sha": HEX, "resolved?": bool, "outdated?": bool}
+        ],
+    },
 }
 # A thread from before the record, read once from its own files and kept as data (docs/THREAD-RECORD.md step 6): its
 # steps as asks (each tick, kind, result and Now, Why or Cause line; dropped: taken off and not yet agreed; own:
@@ -441,9 +475,16 @@ SHAPES["taken_up"] = {"follow_up": int, "ask?": "R", "thread?": THREAD, "branch?
 TAKEN_AS = ("ask", "thread", "branch")
 # the fields a kind's line lacks only when its maker is this one; from any other maker it has each (SHAPES' notes)
 MAY_LACK: dict[str, tuple[str, tuple[str, ...]]] = {"ask": (YOU, ("type", "sid")), "question": (SHABASH, ("pick",))}
-# what a decision may name: one of them at most, but a commit, which it names only with the ask that commit counts for
-DECISION_NAMES = ("ask", "check", "question", "commit", "line")
-COMMIT_MORE: dict[str, object] = {"ask?": "R", "touches?": "Rs", "outside?": bool, "brought?": bool}  # its typed fields
+# what a decision may name: one of them at most, but a commit or a PR, each named only with the ask it counts for
+DECISION_NAMES = ("ask", "check", "question", "commit", "pr", "line")
+COMMIT_MORE: dict[str, object] = {
+    "ask?": "R",
+    "touches?": "Rs",
+    "outside?": bool,
+    "brought?": bool,
+    "added?": int,
+    "removed?": int,
+}  # its typed fields
 _COMMIT: dict[str, object] = {**COMMIT_MORE, "sha?": HEX, "copy_of?": HEX}  # and, when it's written, its IDs
 KINDS = ("named", "steps", "commit", "pr", "prompt", *SHAPES)
 
@@ -575,8 +616,8 @@ def _off(d: Mapping[str, object], shape: Mapping[str, object], known: bool) -> s
 
 def _unfit(event: Mapping[str, object], known: bool) -> str | None:
     """The first field of a line that isn't its kind's shape's (_off): a typed kind's, a commit's typed fields, and
-    the second thing a decision names (it's about one ask, check or question at most, and a commit only with its
-    ask), or a commit it names alone. None for a line that is whole, and for the kinds with no shape."""
+    the second thing a decision names (it's about one ask, check or question at most, and a commit or a PR only with
+    its ask), or a commit or PR it names alone. None for a line that is whole, and for the kinds with no shape."""
     kind = event.get("kind")
     if kind == "commit":
         shape = _COMMIT if known else COMMIT_MORE  # a log's own lines are read as they were written
@@ -585,15 +626,15 @@ def _unfit(event: Mapping[str, object], known: bool) -> str | None:
         return None
     named = [k for k in DECISION_NAMES if event.get(k)] if kind == "decision" else []
     off = _off({k: v for k, v in event.items() if k not in ("n", "at", "by", "kind")}, SHAPES[kind], known)
-    if not off and kind in ("moved", "grown") and event.get("by") != SHABASH:
+    if not off and kind in ("moved", "grown", "reviewed") and event.get("by") != SHABASH:
         return "by"
     if not off and kind == "taken_up" and sum(bool(event.get(k)) for k in TAKEN_AS) != 1:
         return "thread"
     if not off and kind in MAY_LACK and event.get("by") != MAY_LACK[kind][0]:
         off = next((k for k in MAY_LACK[kind][1] if not event.get(k)), None)
-    if off or named in ([], ["ask", "commit"]):
+    if off or named in ([], ["ask", "commit"], ["ask", "pr"]):
         return off
-    return named[1] if len(named) > 1 else "commit" if named == ["commit"] else None
+    return named[1] if len(named) > 1 else named[0] if named[0] in ("commit", "pr") else None
 
 
 def _open(home: str, p: str, flags: int, make: bool = False) -> int:
@@ -844,10 +885,10 @@ def write_at(
                 if not made or (starts and made[0].get("kind") != starts and not size):
                     return None
                 # a thread's first sizing says its work, but an old thread's moved in with it, whose kind no file of
-                # its said (the `moved` line in the same write): a fix or a change only once its agent says so
+                # its said (a `moved` line, in this write or before it): a fix or a change only once its agent says so
                 sized = [i for i, e in enumerate(made) if e.get("kind") == "sized"]
                 unsaid = sized and not made[sized[0]].get("work") and not any(e.get("kind") == "moved" for e in made)
-                if unsaid and not any(e["kind"] == "sized" for e in events(log)):
+                if unsaid and not any(e["kind"] in ("sized", "moved") for e in events(log)):
                     raise ValueError("not a thread event: its `work`")
                 last, whole = _last(log)
                 first, at = (last["n"] if last else 0) + 1, base.stamp()

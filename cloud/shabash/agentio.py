@@ -240,7 +240,7 @@ def normalize(raw: object) -> Event:
         if t and profile(e).hook_tools:  # Grok's own tool names; an MCP tool is server__tool (its docs, matcher)
             mcp = t if t.startswith("mcp__") or "__" not in t else "mcp__" + t
             e["tool_name"] = profile(e).hook_tools.get(t, mcp)
-        return e
+        return _as_gh(e)
     named = e.get("hook_event_name") or ""
     e["cursor_event"] = named
     own = profile(e)
@@ -264,7 +264,18 @@ def normalize(raw: object) -> Event:
         e["session_id"] = sid
     else:
         e.pop("session_id", None)  # none, or empty: no session, as e.get says
-    return e
+    return _as_gh(e)
+
+
+def _as_gh(e: Event) -> Event:
+    """A PR opened, readied or merged with `gh api` read as the gh command it is, so every hook checks and records it
+    as that command (restpr.py); a step that names no such call costs two string tests."""
+    cmd = tool_input(e).get("command")
+    if e.get("tool_name") != "Bash" or not isinstance(cmd, str) or "api" not in cmd or "pulls" not in cmd:
+        return e
+    import restpr
+
+    return restpr.read_as_gh(e)
 
 
 def context(e: Event, text: str) -> HookAnswer:

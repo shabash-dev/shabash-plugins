@@ -106,9 +106,9 @@ HOOK_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
         )
     ],
 }
-# a shell step that failed: whether a check the agent marked for its thread failed (check_runs.py). Claude Code's
-# alone, the one agent whose hooks are seen to say how a step went (tells_passed), so not in HOOK_ENTRIES, which Grok
-# Build shares
+# a shell step that failed: whether a check the agent marked for its thread failed (check_runs.py). Not in
+# HOOK_ENTRIES, which Grok Build shares: its hooks aren't seen to say how a step went (tells_passed). Cursor's is its
+# own postToolUseFailure entry (agent_cursor.py)
 FAILED_STEP: dict[str, list[tuple[str | None, str]]] = {"PostToolUseFailure": [("Bash", "session_event.py")]}
 
 PROFILE: dict[str, object] = dict(

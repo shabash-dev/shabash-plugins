@@ -272,13 +272,13 @@ def all_ticked(e: Event, home: str, sid: str, cur: Now) -> tuple[str, str] | Non
 # Its next piece is saved with the helper, never the mailbox, which would start a thread of the old kind, in a line
 # short enough that a fix's whole thread stays under half of levers.THREAD_WORDS_MAX (the step plan's section 4)
 NEXT_PIECE = (
-    'Shabash: "{task}" is finished. If more of what the person asked is left, it\'s Next: start it now with save_task. '
+    'Shabash: "{task}" is finished. {close}If more of what the person asked is left, it\'s Next: start it now with save_task. '
     "Take the git steps their Settings allow; ask only what they alone can decide (access, money, publishing, a trust rule, "
     "taste) on a `NEEDS YOU:` line. If nothing is left, end the turn as you meant to."
 )
 # the same for an agent whose helper isn't ready (agentio.helper_ready), which names its work in the mailbox
 NEXT_PIECE_MAILBOX = (
-    'Shabash: "{task}" is finished. If more of what the person asked in this chat is left (the next file, PR or part '
+    'Shabash: "{task}" is finished. {close}If more of what the person asked in this chat is left (the next file, PR or part '
     "of it), it's Next: don't name it and stop, start it now as a new task, writing its name, `short:` and its steps to `{box}`. "
     "If you asked them to take a git step their Settings already let you take, or whether to go on with work they "
     "asked for, take it. Ask only what they alone can decide (access, money, publishing, a trust rule, a matter of "
@@ -319,7 +319,12 @@ def next_piece(e: Event, home: str, sid: str) -> str | None:
     )  # the new task it starts is keep going's to carry on (keep_going's stop_hook_active check)
     shabash_line.say("Sent Claude on to the next part of what you asked, if any is left")
     said = NEXT_PIECE if agentio.helper_ready(agentio.profile(e).id) else NEXT_PIECE_MAILBOX
-    return said.format(task=note_text.fence(str(cur["task"])), box=mark_box.box_path(home, sid))
+    import chat_branch
+
+    # a finished thread with nothing committed: how to close it, first (chat_branch.commitless)
+    w = cur["where"]
+    close = chat_branch.commitless(home, c, str(tid), w, work_level.git_level(w[1], w[0]) if w else None)
+    return said.format(task=note_text.fence(str(cur["task"])), box=mark_box.box_path(home, sid), close=close)
 
 
 # keep going's send when a turn that did work ends asking the person (Robin, 21 Nov: "automatically say yes for things

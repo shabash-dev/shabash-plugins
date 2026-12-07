@@ -11,7 +11,10 @@ STEPS = f"{levers.STEPS_MIN} to {levers.STEPS_MAX}"  # how many steps a to-do li
 ASKED = "one per thing the user asked"
 # a prompt Claude writes for another chat isn't work of this one, said in the standing note of a chat with a task, where it was missed (Robin, 20 Nov: yes; "slow loops audit" was named as
 # this chat's thread from the prompt's words, then done in another chat, and sat under Not started)
-FOR_ANOTHER_CHAT = "A prompt you write for another chat is no task of this one: name none for it."
+# a design named as a task of its own ends with no commit, and one thread is one PR (Robin, 6 Dec): said with a chat's
+# first task too, since a chat often opens with the design
+DESIGN_FIRST = "A design or decision for work you'll build is its first steps, not a task."
+NOT_A_TASK = f"A prompt you write for another chat is no task of this one: name none for it. {DESIGN_FIRST}"
 
 # where the rest of split work goes, said the same way by every note that asks for a split (the size note, the size
 # hold, the long-list note): under Follow-up, one line each, and each part the person asked for also filed as its own task when the split is made, so keep

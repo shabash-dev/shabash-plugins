@@ -11,14 +11,28 @@ if TYPE_CHECKING:
     from typing import Mapping
 
 
-def ran(_e: Mapping[str, object]) -> bool | None:
-    """Whether the shell step this hook event reports passed: never said, as Codex's, until tools/hook_probe.py has
-    been run in Cursor. Its docs (cursor.com/docs/agent/hooks, read 2026-11-27) suggest a way that isn't verified:
-    postToolUseFailure comes "when a tool fails, times out, or is denied" and postToolUse "after successful tool
-    execution", its example's tool_output holding an `exitCode`; they don't say which of the two a command that
-    exits non-zero reaches (docs/SETTINGS.md §4.9). So no check's result is recorded from Cursor, and it has no entry for
-    a failed step."""
-    return None
+def ran(e: Mapping[str, object]) -> bool | None:
+    """Whether the shell step this hook event (in Claude Code's names: agentio.normalize) reports passed: True, False,
+    or None when the event doesn't say. Seen on 2026-12-06 with cursor-agent (tools/hook_probe.py; docs/SETTINGS.md §4.9):
+    a step that exits 0 comes as postToolUse, tool_name `Shell`, its tool_output a JSON object written as text with
+    `output` and `exitCode`; one that exits non-zero comes as postToolUseFailure only, failure_type `error`,
+    is_interrupt false, with error_message and no exit code. A postToolUse whose exitCode isn't 0 is a fail too. A
+    timeout or a denied step (failure_type `timeout`, `permission_denied`), an interrupt and an event without the
+    fields seen say nothing."""
+    kind = e.get("hook_event_name")
+    if kind == "PostToolUseFailure":
+        return False if e.get("failure_type") == "error" and e.get("is_interrupt") is False else None
+    out = e.get("tool_response") if kind == "PostToolUse" else None
+    if not isinstance(out, str):
+        return None
+    import json  # only for a shell step's end
+
+    try:
+        got = json.loads(out)
+    except ValueError:
+        return None
+    code = got.get("exitCode") if isinstance(got, dict) else None
+    return code == 0 if isinstance(code, int) and not isinstance(code, bool) else None
 
 
 # its tools that read or edit a file, and that run a shell command, by its own names (hook_tools)
@@ -61,7 +75,7 @@ PROFILE: dict[str, object] = dict(
     turn_from_hooks=True,
     typed_from_hooks=True,
     stop_gives_last=False,
-    tells_passed=False,
+    tells_passed=True,
     archived_at_end=False,
     if_missing="claude",
     app_resumes=False,
@@ -88,6 +102,7 @@ PROFILE: dict[str, object] = dict(
         "stop": "Stop",
         "preToolUse": "PreToolUse",
         "postToolUse": "PostToolUse",
+        "postToolUseFailure": "PostToolUseFailure",
         "sessionStart": "SessionStart",
         "sessionEnd": "SessionEnd",
         "beforeShellExecution": "PreToolUse",
@@ -132,6 +147,8 @@ PROFILE: dict[str, object] = dict(
         "beforeShellExecution": [(None, "before_tool.py")],
         "preToolUse": [(_FILES + "|" + _MCP_MERGE + "|" + _T3_PR, "before_tool.py")],
         "postToolUse": [(_SHELL + "|^MCP:", "pr_receipt.py"), (None, "session_event.py")],
+        # a shell step that failed: whether a check Cursor marked for its thread failed (check_runs.py)
+        "postToolUseFailure": [(_SHELL, "session_event.py")],
     },
     hook_when={
         "sessionStart": ("SessionStart", "A chat starts"),
@@ -141,6 +158,7 @@ PROFILE: dict[str, object] = dict(
         "beforeShellExecution": ("PreToolUse", "Before Cursor runs a command"),
         "preToolUse": ("PreToolUse", "Before Cursor reads or edits a file, or merges through GitHub's MCP tool"),
         "postToolUse": ("PostToolUse", "After Cursor uses a tool"),
+        "postToolUseFailure": ("PostToolUseFailure", "After a command Cursor runs fails"),
     },
     # where its entry does something Claude Code's words (hooks.WHAT) don't say
     hook_what={
@@ -151,7 +169,8 @@ PROFILE: dict[str, object] = dict(
         "edit of a file git tracks before its thread's plan is saved, and a merge through GitHub's MCP tool, naming the "
         "`gh pr merge` to run instead",
         # Cursor never says it's asking (no Notification), so this entry only notes the step and picks up the task
-        ("postToolUse", "session_event.py"): "Notes that Cursor is still working",
+        ("postToolUse", "session_event.py"): "Notes that Cursor is still working, and that a check Cursor ran "
+        "for its thread passed",
     },
     # a chat starting gets the checklist note, and never Claude Code's rules again after it shortens a chat
     # (session_event.given_again is Claude Code's alone)

@@ -269,10 +269,11 @@ def joined_notes(home: str, rec: TookMark, before: list[tuple[str, str | None]])
 
 
 def mark_ignored(home: str, said: TookMark, rec: TookMark, cwd: str | None, place: PlaceFn | None) -> None:
-    """A task named again with `ignored` and no list (one with a list gets it in todo_list): its thread's list gets its
-    `Files: ignored by git` line (checklist.set_ignored), or, for a typed thread, a `sized` line of its record that
-    says so (threadfiles.sized), from which its list is written. A failure is written down, and the mark goes on."""
-    if not said.get("ignored") or said.get("todo"):
+    """A task named again with `ignored` or `not ignored` and no list (one with a list gets it in todo_list): its
+    thread's list gets or loses its `Files: ignored by git` line (checklist.set_ignored), or, for a typed thread, a
+    `sized` line of its record that says so (threadfiles.sized), from which its list is written. A failure is written down, and the mark goes on."""
+    flag = said.get("ignored")
+    if flag is None or said.get("todo"):
         return
     import checklist, threadfiles
 
@@ -280,8 +281,8 @@ def mark_ignored(home: str, said: TookMark, rec: TookMark, cwd: str | None, plac
         w = chat_place.known_place(place, cwd, home)
         tid = chat_marks.thread_of(rec.get("id"))
         c = checklist.find(w[0]["key"], thread=tid) if w and tid else None
-        if c and not threadfiles.sized(home, c["path"], ignored=True):
-            checklist.set_ignored(c, True)
+        if c and not threadfiles.sized(home, c["path"], ignored=flag):
+            checklist.set_ignored(c, flag)
     except Exception:
         agentio.trace("session_event ignored")
 

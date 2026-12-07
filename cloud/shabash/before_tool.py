@@ -102,7 +102,7 @@ def check_starts(e: Event) -> None:
     """A shell step the agent marked as a run of one of its thread's checks is about to run: the folder its last
     command runs in and that folder's commit are kept for the step's end (check_runs.started), which records a result
     only when the commit is the same then. Nothing of the command is kept, and a step with no marker loads nothing.
-    Not for an agent whose hooks never say whether a step passed (agents.says_ran: Codex, Cursor): nothing is
+    Not for an agent whose hooks never say whether a step passed (agents.says_ran: Codex, Grok Build): nothing is
     recorded of its checks, so git isn't asked and nothing is kept."""
     cmd = agentio.tool_input(e).get("command") if e.get("tool_name") == "Bash" else None
     if not isinstance(cmd, str) or "SHABASH_CHECK=" not in cmd:
@@ -270,7 +270,8 @@ def _commit_holds(e: Event, home: str, cmd: str) -> tuple[Said, str | None] | No
     """The holds a commit meets, each where the person added its block for the repo the commit runs in (blocks.py): the
     person's checks not passed since the last edit (commit-checks: commitchecks.py), a key in the lines it adds
     (no-keys: keygate.py, E11), and a known shortcut in them (no-shortcuts: qualitygate.py), the lines read once for
-    both. Each is never in the way when it fails, as the holds above."""
+    both; and, with Plan checks on, as _plan_first, a commit of a thread none of whose steps is started
+    (_step_first). Each is never in the way when it fails, as the holds above."""
     import commitchecks, keygate, tool_call
 
     folder = tool_call.commit_folder(e) or e.get("cwd")
@@ -278,16 +279,21 @@ def _commit_holds(e: Event, home: str, cmd: str) -> tuple[Said, str | None] | No
     if why:
         return why, "Held the commit until this repo's checks pass"
     keys, shortcuts = blocks.on(folder, "no-keys"), blocks.on(folder, "no-shortcuts")
-    if not (keys or shortcuts):
-        return None
-    try:
-        got = keygate.added(e, home, cmd)
-        key = keygate.held(e, home, cmd, got) if got and keys else None  # no commit, or not ticked: nothing to look at
-    except Exception:
-        agentio.trace("keygate")
-        got, key = None, None
+    got, key = None, None
+    if keys or shortcuts:
+        try:
+            got = keygate.added(e, home, cmd)
+            key = (
+                keygate.held(e, home, cmd, got) if got and keys else None
+            )  # no commit, or not ticked: nothing to look at
+        except Exception:
+            agentio.trace("keygate")
+            got, key = None, None
     if key:
         return key, "Held a commit with a key in it"
+    step = _step_first(e, home, cmd)
+    if step:
+        return step, shabash_line.HELD_STEP
     if not got or not shortcuts:
         return None
     try:
@@ -582,17 +588,61 @@ def _threads_of(e: Event, home: str, sid: str, paths: list[str]) -> dict[str, li
     now = chat_marks.current_task(home, sid)
     if not now or not now[1]:
         return {}
-    import chat_place, checklist
-
     out: dict[str, list[str]] = {}
     linked: dict[str, str | None] = {}  # each folder's branch's thread, looked up once
     for p in paths:
         folder = _near(p)
         if folder not in linked:
-            w = chat_place.where(folder, home)
-            linked[folder] = chat_marks.thread_of(checklist.thread_of_branch(w[0]["key"], w[2])) if w and w[2] else None
+            linked[folder] = _branch_thread(home, folder)
         out.setdefault(linked[folder] or now[1], []).append(p)
     return out
+
+
+def _branch_thread(home: str, folder: str) -> str | None:
+    """The thread the branch checked out in folder is linked to, by its ID (checklist.thread_of_branch), else None."""
+    import chat_marks, chat_place, checklist
+
+    w = chat_place.where(folder, home)
+    return chat_marks.thread_of(checklist.thread_of_branch(w[0]["key"], w[2])) if w and w[2] else None
+
+
+# the hold before a commit of a thread none of whose steps is started: each commit lands under a step (Robin, 3 Dec)
+STEP_FIRST = "none of this thread's steps is started, so this commit would land under none. Call start_ask with the step this work is for ({asks}), then commit."  # fmt: skip
+
+
+def _step_first(e: Event, home: str, cmd: str) -> Said | None:
+    """Why an agent's `git commit` is refused while none of the steps of the thread its branch is linked to is
+    started (commit_asks.unstarted), naming start_ask, or None. Held only where that thread is, by ID, the one
+    start_ask acts on: the chat's current thread (chat_marks.current_task, the session a subagent shares with its
+    chat), so the call the refusal names is one that lets the commit through. Not held: Plan checks off, a cloud
+    event, a commit in a folder whose branch is linked to no thread (_branch_thread: off a thread's branch) or to
+    another than the chat's, one finishing a merge, cherry-pick, revert or rebase (it names no step:
+    commit_asks.fields' brought), a folder git names no folder of its own for, an old thread, one with no steps or of
+    only files git ignores, and an agent that can't call start_ask without asking (a refusal naming a call it can't
+    make would trap it). A subagent is told to go back to its chat. A log or git that fails is written down and the
+    commit goes on."""
+    cwd = e.get("cwd")
+    if not cwd or e.get("cloud") or not flags.person_on("design_checks"):
+        return None
+    try:
+        import agents, chat_marks, commit_asks, threadgate, threadlog, tool_call
+
+        on = chat_marks.current_task(home, agentio.session_id(e))
+        chats = on[1] if on else None  # the thread start_ask acts on
+        run = threadgate.unquoted(tool_call.shell(cmd))
+        for m in tool_call.COMMIT_CMD.finditer(run) if chats else ():
+            d = tool_call.ran_in(run, m, cwd)
+            tid = _branch_thread(home, d) if d else None
+            asks = commit_asks.unstarted(threadlog.read(home, tid)) if tid and tid == chats else []
+            if asks and threadgate._underway(d) is False and agentio.helper_ready(agents.of(e), "start_ask"):
+                import rulebook
+
+                named = ", ".join(asks[:-1]) + " or " + asks[-1] if len(asks) > 1 else asks[0]
+                words = STEP_FIRST.format(asks=named) + (PLAN_FIRST_AGENT if e.get("agent_id") else "")
+                return rulebook.held("R-step-first", words)
+    except Exception:  # never in the way: written down, and the commit goes on
+        agentio.trace("before_tool step_first")
+    return None
 
 
 def _waits(home: str, tid: str) -> tuple[str, str, bool] | None:

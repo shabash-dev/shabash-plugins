@@ -18,6 +18,8 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Iterable, Mapping
 
+    import threadlog
+
     Move = tuple[str, str, str]  # one rebase of a branch: (the tip before, the tip after, the commit it replayed onto)
 
 # git's notes on a branch's reflog where a rebase moved it: `rebase (finish): refs/heads/x onto <id>`, `rebase -i
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
 MOVED = re.compile(r"^(rebase|pull)( [^(]*)? \(finish\)")
 ONTO = re.compile(r" onto ([0-9a-f]{7,64})(:|$)")  # the commit it replayed onto, as each of those notes names it
 MARKS = "commit-marks.jsonl"
+LINES = ("added", "removed")  # a commit's lines each way, in its stamp and its thread's log line (counted)
 # each rebase's pairs and the commits it dropped, by "<tip before> <tip after>": commits never change, so an answer git
 # gave is kept for good (in the data folder, so a hook run doesn't pair again what an earlier one did), and one it
 # didn't give is asked again next time. onto is read from the same note as the tip after, so never differs for one key
@@ -57,6 +60,27 @@ def _git(at: str, *args: str, stdin: str | None = None, deadline: float | None =
             raise Unanswered() from None
         return None
     return r.stdout if r.returncode == 0 else None  # git's no (a folder that isn't a repo): no copy, as an answer
+
+
+def counted(folder: str, sha: str, files: int | None = None) -> tuple[int, int] | None:
+    """A commit's lines (added, removed) from `git diff-tree --numstat -z`, each file's `<added>\t<removed>\t<path>`,
+    `-` for a binary file's, which git counts no lines in (Robin, 4 Dec: trust rule 1). None for one of more files
+    than levers.LINES_COUNTED_FILES_AT_MOST, whose count would hold its hook past its budget (git takes about 0.08 ms a
+    file), and where git gives no answer. files: how many files it changed, so a commit past that is never counted;
+    not given only for a rebase's copy of a counted original (stamp_copies), whose files its original's count
+    already bounded, so its one numstat is checked against the same cap after. A copy of an uncounted original is
+    never counted."""
+    import levers
+
+    if files is not None and files > levers.LINES_COUNTED_FILES_AT_MOST:
+        return None
+    stat = _git(folder, "diff-tree", "--no-commit-id", "--numstat", "-r", "--root", "-z", sha)
+    if stat is None:
+        return None
+    said = [p.split("\t")[:2] for p in stat.split("\0") if p.count("\t") >= 2]
+    if len(said) > levers.LINES_COUNTED_FILES_AT_MOST:
+        return None
+    return sum(int(x[0]) for x in said if x[0].isdigit()), sum(int(x[1]) for x in said if x[1].isdigit())
 
 
 def moves(
@@ -267,9 +291,13 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
         if new and new not in stamped:
             stamped.add(new)
             # a typed thread's stamp (commit_asks): its copy names no ask, is never work outside the plan and is
-            # brought, as commit_asks stamps a commit git's reflog says is copied
-            kept = {k: v for k, v in m.items() if k not in ("copy_of", "ask", "touches", "outside", "brought")}
-            typed = {"outside": False, "brought": True} if "outside" in m else {}
+            # brought, as commit_asks stamps a commit git's reflog says is copied; its lines are counted again, since
+            # a conflict resolved on the way can change them (its original's are a merge's when it had none)
+            drop = ("copy_of", "ask", "touches", "outside", "brought", *LINES)
+            kept = {k: v for k, v in m.items() if k not in drop}
+            typed: dict[str, object] = {"outside": False, "brought": True} if "outside" in m else {}
+            got = counted(by_repo[key][0], new) if typed and "added" in m else None
+            typed.update(dict(zip(LINES, got)) if got else {})
             lines.append({**kept, "sha": new, "copy_of": sha, **typed})
     if lines:
         with open(path, "a") as fh:
@@ -300,11 +328,18 @@ def log_copies(home: str, lines: list[dict[str, object]]) -> None:
                 "branch": maybe_text(m.get("branch")),
                 "repo": maybe_text(m.get("repo")),
                 **({"outside": False, "brought": True} if m.get("outside") is False else {}),
+                **lines_of(m),
             },
         )
     for tid in {m.get("id") for m in lines}:
         if isinstance(tid, str) and threadlog.path(home, tid):
             threadfiles.write(home, tid)
+
+
+def lines_of(m: Mapping[str, object]) -> threadlog.Event:
+    """A commit's stamp's lines each way (LINES) for its log line, when it has both."""
+    added, removed = m.get("added"), m.get("removed")
+    return {"added": added, "removed": removed} if type(added) is int and type(removed) is int else {}
 
 
 def _repo(cwd: str, keys: dict[str, str | None]) -> str | None:

@@ -10,7 +10,7 @@ import chat_marks, chat_place, note_text, work_level  # the prompt hook's other 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
     from gitwho import GitCheckout
-    from records import ListFile, Project
+    from records import ListFile, Project, StoreThread
     from session_types import Place, PlaceFn
     from typing import Mapping, TypedDict
 
@@ -133,8 +133,56 @@ def thread_branch(
 # a thread whose work only changes files git ignores (its list's `Files: ignored by git` line; Robin, 13 Nov)
 IGNORED_START = (
     "Its work is only in files git ignores, so it has no branch or PR: do it where you are, and finish its list with "
-    "its `Proof:` line. If it turns out to change a file git tracks, name it again without the `ignored` line. "
+    "its `Proof:` line. If it turns out to change a file git tracks, name it again with its `id:` line and a line "
+    "`not ignored` (with Shabash's tool, `ignored` false). "
 )
+
+
+def commitless(home: str, c: ListFile, tid: str | None, w: Place | None, lv: str | None) -> str:
+    """For a finished thread with no commit or PR of its own on record and no `ignored` line: how to close one whose
+    work makes no change to the repo (a design, an answer, a page somewhere else), else to commit it (Robin, 6 Dec:
+    three design threads sat at "Not saved yet" with Commit in Claude, since the `ignored` way was said only as each
+    started). "" for any other thread, and for one with its Proof line: work that makes no commit, done once ticked
+    (settle's all-done-proof). Its own words, so a thread whose work is uncommitted is told to commit it. w, lv: the
+    chat's place and its repo's git level: "" with no branch to commit to (no git, a detached checkout) or the git
+    standard off, and where the person does git the commit is theirs (rule 5)."""
+    if not w or w[2] is None or lv is None:
+        return ""
+    if not tid or c.get("ignored") or c.get("proof") or has_own_work(home, tid):
+        return ""
+    import base, threadlog
+
+    if threadlog.typed(threadlog.read(home, chat_marks.thread_of(tid))):  # its list is Shabash's, from its record
+        how = f"save_task again with `id` `{tid}` and `ignored` true"
+    else:
+        how = (
+            "write its name again with its `id:` line and a line `ignored`, and add a line `Proof: <where it is, a "
+            f"link>` under the title of `{base.tilde(c['path'])}`"
+        )
+    commit = "the person commits it" if lv == "hand" else "commit it"
+    return (
+        "Nothing of it is committed. If its work makes no change to the repo (a design, an answer, a page somewhere "
+        f"else) and `git status` shows no file of its, {how}. Otherwise {commit}. "
+    )
+
+
+def has_own_work(home: str, tid: str) -> bool:
+    """Whether the thread has a commit stamped with its ID on any branch, or a PR (threadstore): what makes it code
+    work. A branch name kept for it and never made is neither."""
+    import rewrites
+
+    if any(chat_marks.thread_of(m.get("id")) == tid and m.get("sha") for m in rewrites.current_stamps(home)):
+        return True
+    return bool(stored(home, tid).get("pr"))
+
+
+def stored(home: str, tid: str) -> "StoreThread":
+    """The thread's entry in threadstore, by its ID as resolved, or {} when it has none."""
+    import threadid, threadstore
+
+    return threadstore.read(home)["threads"].get(threadid.resolve(tid) or tid) or {}
+
+
 IGNORED_DONE = "and its work is in files git ignores: it's done, with nothing to commit or push. "
 
 
@@ -236,7 +284,7 @@ def never_made(home: str, root: str, key: str, tid: str | None, but: str | None 
     its branch instead (Robin, 14 Nov, from the audit of 11 to 14 Nov: 58 "isn't this thread's branch" refusals in
     four days, each answered by renaming a branch to a cut-off title or refiling the chat). None otherwise: a thread
     with work on a branch deleted since (its PR merged) keeps it."""
-    import checklist, prmarks, threadid, threadstore
+    import checklist, prmarks
 
     if not tid:
         return None
@@ -247,7 +295,7 @@ def never_made(home: str, root: str, key: str, tid: str | None, but: str | None 
     if name == but or _branch_here(root, name):  # not a guess: a branch's name is git's own id for it
         return None
     try:
-        t = threadstore.read(home)["threads"].get(threadid.resolve(tid) or tid) or {}
+        t = stored(home, tid)
     except OSError:  # the store can't be read or made: whether the thread has work can't be told, so its name stays
         return None
     if t.get("branch") not in (None, but) or t.get("pr") or prmarks.of_thread(key, tid, home):
@@ -405,7 +453,9 @@ def finished_note(
         return f'Shabash: every step of "{name}" is ticked, and its work is on branch `{elsewhere}`: {move} ' + new
     pushed = own_pushed(home, root, tid, branch)
     if pushed is None:  # no commit of it on record: nothing to say about a push (13 Oct: "pushed" was false)
-        return f'Shabash: every step of "{name}" is ticked. ' + new
+        return (
+            f'Shabash: every step of "{name}" is ticked. ' + commitless(home, c, tid, (p, root, branch, True), lv) + new
+        )
     # a repo with no GitHub has nowhere to push (gitwho.on_github): its commit on the default branch is its end, and
     # own_pushed reads a branch with no upstream as pushed
     if not gitwho.on_github(p):

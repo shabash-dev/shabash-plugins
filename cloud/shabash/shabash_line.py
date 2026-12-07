@@ -45,6 +45,7 @@ HELD_SIZE = "Held the PR: it's over the team's size"
 HELD_YOURS = "Held a git step that's yours"  # past the person's Who does git (whogate)
 HELD_SHORTCUT = "Held a commit that adds a known shortcut"  # qualitygate
 HELD_PLAN = "Held an edit until its plan is saved"  # before_tool._plan_first
+HELD_STEP = "Held a commit until one of its steps is started"  # before_tool._step_first
 HELD_MERGE, HELD_READY = "Held the merge", "Held marking the PR ready"  # then ": " and what holds it
 SENT_NEXT = "Sent Claude on to its next step: "  # then the step
 

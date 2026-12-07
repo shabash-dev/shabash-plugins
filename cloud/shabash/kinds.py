@@ -144,7 +144,10 @@ HELPER_STATES = (
 # the hook entries this build has that an install from before was never shown, by agent, each (its event, its
 # script): one goes in only when Add these or Update, which show it, is pressed, never at a launch (rule 8;
 # hooks._entry_waits). Until then Settings says what Update adds (HELPER_STATES' "fail_hook")
-ENTRIES_PRESSED: dict[str, tuple[tuple[str, str], ...]] = {"claude": (("PostToolUseFailure", "session_event.py"),)}
+ENTRIES_PRESSED: dict[str, tuple[tuple[str, str], ...]] = {
+    "claude": (("PostToolUseFailure", "session_event.py"),),
+    "cursor": (("postToolUseFailure", "session_event.py"),),
+}
 # the helper's calls that save, approved in each agent so none stops to ask; its three questions are approved nowhere
 SAVES = ("save_task", "save_checklist", "save_plan", "start_ask", "add_decision", "name_issue")
 # each agent's: Claude Code's leave out save_checklist (Robin, 27 Nov); Grok Build's none, as it asks before each save
@@ -557,6 +560,9 @@ STEP_RESULTS: tuple[StepResult, ...] = ("Fixed", "Done", "Answered", "Not a bug"
 THREAD_WORKS: tuple[ThreadWork, ...] = ("question", "fix", "change")
 # whose a check is to run: only the agent's hold an ask's tick
 CHECK_WHOSE: tuple[CheckWhose, ...] = ("agent", "you", "team")
+# how an agent's check is run, said with its `run`: a test by its ID (tests/test_x.py::test_y), a CI job by its name, or
+# a command. A check saved before these were asked has neither, and reads as a command whose run is its words
+CHECK_WAYS: tuple[CheckWay, ...] = ("test", "ci", "command")
 # an ask, read from its thread's log each time: started or committed is progress, done has its agent checks passed
 # since its last commit, rerun was done but for a result older than a commit, closed by a decision
 ASK_STATES: tuple[AskState, ...] = ("todo", "progress", "done", "rerun", "closed")
@@ -635,6 +641,7 @@ SETS = {
     "StepResult": STEP_RESULTS,
     "ThreadWork": THREAD_WORKS,
     "CheckWhose": CHECK_WHOSE,
+    "CheckWay": CHECK_WAYS,
     "AskState": ASK_STATES,
     "CheckState": CHECK_STATES,
     "ReadResult": READ_RESULTS,
@@ -694,6 +701,7 @@ if TYPE_CHECKING:
     StepResult = Literal["Fixed", "Done", "Answered", "Not a bug", "Not doing"]
     ThreadWork = Literal["question", "fix", "change"]
     CheckWhose = Literal["agent", "you", "team"]
+    CheckWay = Literal["test", "ci", "command"]
     AskState = Literal["todo", "progress", "done", "rerun", "closed"]
     CheckState = Literal["todo", "passed", "failed", "rerun", "closed"]
     ReadResult = Literal["clear", "unclear", "none"]

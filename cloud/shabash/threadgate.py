@@ -279,15 +279,16 @@ def _pr(home: str, run: str, m: re.Match[str], cwd: str) -> tuple[str, str] | No
     return None  # its thread is stamped by its number once gh prints it (commit_stamps.stamp_pr; Robin, 6 Nov)
 
 
-def _underway(d: str | None) -> bool:
-    """Whether git is finishing a merge, cherry-pick, revert or rebase in the checkout at d."""
+def _underway(d: str | None) -> bool | None:
+    """Whether git is finishing a merge, cherry-pick, revert or rebase in the checkout at d; None when git names no
+    folder of its own there (the holds here read that as not underway; before_tool._step_first holds nothing)."""
     import flags, reads
 
     argv = [flags.program("git"), "-C", d or ".", "rev-parse", "--path-format=absolute", "--git-dir"]
     r = reads.run_captured(argv, "chat-tracking", timeout=2)
     gd = r.stdout.strip()
     if not gd:
-        return False
+        return None
     git_dir = reads.at(gd, "chat-tracking")
     git_dir.looked()  # git's folder, checked by name for what it's finishing
     return any(git_dir.exists(x) for x in UNDERWAY)

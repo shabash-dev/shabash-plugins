@@ -1,7 +1,11 @@
 """Every merge goes through `gh pr merge` (Robin, 5 Nov: "we need to make sure you can't 'ignore' shabash"). Shabash
 checks a merge there (mergegate.py: its checks, its review, the person's merge choices), and a merge made
 any other way went around all of it. So Claude's other routes to merging a PR, or marking one ready, are refused, each
-naming the `gh` command to run instead:
+naming the `gh` command to run instead, and the REST call that is checked as that command where gh's GraphQL API is
+blocked (a Claude cloud session; Robin, 6 Dec). A `gh api` call that opens, readies or merges a PR with its fields
+written out never comes here: every hook reads it as the gh command it is (restpr.py, through agentio.normalize), so
+what is refused below is a call that can't be read that way: a PR's number as a placeholder, a body from a file, curl,
+GraphQL and the tools of GitHub's MCP server and T3 Code:
 
   route                                          refused, run instead
   gh api -X PUT …/pulls/<n>/merge                gh pr merge <n> --merge
@@ -125,7 +129,19 @@ def held(tool: str, inp: Mapping[str, object]) -> tuple[Said, str] | None:
     else:
         cmd = inp.get("command") if tool == "Bash" else None
         got = _in(cmd, 0) if isinstance(cmd, str) and ("api" in cmd or "curl" in cmd) else None
-    return (rulebook.held("R-merge-routes", got[0]), got[1]) if got else None
+    return (rulebook.held("R-merge-routes", got[0] + REST_TOO[got[1]]), got[1]) if got else None
+
+
+# the REST call each refusal also names: where gh's GraphQL API is blocked (a Claude cloud session), `gh pr create`,
+# `gh pr ready` and `gh pr merge` can't run, and this call is read as them, with the same checks (restpr.py)
+REST_TOO = {
+    line: f" Where gh's GraphQL API is blocked (a Claude cloud session), run `{call}`: Shabash checks it the same way."
+    for line, call in (
+        (OPENED_LINE, "gh api repos/<owner>/<repo>/pulls -f title=<title> -f head=<branch> -f base=<branch> -f body=<body>"),
+        (READY_LINE, "gh api -X POST repos/<owner>/<repo>/pulls/<number>/ccr/ready_for_review"),
+        (MERGED_LINE, "gh api -X PUT repos/<owner>/<repo>/pulls/<number>/merge -f merge_method=<merge|squash|rebase>"),
+    )
+}  # fmt: skip
 
 
 INSIDE = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")  # a command run inside another's words: $(...) or `...`

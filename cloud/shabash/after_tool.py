@@ -47,12 +47,12 @@ def check_ran(e: Event, home: str, sid: str, tell: bool = True) -> str | None:
     joined by `&&`: cmdwords.chained), one the agent's hooks gave no exit code for or that went to the background
     (agents.unsaid), one whose start wasn't seen, or one during which the folder's commit changed: the agent is told
     which (check_runs.unrecorded; tell: this event's answer reaches it), once a check and reason between two
-    commits. An interrupt, and an agent whose hooks never say (Codex, Cursor), record and tell nothing."""
+    commits. An interrupt, and an agent whose hooks never say (Codex, Grok Build), record and tell nothing."""
     try:
         cmd = tool_call.command(e) if e.get("tool_name") == "Bash" else ""
         if "SHABASH_CHECK=" not in cmd:  # every other step of every chat: nothing more is loaded or read
             return None
-        if not agents.says_ran(agents.of(e)):  # Codex, Cursor: no run of theirs is ever recorded, so nothing is said
+        if not agents.says_ran(agents.of(e)):  # Codex, Grok: no run of theirs is ever recorded, so nothing is said
             return None
         import check_runs, cmdwords, fixcheck
 

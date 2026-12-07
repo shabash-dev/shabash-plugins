@@ -55,7 +55,9 @@ def facts(
     with is. The record then says only which of those the thread has (`repos`) and whether it is old (it has a list
     and its log isn't typed): the list, and the docs' sections, are read in of, as the log is, under its lock.
     standard: the guide the person follows has it (standards.guide_rules: a team's or
-    their own pages when they replaced Shabash's). doc: the repo's ready docs have that section (judgment's lookup)."""
+    their own pages when they replaced Shabash's). doc: the repo's ready docs have that section (judgment's lookup).
+    file: the chat's repo, or one of the thread's repos in a folder of repos, tracks a file of that name
+    (judgment.tracks); folder: has a folder of that name at its top that holds one."""
     import chat_place
 
     chat_place.forget_starts()  # the helper outlives a hook run: places.json may have changed since its last call
@@ -64,8 +66,9 @@ def facts(
     parts = [obj(part) for part in obj(args.get("asks")).values()]
     folders = [f for part in parts for f in listed(part.get("folders")) if isinstance(f, str)]
     roots: dict[str, str] = {}  # each repo's top, by the name a folder starts with ("": the chat's own repo)
+    here = None if start else chat_place.where(cwd, home)  # the chat's repo, for the file names it tracks
     for name in {f.partition("/")[0] if start else "" for f in folders}:
-        w = chat_place.repo_place(home, start, [name]) if start else chat_place.where(cwd, home)
+        w = chat_place.repo_place(home, start, [name]) if start else here
         roots[name] = os.path.realpath(w[1]) if w and w[1] else ""
 
     import standards
@@ -96,8 +99,16 @@ def facts(
 
             return sorted(judgment.section_ids(os.path.realpath(c["path"]))) if c is not None else []
 
+        def tracked(name: str, folder: bool = False) -> bool:
+            import judgment
+
+            places = [chat_place.repo_place(home, start, [r]) for r in now["repos"]] if start else [here]
+            return any(judgment.tracks(os.path.realpath(p[1]), name, folder) for p in places if p and p[1])
+
         return {
             "in_repo": in_repo,
+            "file": tracked,
+            "folder": lambda name: tracked(name, True),
             "old": c is not None and not now["typed"],
             "standard": standard,
             "guide": guide,
@@ -198,8 +209,14 @@ def take_task(
     sized.update({k: rec.get(k) for k in SIZED})
 
     def lines(log: int) -> list[dict[str, object]]:
-        _checked("save_task", args, log, of)
-        asks = [{"by": by, "kind": "ask", "sid": sid, **obj(a)} for a in listed(words.get("asks"))]
+        saved = {a["id"]: a for a in _checked("save_task", args, log, of)["asks"]}
+        # a saved ask sent with no text keeps its words, and whether they were read (plain): a line only for what
+        # else it says (a new type); one with text had it read (threadrecord.missing)
+        asks = [
+            {"by": by, "kind": "ask", "sid": sid, **_words(a, saved.get(str(a.get("id"))))}
+            for a in map(obj, listed(words.get("asks")))
+            if not _kept(a, saved)
+        ]
         questions = [{"by": by, "kind": "question", **obj(q)} for q in listed(words.get("questions"))]
         out = [{**named}, sized]
         for made, letter in ((asks, "R"), (questions, "Q")):
@@ -210,7 +227,21 @@ def take_task(
     wrote = put_all(home, tid, lines, True, then)
     threadfiles.write(home, tid, company)
     ids = [str(e["id"]) for e in wrote if e["kind"] == "ask"]
+    ids += [str(a["id"]) for a in map(obj, listed(words.get("asks"))) if a.get("id") and a.keys() == {"id"}]
     return checklist.by_id(tid), asks_saved(ids, words["work"], bool(rec.get("asked")))
+
+
+def _kept(a: Mapping[str, object], saved: Mapping[str, object]) -> bool:
+    """Whether an ask save_task sends is a saved one sent by its ID alone, kept as it is with no line."""
+    return a.get("id") in saved and a.keys() == {"id"}
+
+
+def _words(sent: Mapping[str, object], was: threadrecord.Ask | threadrecord.Check | None) -> dict[str, object]:
+    """An ask or check a call sends, with its words: the ones sent, read for code (threadrecord.missing), or with
+    none sent its saved ones, as read as they were then."""
+    if "text" in sent or was is None:
+        return {**sent, "plain": True}
+    return {"text": was["text"], **sent, "plain": was["plain"]}
 
 
 REUSES_ASKED = "reuses-asked"  # ~/.shabash/reuses-asked/<session>: the plans already looked for (fixcheck.once)
@@ -247,8 +278,8 @@ def _plan(by: str, words: dict[str, object], now: threadrecord.Record, log: int)
     for field, letter in PLAN_IDS:
         new = threadrecord.mint(log, letter)
         e[field] = [x if x.get("id") else {**x, "id": next(new)} for x in map(obj, listed(e.get(field)))]
-    e["checks"] = [
-        {**c, "ask": saved[i]["ask"], "whose": saved[i]["whose"]} if i in saved else c
+    e["checks"] = [  # a saved check sent by its ID alone keeps its text
+        {**_words(c, saved[i]), "ask": saved[i]["ask"], "whose": saved[i]["whose"]} if i in saved else _words(c, None)
         for c, i in ((c, str(c["id"])) for c in map(obj, listed(e["checks"])))
     ]
     return {k: v for k, v in e.items() if v != [] or k == "checks"}
@@ -312,8 +343,9 @@ def saved_thread(answer: str) -> str | None:
 
 
 def plan_saved(now: threadrecord.Record, agent: str, _done: str, tid: str, home: str) -> str:
-    """save_plan's answer: its checks by whose they are, the next call, where the agent's own notes go (notes) and,
-    when the plan just saved is due its reader, the sentence that has the chat start it (planread.asked)."""
+    """save_plan's answer: its checks by whose they are, each CI check whose job its PR's head doesn't report with the
+    names it does (threadrecord.not_reported), the next call, where the agent's own notes go (notes) and, when the
+    plan just saved is due its reader, the sentence that has the chat start it (planread.asked)."""
     import planread
 
     by = {w: [c["id"] for c in now["checks"] if c["whose"] == w and c["state"] != "closed"] for w in kinds.CHECK_WHOSE}
@@ -323,6 +355,7 @@ def plan_saved(now: threadrecord.Record, agent: str, _done: str, tid: str, home:
     return (
         "Saved. "
         + (f"Checks {', '.join(said)}. " if said else "")
+        + "".join(f"{c['id']}: {threadrecord.not_reported(c)}. " for c in now["checks"] if c["jobs"])
         + "Call start_ask before each ask."
         + notes(agent, tid)
         + planread.asked(now, agent, home)

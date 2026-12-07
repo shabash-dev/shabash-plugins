@@ -91,12 +91,19 @@ WITH_WORK = (
 def task_description() -> str:
     """save_task's description: SAVE_TASK, the git rule for the repo this helper was started in, as its who-does-git
     block and Claude Code's settings there say now (each agent starts its helper in the chat's folder; a folder in no
-    repo the person ticked: Claude Code's own settings only), and WITH_WORK."""
+    repo the person ticked: Claude Code's own settings only), WITH_WORK, and the copy brief for the lines it writes,
+    the thread's name and its steps (standards.brief)."""
     import repotop  # the hooks' own: the repo a folder is in, and the person's choices for it
 
     here = os.getcwd()
     root = repotop.toplevel(here)
-    return SAVE_TASK + gitwho.one_commit(root or None, c=repotop.choices(here) if root else None) + WITH_WORK
+    return (
+        SAVE_TASK
+        + gitwho.one_commit(root or None, c=repotop.choices(here) if root else None)
+        + WITH_WORK
+        + " How to write the thread's name and steps: "
+        + standards.brief("name", "step")
+    )
 
 
 def _text(description: str) -> dict[str, object]:
@@ -133,6 +140,10 @@ def _saves(name: str, title: str, description: str, **fields: object) -> dict[st
     }
 
 
+# one list written the way every agent is told (standards/docs.md): a step, and its check under it
+STEP_EXAMPLE = "- [ ] Export offers CSV (S1)\n  Test: a report with rows exports as CSV"
+
+
 # save_plan's one example, in its description: a change with one ask (tests/test_helper_calls.py saves it)
 PLAN_EXAMPLE = {
     "asks": {
@@ -144,7 +155,15 @@ PLAN_EXAMPLE = {
             "folders": ["web/export"],
         }
     },
-    "checks": [{"ask": "R1", "text": "pytest tests/test_export.py", "whose": "agent"}],
+    "checks": [
+        {
+            "ask": "R1",
+            "text": "Export a report with rows as CSV",
+            "whose": "agent",
+            "way": "test",
+            "run": "tests/test_export.py::test_csv",
+        }
+    ],
     "approach": "Write rows from the query the PDF export uses",
     "decisions": [{"picked": "stream the rows", "why": "a large report never sits in memory whole"}],
     "turned_down": [{"way": "build the file in memory", "why": "it runs out on a large report"}],
@@ -163,7 +182,11 @@ TOOLS: list[dict[str, object]] = [
             "required": ["session", "task", "route", "scope"],
             "properties": {
                 "session": SESSION,
-                "task": {"type": "string", "description": "The task's name: the outcome, in the user's words"},
+                "task": {
+                    "type": "string",
+                    "description": "The task's name: the outcome, in the user's words, starting with the verb. "
+                    + note_text.DESIGN_FIRST,
+                },
                 "route": {
                     "type": "string",
                     "enum": list(kinds.TASK_ROUTES),
@@ -185,7 +208,7 @@ TOOLS: list[dict[str, object]] = [
                 },
                 "asks": _list(
                     "With `work`: each thing the person asked for. Later, with the thread's `id`: asks to add or reword",
-                    text=_text(f"What was asked for, {levers.ASK_WORDS_MAX} words at most"),
+                    text=_text(f"What was asked for, starting with the verb, {levers.ASK_WORDS_MAX} words at most"),
                     type={"type": "string", "enum": list(kinds.STEP_KINDS)},
                     id=_text("An ask's ID (R2), only to reword that ask"),
                 ),
@@ -210,7 +233,7 @@ TOOLS: list[dict[str, object]] = [
                 },
                 "ignored": {
                     "type": "boolean",
-                    "description": "True when the work only changes files git ignores: it gets no branch or PR",
+                    "description": "True when the work only changes files git ignores: it gets no branch or PR. False, with its id, takes that back for a task that turned out to change a tracked file",
                 },
                 "short": {
                     "type": "string",
@@ -254,7 +277,9 @@ TOOLS: list[dict[str, object]] = [
     },
     {
         "name": "save_checklist",
-        "description": "Save a task's checklist for Shabash (tick items, add or drop them as the work changes). Only files under ~/.shabash/checklists.",
+        "description": "Save a task's checklist for Shabash (tick items, add or drop them as the work changes). Only "
+        "files under ~/.shabash/checklists. The checklist is the spec: there is no spec file, and each step's checks "
+        "are its sub-items, indented under it. Example: " + STEP_EXAMPLE,
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -312,7 +337,8 @@ TOOLS += [
         "Save the thread's plan",
         f"Save the plan of this chat's thread, whole each time: a change past {levers.PLAN_LINES} changed lines needs one, before its "
         "next edit; any other may save one. A fix: its cause, and each ask's after, folders and a check. A change: "
-        "every field. Example: " + json.dumps(PLAN_EXAMPLE),
+        "every field. Shabash writes the thread's list, spec and plan from what you save: each ask is a step (R1 is "
+        "step S1), and each check names the ask it checks, with its way and run. Example: " + json.dumps(PLAN_EXAMPLE),
         asks={
             "type": "object",
             "description": "By ask ID: what is there before and after, where the person sees it, the cases it "
@@ -329,10 +355,13 @@ TOOLS += [
             },
         },
         checks=_list(
-            "How each ask is checked, one an ask at least; a saved check keeps its `id`",
+            "How each ask is checked, one an ask at least; a saved check keeps its `id`. How to write a check's text: "
+            + standards.brief("check"),
             ask=_text("The ask it checks (R1)"),
-            text=_text("The command to run, or what to try"),
+            text=_text("What to try to see it works, starting with the verb"),
             whose={"type": "string", "enum": list(kinds.CHECK_WHOSE), "description": "Who runs it"},
+            way={"type": "string", "enum": list(kinds.CHECK_WAYS), "description": "The agent's check: how it's run"},
+            run=_text("The agent's check: the test's ID (tests/test_x.py::test_y), the CI job's name or the command"),
             id=_text("A saved check's ID (C1), only to reword it"),
         ),
         cause=_text("A fix: what caused the bug"),
@@ -368,6 +397,11 @@ TOOLS += [
         check=_text("The check it's about (C1)"),
         question=_text("The person's question it answers (Q1): `text` is what they said"),
         commit=_text("A commit outside the plan or of no ask, by its whole ID, with `ask`: the ask it counts for"),
+        pr={
+            "type": "integer",
+            "description": "One of the thread's own PRs that did an ask's work where no commit of it is the thread's "
+            "(made in another copy), by its number, with `ask`: the ask it did",
+        },
         result={"type": "string", "enum": list(kinds.DECISION_RESULTS)},
     ),
 ]
@@ -545,6 +579,14 @@ def _take(sid: str, text: str, typed: Mapping[str, object]) -> str:
     return thread_calls.task_saved(note["task"], str(took["id"]), str(took["saved"]))
 
 
+def _ignored_lines(a: Mapping[str, object]) -> list[str]:
+    """`ignored` when the work only changes files git ignores (no branch or PR; taskbox.parse); `not ignored` when a
+    saved task's `ignored` is taken back, as it changes a tracked file after all."""
+    if a.get("ignored") is True:
+        return ["ignored"]
+    return ["not ignored"] if a.get("ignored") is False and a.get("id") else []
+
+
 def _route_lines(a: Mapping[str, object]) -> list[str]:
     """A new task's `route:` and `scope:` lines (taskbox.parse), refused when it names no route or reason, or none
     for work that isn't only in ignored files. A task's base is fixed once its branch exists: a follow-on save with an
@@ -568,7 +610,7 @@ def save_task(a: Mapping[str, object]) -> str:
 
     if taskbox.own_word(task):
         raise ValueError(
-            f"\"{task}\" is one of Shabash's own lines, not a task's name. Name the task by its outcome, in the person's words"
+            f"\"{task}\" is one of Shabash's own lines, not a task's name. Name the task by its outcome, in the person's words, starting with the verb"
         )
     # a to-do list that isn't a list names no steps
     lines = [task] + [f"- [ ] {_one_line(x, 200)}" for x in listed(a.get("todo"))[:12] if _one_line(x, 200)]
@@ -586,8 +628,7 @@ def save_task(a: Mapping[str, object]) -> str:
         lines.append(
             "short: " + _one_line(a["short"], levers.SHORT_NAME_CHARS)
         )  # the name in a few words (taskbox.parse)
-    if a.get("ignored") is True:
-        lines.append("ignored")  # only files git ignores: no branch or PR (taskbox.parse)
+    lines += _ignored_lines(a)
     if a.get("owner"):
         lines.append("owner: " + _one_line(a["owner"], levers.HEADER_CHARS))  # someone else's part (taskbox.parse)
     if a.get("later") is True:
@@ -614,6 +655,19 @@ def save_task(a: Mapping[str, object]) -> str:
     )
 
 
+def loose_checks(path: str, text: str) -> str:
+    """Why a list at path can't be saved as text: a check not under its step, `## Testing` or one at a line's start,
+    when the list has no spec file beside it (Robin, 3 Dec: the checklist is the spec, each step's checks its
+    sub-items). A list from before, with a spec, keeps its form; a spec, plan or notes file isn't a list. "" when fine."""
+    if path.endswith(checklist.DOC_FILES + (checklist.NOTES, checklist.PR)) or checklist.doc_texts(path)[0] is not None:
+        return ""
+    if any(line.strip().lower() == "## testing" or checklist.TEST_LINE.match(line) for line in text.splitlines()):
+        return "Not saved: put each check indented under the step it checks, not under `## Testing`. Example:\n" + (
+            STEP_EXAMPLE
+        )
+    return ""
+
+
 def save_checklist(a: Mapping[str, object]) -> str:
     # the path as given, links unresolved: the write below walks to it without following one, and refuses any
     path = os.path.abspath(os.path.expanduser(str(a.get("path") or "")))
@@ -630,6 +684,8 @@ def save_checklist(a: Mapping[str, object]) -> str:
 
     if before_tool.recorded_file(path, HOME):  # a typed thread's list: refused as the hook refuses a hand edit of it
         raise ValueError(before_tool.THREAD_FILES_REFUSED)
+    if loose := loose_checks(path, text):
+        raise ValueError(loose)
     checklist.replace_below(
         LISTS, path, text if text.endswith("\n") else text + "\n"
     )  # all at once, as before; makes its folder

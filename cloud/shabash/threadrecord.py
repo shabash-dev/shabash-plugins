@@ -25,7 +25,7 @@ copy of this too (plugin/hooks/threadrecord.py and plugin/scripts/threadrecord.p
 
 from __future__ import annotations
 
-import itertools
+import itertools, re
 
 import kinds  # the closed sets a call's words come from
 import levers  # how many asks, and how long each
@@ -35,7 +35,16 @@ TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and 
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Iterator, Mapping, Optional, TypedDict
 
-    from records import Changed  # a decision that changed an ask: its ID, words and why
+    from records import (
+        Changed,  # a decision that changed an ask: its ID, words and why
+        ReviewComment,  # a PR's review comment
+        StepPR,  # a thread's own PR that did an ask's work
+    )
+
+    Files = Callable[[str], Optional[Mapping[str, str]]]  # a commit's changed files by its ID (commit_files)
+    # an open PR's head, its jobs and their pages (cistate.pr_heads)
+    Heads = Callable[[str], Optional[tuple[str, Mapping[str, str], Mapping[str, str]]]]
+    Ancestry = Callable[[str, str], Optional[bool]]  # whether a commit is in another, by their IDs (commit_ancestry)
 
     class Facts(TypedDict):
         """What missing needs and the record doesn't hold, each answered by its caller for one thing an agent named,
@@ -48,6 +57,8 @@ if TYPE_CHECKING:
         standard: Callable[[str], bool]  # whether the guide has a standard of that id
         guide: str  # the guide's first page, as the agent reads it (~): where a plan's standards are named
         doc: Callable[[str], bool]  # whether the repo's docs have a section of that name
+        file: Callable[[str], bool]  # whether the thread's repo tracks a file of that name (`theme.json`), anywhere
+        folder: Callable[[str], bool]  # whether a folder at the top of the thread's repo holds a tracked file (`web`)
         sections: Callable[[], list[str]]  # the repo's docs sections a plan may name, asked only on a wrong one
         repos: list[str]  # in a chat started in a folder of repos, the thread's repos, by folder name: a plan's
         # folder starts with one of them there (`api/db`). None for a chat inside a repo
@@ -55,6 +66,8 @@ if TYPE_CHECKING:
     class Ask(TypedDict):
         id: str  # R<n>
         text: str  # its words, as last given (a reworded ask keeps its ID)
+        plain: bool  # they were read for code as its line was saved (since 3 Dec): False for one saved before, or
+        # the person's, whose words an agent's call that sends them again never has read
         type: Optional[kinds.StepKind]  # None only for a moved ask whose old step said no kind
         state: kinds.AskState
         started: bool  # a `started` line names it
@@ -64,6 +77,8 @@ if TYPE_CHECKING:
         needs_commit: bool  # in progress with all but its commit: started, planned, each check that holds it passed
         commits: list[str]  # this thread's commits that name it (`ask` or `touches`, or a decision names it with
         # this ask), in the order first stamped
+        pr: Optional[StepPR]  # the thread's own PR the last decision naming it with a PR says did its work, which then
+        # counts as its commits: None for none
         result: Optional[kinds.StepResult]  # the decision that closed or answered it: one of kinds.DECISION_RESULTS
         why: Optional[str]  # that decision's why
         decision: Optional[str]  # that decision's ID
@@ -83,9 +98,16 @@ if TYPE_CHECKING:
         ask: Optional[str]  # None only for a moved check the old spec tied to no one step
         text: str
         whose: kinds.CheckWhose
+        way: Optional[kinds.CheckWay]  # an agent's: how it's run (a check saved before ways were asked: command)
+        run: Optional[str]  # and what: the test's ID, the CI job's name or the command (before: None, none said)
+        plain: bool  # its words were read for code as its plan was saved (since 3 Dec): False for one saved before
         state: kinds.CheckState  # closed: a decision closed it, and it holds nothing
         passed: Optional[bool]  # its last result; None for none, or an Undo
         stale: bool  # state is rerun: that result is older than its ask's last commit, or a pass that was dirty
+        flaky: bool  # on the commit of its last result, a clean pass and a clean fail both stand (state as the last)
+        changed: bool  # the file its run names (run_file) was changed by one of the thread's own commits (fold's files)
+        jobs: Optional[list[str]]  # a CI check whose job its PR's head doesn't report: the jobs it does (_by_ci)
+        url: Optional[str]  # a CI check's result: its job's page on GitHub, where GitHub gave one (_by_ci)
         by: Optional[str]  # who made that result: threadlog.YOU, or threadlog.agent(name); for a carried one, the run's
         sha: Optional[str]  # the commit its folder was on at that run
         dirty: bool  # tracked files had uncommitted changes at that run
@@ -108,6 +130,8 @@ if TYPE_CHECKING:
     class Commit(TypedDict):
         sha: str  # a rebased or amended commit's newest copy
         first: str  # the sha it was first stamped under: the one ID its copies share (threadlog.commit_of)
+        ids: list[str]  # every sha it has had, first then each copy's as the log gave them: a review comment names
+        # the one it was made on (threadfiles.steps)
         ask: Optional[str]  # the ask last started in its chat when it was made, as last stamped
         touches: list[str]  # the asks whose folders hold a file it changed
         asks: list[str]  # the asks it counts for: both of those and each ask a decision names it with, but for an ID
@@ -115,6 +139,9 @@ if TYPE_CHECKING:
         outside: bool  # it changed a file in no ask's folders
         brought: bool  # its first line says it's a merge, or another commit's work carried here (commit_asks); never a
         # rebase's copy of a commit the log never had, which is the thread's own
+        added: Optional[int]  # the lines it added, as its newest copy's line says (commit_asks); None for a merge,
+        # and for a copy or a stamp that didn't count them
+        removed: Optional[int]  # and removed
         n: int  # the number of the last line that changed it: its stamp, or its newest copy's
 
     class Record(TypedDict):
@@ -176,6 +203,11 @@ if TYPE_CHECKING:
         order: list[str]  # a moved thread's old list's steps by their IDs, in its order: its questions among its asks
         # the PR a moved thread's list was put away with, by its `pr` line the move marked merged; None for none
         merged_in: Optional[int]
+        pr_url: Optional[str]  # its PR's address, by its last `pr` line: how its CI is found (cistate.pr_heads)
+        prs: list[int]  # every PR its `pr` lines name, in the order first named: what a decision's `pr` may be
+        ci_jobs: Optional[list[str]]  # the jobs a CI check's run must be one of (ci_jobs); None: any is let through
+        # its PRs' review comments as GitHub last gave them, in GitHub's order, by PR number (its last `reviewed` line)
+        reviews: dict[int, list[ReviewComment]]
 
     class DroppedLine(TypedDict):
         at: int  # its place in the `moved` line's dropped_lines, which never changes: what Drop it sends back
@@ -258,15 +290,20 @@ class _Commits:
             self.kept[first] = {
                 "sha": e["sha"],
                 "first": first,
+                "ids": [first],
                 "ask": None,
                 "touches": [],
                 "asks": [],
                 "outside": False,
                 "brought": brought,
+                "added": None,
+                "removed": None,
                 "n": e["n"],
             }
         c = self.kept[first]
         c["sha"] = e["sha"]
+        if e["sha"] not in c["ids"]:
+            c["ids"].append(e["sha"])
         if e.get("ask"):
             c["ask"] = e["ask"]
         c["touches"] = _in_order({*c["touches"], *e.get("touches", [])})
@@ -279,6 +316,8 @@ class _Commits:
                 asks.setdefault(a, place)
         if e.get("outside"):
             c["outside"] = True
+        if "added" in e or e.get("copy_of"):  # a copy's lines are its own: none, when its line counted none
+            c["added"], c["removed"] = e.get("added"), e.get("removed")
 
     def decide(self, sha: str, ask: str) -> None:
         """A decision that names commit sha (any of its IDs) with ask. A sha the log has no line for is passed over."""
@@ -346,6 +385,11 @@ class _Lines:
         self.taken: dict[int, threadlog.Event] = {}
         self.lines_decided: set[int] = set()  # the places of its steps taken off that a decision names
         self.merged_in: int | None = None
+        self.pr_url: str | None = None
+        self.prs: dict[int, str | None] = {}  # each PR a `pr` line names, its address the first line's that had one
+        self.by_pr: dict[str, int] = {}  # the PR the last decision naming each ask with a PR says did its work
+        # each PR's review comments, by its number: its last `reviewed` line's, as GitHub last gave them
+        self.reviewed: dict[int, list[ReviewComment]] = {}
 
     def moved_in(self, e: threadlog.Moved) -> None:
         """A `moved` line: the old thread's asks, checks and questions as its files said, where every later line
@@ -416,7 +460,8 @@ class _Lines:
             self.questions[q]["answer"], self.questions[q]["by"] = e["text"], e["by"]
 
     def saved(self, e: threadlog.Event) -> None:
-        """A `plan` line. A check's ask and whose are the first plan's that saved it: a later one rewords it only."""
+        """A `plan` line. A check's ask and whose are the first plan's that saved it: a later one rewords it, and says
+        its way and run anew or keeps the saved ones."""
         self.plan = e
         self.plans.append(e["n"])
         self.planned.update(e["asks"])
@@ -425,7 +470,7 @@ class _Lines:
         self.ids.update(k["id"] for k in e.get("risks", []))
         for c in e["checks"]:
             was = self.checks.get(c["id"])
-            self.checks[c["id"]] = {**c, "ask": was["ask"], "whose": was["whose"]} if was else c
+            self.checks[c["id"]] = {**was, **c, "ask": was["ask"], "whose": was["whose"]} if was else c
 
     def decided(self, e: threadlog.Event) -> None:
         self.decisions.append(e)
@@ -433,7 +478,9 @@ class _Lines:
         ask, result = e.get("ask"), e.get("result")
         if ask and e.get("commit") and not result:  # one that closes or answers its ask ties no commit to it
             self.commits.decide(e["commit"], ask)
-        if ask and not result:
+        if ask and e.get("pr") and not result:  # its PR stands for its commits: it says what was done, not changed
+            self.by_pr[ask] = e["pr"]
+        elif ask and not result:
             self.changed[ask] = e
         elif ask and result:
             (self.closed if result in NOT_DONE else self.answered).setdefault(ask, e)
@@ -468,6 +515,15 @@ class _Lines:
             self.reading.setdefault((e["agent"] or "", e["plan"]), e)
         else:
             self.reads.append(e)
+
+    def on_github(self, e: threadlog.Event) -> None:
+        """A `pr` line (the PR merged in, and its page) or a `reviewed` one (a PR's review comments, the last kept)."""
+        if e["kind"] == "reviewed":
+            self.reviewed[e["number"]] = e.get("comments", [])
+        else:
+            self.merged_in = e.get("number") if e.get("merged") else self.merged_in
+            self.pr_url = e.get("url") or self.pr_url
+            self.prs[e["number"]] = self.prs.get(e["number"]) or e.get("url")
 
     def take(self, e: threadlog.Event) -> None:
         self.place += 1
@@ -505,15 +561,20 @@ class _Lines:
             self.ran(e)
         elif kind == "commit" and e.get("sha"):
             self.commits.take(e, self.place)
-        elif kind == "pr" and e.get("merged"):
-            self.merged_in = e.get("number")
+        elif kind in ("pr", "reviewed"):
+            self.on_github(e)
         elif kind in ("reading", "read"):
             self.looked(e)
         elif kind == "grown":
             self.grown = True
 
 
-def fold(events: Iterable[threadlog.Event]) -> Record:
+def fold(
+    events: Iterable[threadlog.Event],
+    files: Optional[Files] = None,
+    heads: Optional[Heads] = None,
+    ancestry: Optional[Ancestry] = None,
+) -> Record:
     """A thread's Record from its log's lines, in one pass in the order given: the log's own, top to bottom. Earlier
     and later below are places in that pass, never a line's `n`. An ask is:
 
@@ -541,10 +602,25 @@ def fold(events: Iterable[threadlog.Event]) -> Record:
     A moved thread starts from its `moved` line: each of its asks done if the old list ticked it, else todo, until a
     later line names it (moved_in, names); its checks' results count as made at the move, so a later commit that
     names the ask makes them rerun. Until the thread is sized a fix or a change, a moved ask needs no plan, nor a
-    follow-up the person took into its steps, as the old thread had none of the record's: nothing holds it before its first edit, and a commit and its checks do it."""
+    follow-up the person took into its steps, as the old thread had none of the record's: nothing holds it before its first edit, and a commit and its checks do it.
+
+    files: each commit's changed files by its ID, for a check whose run names a file (run_file): one the thread's own
+    commits deleted last is failed, as it can no longer run; one they changed is marked changed. By default read from
+    git in the ticked repos of the projects its commit lines name (commit_files), so every caller's record says the
+    same; a test gives its own. heads: an open PR's head and its jobs, by the PR's address, for a CI check (_by_ci); by
+    default GitHub's last answers as the app keeps them (cistate.pr_heads), the same way. ancestry: whether one commit
+    is in another, by default git's in the same repos (commit_ancestry)."""
     log = _Lines()
+    projects: set[str] = set()  # the projects its commits were made in, by key: where the default files are read
     for e in events:
         log.take(e)
+        if e.get("kind") == "commit" and e.get("repo"):
+            projects.add(str(e.get("repo")))
+    import base, cistate
+
+    files = commit_files(base.data_home(), projects) if files is None else files
+    heads = cistate.pr_heads(base.data_home()) if heads is None else heads
+    ancestry = commit_ancestry(base.data_home(), projects) if ancestry is None else ancestry
     kept, by_ask, undecided = log.commits.now(log.asks)
     checks: list[Check] = []
     held: dict[str, list[Check]] = {}  # each ask's checks that hold it
@@ -552,7 +628,10 @@ def fold(events: Iterable[threadlog.Event]) -> Record:
         stands = log.results.get(cid)
         c: threadlog.PlanCheck | threadlog.MovedCheck = log.checks.get(cid) or log.moved_checks[cid]
         changed = max((at for at, _ in by_ask.get(c.get("ask") or "", [])), default=0)
-        check = _check(c, stands[-1] if stands else None, cid in log.closed, changed, log.makers)
+        check = _check(c, stands or [], cid in log.closed, changed, log.makers)
+        if files is not None:
+            _by_commits(check, kept, files)
+        _by_ci(check, heads, log.pr_url, kept, ancestry)
         was = log.moved_checks.get(cid)
         if was:  # a moved check's day, and what went wrong while its result is the move's
             check["until"] = was.get("until")
@@ -610,6 +689,10 @@ def fold(events: Iterable[threadlog.Event]) -> Record:
         "doc": m.get("doc"),
         "plan_open": m.get("plan_open", []),
         "merged_in": log.merged_in,
+        "pr_url": log.pr_url,
+        "prs": list(log.prs),
+        "ci_jobs": ci_jobs(heads(log.pr_url) if log.pr_url else None, kept, ancestry),
+        "reviews": log.reviewed,
         "dropped_lines": [
             {"at": at, "text": t, "decided": at in log.lines_decided} for at, t in enumerate(m.get("dropped_lines", []))
         ],
@@ -632,29 +715,47 @@ def _follow_up(log: _Lines, m: threadlog.Moved) -> list[FollowUp]:
 
 def _check(
     c: threadlog.PlanCheck | threadlog.MovedCheck,
-    last: tuple[int, threadlog.Event] | None,
+    stands: list[tuple[int, threadlog.Event]],
     closed: bool,
     changed: int,
     makers: Mapping[int, str],
 ) -> Check:
-    """A saved check with the last of its results that stands (its place in the log, its line), None for none.
+    """A saved check with its results that stand (each its place in the log and its line), the last its own.
     changed: the place of the line that last changed its ask's commits, 0 for none. makers: who made each result, by
-    its line's `n`, for a carried result's run."""
-    at, r = last if last else (0, None)
+    its line's `n`, for a carried result's run. Flaky when, on the commit its last result ran on, a pass and a fail both
+    stand, each run with no uncommitted changes, so both ran on that commit's files alone; its state is still its last
+    result's, since what changed between the two may be outside git (a program installed, a server started). A run
+    with changes ran on other files, and a fail keeps no record of which (check_runs), so it is never compared; a
+    result on another commit is another test."""
+    at, r = stands[-1] if stands else (0, None)
     carried = r.get("carried_from") if r else None
     passed = r.get("passed") if r else None
     stale = r is not None and (at < changed or (passed is True and r.get("dirty", False)))
+    sha = r.get("sha") if r else None
+    clean = {e.get("passed") for _, e in stands if sha and e.get("sha") == sha and not e.get("dirty")}
+    flaky = clean == {True, False}
     state: kinds.CheckState = (
         "closed" if closed else "todo" if r is None else "rerun" if stale else "passed" if passed else "failed"
     )
+    # a moved check has no way or run, nor a plan's from before they were asked: an agent's reads as a command, none said
+    agents = c["whose"] == "agent"
+    way = WAYS.get(_said(c.get("way")), "command")
+    run = c.get("run")
     return {
         "id": c["id"],
         "ask": c.get("ask"),
         "text": c["text"],
         "whose": c["whose"],
+        "way": way if agents else None,
+        "run": run if agents and isinstance(run, str) and run else None,
+        "plain": c.get("plain") is True,
         "state": state,
         "passed": passed,
         "stale": stale,
+        "flaky": flaky,
+        "changed": False,
+        "jobs": None,
+        "url": None,
         "by": (makers.get(carried, r["by"]) if carried is not None else r["by"]) if r else None,
         "sha": r.get("sha") if r else None,
         "dirty": r.get("dirty", False) if r else False,
@@ -668,6 +769,170 @@ def _check(
     }
 
 
+def run_file(run: Optional[str]) -> Optional[str]:
+    """The file a check's run names, from the repo's top: a test ID's (tests/test_x.py::test_y) or a bare path's;
+    None for a CI job's name or a command (words with a space, or no file extension)."""
+    import os
+
+    f = (run or "").partition("::")[0]
+    return os.path.normpath(f) if f and not any(ch.isspace() for ch in run or "") and os.path.splitext(f)[1] else None
+
+
+def _by_commits(check: Check, commits: list[Commit], files: Files) -> None:
+    """check failed when the last of the thread's own commits (not one brought in) that touched its run's file
+    deleted it, and marked changed when one changed it; a commit whose files can't be read says nothing."""
+    f = run_file(check["run"])
+    if f is None:
+        return
+    said = [got[f] for got in (files(c["sha"]) for c in commits if not c["brought"]) if got and f in got]
+    if said and said[-1] == "D" and check["state"] != "closed":
+        check["state"], check["passed"], check["stale"] = "failed", False, False  # its last result no longer stands
+    check["changed"] = bool(said) and said[-1] != "D"
+
+
+def _by_ci(check: Check, heads: Heads, url: Optional[str], commits: list[Commit], ancestry: Ancestry) -> None:
+    """A CI check's result from its PR's head commit and that commit's jobs (heads, cistate.jobs), matched by the job's
+    name as GitHub reports it: passed or failed, and rerun when the thread's last commit isn't in the head (_current),
+    so the result is older than its work; left as it was when git can't tell. A name the head's whole answer doesn't
+    report (ci_jobs) leaves the check as it was and lists the names it does (jobs), so the agent can fix its run (its
+    plan's line: not_reported). A result keeps its job's page (url), so the Work tab links to it. No PR read:
+    nothing."""
+    got = heads(url) if url and WAYS.get(_said(check["way"])) == "ci" else None  # the way as its closed set reads
+    if got is None or check["state"] == "closed":
+        return
+    head, jobs, links = got
+    word, known = jobs.get(check["run"] or ""), ci_jobs(got, commits, ancestry)
+    check["jobs"] = known if word is None else None
+    current = _current(head, commits, ancestry)
+    if word not in ("passing", "failing") or current is None:
+        return
+    passed = word == "passing"
+    state: kinds.CheckState = "passed" if current and passed else "failed" if current else "rerun"
+    check.update({"state": state, "passed": passed, "stale": not current, "flaky": False, "sha": head, "dirty": False})
+    check["url"] = links.get(check["run"] or "")
+    check.update({"files": [], "by": None, "carried_from": None, "n": None, "at": None, "agent": None})
+
+
+def _current(head: str, commits: list[Commit], ancestry: Ancestry) -> Optional[bool]:
+    """Whether a result on a PR's head counts for the thread's work: its last logged commit is the head or in it
+    (ancestry, by ID), so a merge of main or a rebase onto it the log never saw still counts. True with no commit
+    logged; None when git can't tell."""
+    return True if not commits or commits[-1]["sha"] == head else ancestry(commits[-1]["sha"], head)
+
+
+def ci_jobs(
+    got: Optional[tuple[str, Mapping[str, str], Mapping[str, str]]], commits: list[Commit], ancestry: Ancestry
+) -> Optional[list[str]]:
+    """The job names a CI check's run must be one of: the ones its PR's head reports (got: heads'), when that answer
+    is whole, no job still queued, running or waiting to report (UNFINISHED), and is for the thread's current work
+    (_current). None otherwise, when a later job could still be the one named. The record (_by_ci) and save_plan
+    (_check_way) both decide by it, so a name one lets through the other never refuses."""
+    if got is None or _current(got[0], commits, ancestry) is not True:
+        return None
+    return None if set(got[1].values()) & UNFINISHED else sorted(got[1]) or None
+
+
+UNFINISHED = frozenset({"running", "waiting"})  # cistate.ci_state's words for a job not yet passed or failed
+
+
+def not_reported(check: Check) -> Optional[str]:
+    """The line a CI check whose job its PR's head doesn't report gets in its plan and in save_plan's answer, with the
+    names it does, so the agent can fix its run."""
+    return f"Not reported by CI; it reports: {', '.join(check['jobs'])}" if check["jobs"] else None
+
+
+# each commit's files and what it did to each (git's letter: A, M, D, T), by its ID: a commit never changes
+_FILES: dict[str, dict[str, str]] = {}
+
+
+def commit_files(home: str, keys: Iterable[str]) -> Files:
+    """A reader of a commit's changed files by its ID, asked of git in each repo of the projects keys that the person
+    ticked (places.json, as the last build wrote it): the one that has the commit answers. None when none does, and
+    nothing is read for no project."""
+    keys = frozenset(keys)
+    import os, subprocess
+    import flags, reads
+
+    where: list[list[str]] = []  # read once, at the first commit asked
+    unread: set[str] = set()  # commits no folder answered: one fold asks for each commit once per check, git once
+
+    def read(sha: str) -> Optional[Mapping[str, str]]:
+        if sha in _FILES:
+            return _FILES[sha]
+        if sha in unread:
+            return None
+        if not where:
+            where.append(_folders(home, keys))
+        for folder in where[0]:
+            argv = [flags.program("git"), "-C", folder, "diff-tree", "--no-commit-id", "--name-status", "-z", "-r"]
+            try:
+                r = reads.run_captured([*argv, "--root", sha], "chat-tracking", timeout=3)
+            except (OSError, subprocess.SubprocessError):  # git gone, or too slow: unread
+                continue
+            if not r.returncode:
+                parts = r.stdout.split("\0")  # each file's letter, then its name: no renames, as -M isn't given
+                _FILES[sha] = {os.path.normpath(p): s[:1] for s, p in zip(parts[0::2], parts[1::2]) if s and p}
+                return _FILES[sha]
+        unread.add(sha)
+        return None
+
+    return read
+
+
+def _folders(home: str, keys: frozenset[str]) -> list[str]:
+    """The repos of the projects keys that the person ticked (places.json, as the last build wrote it): where a
+    thread's commits are asked of git. None for no project."""
+    import json, os
+    import flags, own
+
+    if not keys:
+        return []
+    try:
+        with own.open_text(os.path.join(home, "places.json")) as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):  # no build yet, or mid-write: no folder to ask
+        return []
+    repos = got.get("repos") if isinstance(got, dict) else None
+    return [
+        str(r["path"])
+        for r in repos or []
+        if isinstance(r, dict) and r.get("company") in keys and r.get("path")
+        if flags.ticked(str(r["path"]), "chat-tracking")
+    ]
+
+
+# whether one commit is in another, by their IDs (commit_ancestry): a commit and its history never change
+_ANCESTRY: dict[tuple[str, str], bool] = {}
+
+
+def commit_ancestry(home: str, keys: Iterable[str]) -> Ancestry:
+    """A reader of whether commit old is new or in its history (`git merge-base --is-ancestor`), asked in the ticked
+    repos of the projects keys (_folders): the first that has both answers, each pair once. None when none does."""
+    keys = frozenset(keys)
+    import subprocess
+    import flags, reads
+
+    where: list[list[str]] = []  # read once, at the first pair asked
+
+    def read(old: str, new: str) -> Optional[bool]:
+        if (old, new) in _ANCESTRY:
+            return _ANCESTRY[(old, new)]
+        if not where:
+            where.append(_folders(home, keys))
+        for folder in where[0]:
+            argv = [flags.program("git"), "-C", folder, "merge-base", "--is-ancestor", old, new]
+            try:
+                r = reads.run_captured(argv, "chat-tracking", timeout=3)
+            except (OSError, subprocess.SubprocessError):  # git gone, or too slow: unread
+                continue
+            if r.returncode in (0, 1):  # 128: a commit this repo hasn't got
+                _ANCESTRY[(old, new)] = not r.returncode
+                return _ANCESTRY[(old, new)]
+        return None
+
+    return read
+
+
 def _answered(log: _Lines, e: threadlog.Event) -> bool:
     """Whether ask line e is done by a decision, never a commit, and so never planned: a question's ask (its thread
     sized a question, also one sized again after its asks were saved) or a Research one."""
@@ -676,13 +941,14 @@ def _answered(log: _Lines, e: threadlog.Event) -> bool:
 
 def _ask(log: _Lines, i: str, shas: list[str], held: list[Check]) -> Ask:
     """Ask i (its last `ask` line) with its state, as fold's words say. shas: its commits; held: the checks that
-    hold it."""
-    e, by, why = log.asks[i], log.closed.get(i), log.changed.get(i)
+    hold it. A PR of the thread's own that a decision says did its work counts as its commits (Ask.pr)."""
+    e, by, why, pr = log.asks[i], log.closed.get(i), log.changed.get(i), log.by_pr.get(i)
+    made = bool(shas) or pr is not None
     was = log.moved_asks.get(i)
     # a plan names it, or the thread needs none (a moved ask of a thread not sized since included: fold's words)
     planned = i in log.planned or not log.needs_plan()
     started = i in log.started
-    state: kinds.AskState = "progress" if started or shas else "todo"
+    state: kinds.AskState = "progress" if started or made else "todo"
     answered = _answered(log, e)
     ignored = log.sized.get("ignored")
     passed = all(c["state"] in ("passed", "rerun") for c in held)
@@ -692,12 +958,13 @@ def _ask(log: _Lines, i: str, shas: list[str], held: list[Check]) -> Ask:
     elif answered:
         by = log.answered.get(i)
         state = "done" if by else state
-    elif (held if ignored else shas and planned) and passed:
+    elif (held if ignored else made and planned) and passed:
         state = "rerun" if any(c["stale"] for c in held) else "done"
-    waits = state == "progress" and not (answered or ignored or shas) and planned and passed
+    waits = state == "progress" and not (answered or ignored or made) and planned and passed
     out: Ask = {
         "id": i,
         "text": e["text"],
+        "plain": e.get("plain") is True,
         "type": e.get("type"),
         "state": state,
         "started": started,
@@ -705,6 +972,7 @@ def _ask(log: _Lines, i: str, shas: list[str], held: list[Check]) -> Ask:
         "last_change": change,
         "needs_commit": waits,
         "commits": shas,
+        "pr": {"number": pr, "url": log.prs.get(pr)} if pr is not None else None,
         "result": by.get("result") if by else None,
         "why": by.get("why") if by else None,
         "decision": by.get("id") if by else None,
@@ -745,7 +1013,7 @@ TAKES: dict[str, dict[str, tuple[str, ...]]] = {
     "save_plan": {
         "": tuple(_PLAN.split()),
         "asks": ("before", "after", "where", "not_when", "folders"),
-        "checks": ("id", "ask", "text", "whose"),
+        "checks": ("id", "ask", "text", "whose", "way", "run"),
         "decisions": ("id", "picked", "why"),
         "turned_down": ("way", "why"),
         "risks": ("id", "text", "check"),
@@ -859,6 +1127,70 @@ def _named(
     return named
 
 
+# code in a line a person reads (standards/docs.md's copy brief): a backtick, a path or a file's name. A path is a
+# word with a / that ends in a file's ending (`tools/stage.py`) or has two (`web/app/page`), so `and/or`, `5/5` and
+# `shaba.sh/security` are words; a file's name counts only when the thread's repo has that file (Facts' `file`), so
+# `Next.js` and `shaba.sh` are words too. A check's `run` is where code goes, and is never read for it
+TICKS = re.compile(r"`[^`]*`?")  # a backtick's span, to its closing one or the line's end
+EDGES = "()[]{}<>,;:!?\"'"  # what may stand around a file's name in a line: `(lift.swift + plantdeck.py)`
+# an agent's check's way as given, read only when it's one of them (kinds.CHECK_WAYS)
+WAYS: dict[str, kinds.CheckWay] = {w: w for w in kinds.CHECK_WAYS}
+
+
+def _path(word: str, folder: Callable[[str], bool]) -> bool:
+    """Whether a word of a line is a path: one that starts at a folder (`./`, `~/`, `/`), or whose parts between
+    slashes, none empty (a web address has `//`), end in a file's ending that starts with a letter (`stage.py`,
+    never `2.5`) or start at a folder the repo has (`web/app`), so `read/write/delete` and `12/3/2026` are words.
+    folder: whether the thread's repo has a folder of that name at its top."""
+    w = word.strip(EDGES).rstrip(".")
+    parts = w.split("/")
+    if len(parts) < 2:
+        return False
+    if w.startswith(("./", "~/", "/")):
+        return bool(parts[-1])
+    end = parts[-1].rpartition(".")
+    return all(parts) and ((bool(end[0]) and end[2][:1].isalpha()) or folder(parts[0]))
+
+
+JOINERS = ("+", "&", "and", "/", "")  # a word that only joins two others, left with nothing after it once code is out
+
+
+def _plain_words(name: str, text: str, how: str, facts: Facts) -> list[str]:
+    """A line a person reads that holds code, refused with the rule and the line without it, which ends on no joiner
+    left without its other half (`Plant tools`, never `Plant tools +`). how: where the code goes instead, said after
+    the rule. facts: the files and folders the thread's repo has."""
+    words = TICKS.sub("", text).split()
+    paths = [w for w in words if _path(w, facts["folder"])]
+    named = [w for w in words if "." in w.strip(EDGES + ".") and w not in paths and facts["file"](w.strip(EDGES + "."))]
+    marks = [m for m, hit in (("a backtick", "`" in text), ("a path", paths), ("a file name", named)) if hit]
+    if not marks:
+        return []
+    kept = [w for w in words if w not in paths and w not in named]  # each code's word
+    left = re.sub(r"\(\s*\)", "", " ".join(kept)).split()
+    while left and left[-1].strip(EDGES + "-") in JOINERS:
+        left.pop()
+    bare = " ".join(left).strip(" ,;:-")
+    fix = f', as "{bare}"' if bare else ""
+    return [f"{name} holds {_one_of(tuple(marks))}: write what a person sees, with no code or file names{fix}{how}"]
+
+
+def _names_plain(
+    args: Mapping[str, object], record: Record, asks: list[tuple[str, Mapping[str, object]]], facts: Facts
+) -> list[str]:
+    """save_task's name and short name, each refused for code (_plain_words) only when it renames the thread, and each
+    ask's text it sends when the ask is new or its saved words were read (plain): a saved ask sent by its ID alone is
+    kept as it is, and one saved before these rules (a thread from before sending its asks again) is never read."""
+    out: list[str] = []
+    for f, was in (("task", record["title"]), ("short", record["short"])):
+        if _said(args.get(f)) != (was or ""):
+            out += _plain_words(f, _said(args.get(f)), "", facts)
+    unread = {a["id"] for a in record["asks"] if not a["plain"]}
+    for name, a in asks:
+        if "text" in a and str(a.get("id")) not in unread:
+            out += _plain_words(f"{name}'s text", _said(a.get("text")), "", facts)
+    return out
+
+
 def _lacks(name: str, item: Mapping[str, object], fields: tuple[str, ...]) -> list[str]:
     return [f"{name} has no {f}" for f in fields if not _said(item.get(f))]
 
@@ -887,7 +1219,7 @@ def _task_fields(args: Mapping[str, object]) -> list[str]:
     return out
 
 
-def _task(args: Mapping[str, object], record: Record, out: list[str]) -> None:
+def _task(args: Mapping[str, object], record: Record, facts: Facts, out: list[str]) -> None:
     work, known = args.get("work"), [a["id"] for a in record["asks"]]
     out += _extra("save_task", "", "the call", args)
     if work not in kinds.THREAD_WORKS:
@@ -909,7 +1241,11 @@ def _task(args: Mapping[str, object], record: Record, out: list[str]) -> None:
     if new + len(known) > levers.ASKS_EVER_MAX:
         out.append(f"asks: {new + len(known)} in the thread after this call, {levers.ASKS_EVER_MAX} at most")
     types = ("Research",) if work == "question" else kinds.STEP_KINDS
+    out += _names_plain(args, record, asks, facts)
     for name, a in asks:
+        if a.get("id") in known and "text" not in a:  # a saved ask sent with no text keeps its words
+            out += [f"{name}'s type isn't {_one_of(types)}"] if "type" in a and a.get("type") not in types else []
+            continue
         out += _lacks(name, a, ("text",))
         if len(_said(a.get("text")).split()) > levers.ASK_WORDS_MAX:
             out.append(f"{name} is {len(_said(a.get('text')).split())} words, {levers.ASK_WORDS_MAX} at most")
@@ -948,8 +1284,46 @@ def _plan_ask(rid: str, said: object, needs: tuple[str, ...], facts: Facts, out:
             out.append(f"{rid}'s folder {f} isn't inside the repo")
 
 
+RUN_EXAMPLE = 'as way "test", run "tests/test_export.py::test_csv"'
+
+
+def _check_words(name: str, text: str, facts: Facts) -> list[str]:
+    """A check's text: what to try, starting with the verb, in a few words, with its code in `run`."""
+    n = len(text.split())
+    out = (
+        [f"{name}'s text is {n} words, {levers.CHECK_WORDS_MAX} at most: say what to try, starting with the verb"]
+        if n > levers.CHECK_WORDS_MAX
+        else []
+    )
+    return out + _plain_words(f"{name}'s text", text, ", and put the test or command in run", facts)
+
+
+def _check_way(name: str, c: Mapping[str, object], whose: object, new: bool, jobs: Optional[list[str]]) -> list[str]:
+    """A check's way and run: both on a new agent's check, neither on the person's or the team's; a saved one may say
+    them anew. A check saved before they were asked keeps having neither. A CI check's run is a job the thread's open
+    PR's head reports, when that answer is whole and for its current work (jobs: the record's ci_jobs)."""
+    way, run = c.get("way"), c.get("run")
+    if whose != "agent":
+        return (
+            [f"{name} is {WHOSE[str(whose)]}: way and run are for the agent's checks"]
+            if _given(way) or _given(run)
+            else []
+        )
+    if _given(way) and way not in kinds.CHECK_WAYS:
+        return [f"{name}'s way isn't {_one_of(kinds.CHECK_WAYS)}"]
+    if _given(run) and not isinstance(run, str):
+        return [f"{name}'s run isn't text"]
+    if (new or _given(way) or _given(run)) and not (_given(way) and _said(run)):
+        return [
+            f"{name} needs way and run: way {_one_of(kinds.CHECK_WAYS)}, and run the test's ID, the CI job's name or "
+            f"the command, {RUN_EXAMPLE}"
+        ]
+    refused = jobs and WAYS.get(_said(way)) == "ci" and _said(run) not in jobs
+    return [f"{name}'s run isn't a job its PR's CI reports: {', '.join(jobs or [])}"] if refused else []
+
+
 def _plan_checks(
-    checks: list[tuple[str, Mapping[str, object]]], record: Record, out: list[str]
+    checks: list[tuple[str, Mapping[str, object]]], record: Record, facts: Facts, out: list[str]
 ) -> tuple[dict[str, list[object]], set[str]]:
     """A plan's checks as a call sends them: a new one whole, a saved one (by its ID) reworded and never moved to
     another ask or another's to run. A saved check a call leaves out stays as it is. -> (for each ask, whose each of
@@ -960,24 +1334,36 @@ def _plan_checks(
         if kept["ask"]:  # a moved check tied to no step holds none
             held.setdefault(kept["ask"], []).extend([] if kept["state"] == "closed" else [kept["whose"]])
     for name, c in checks:
-        out += _lacks(name, c, ("text",))
+        was = saved.get(name)
+        out += [] if was and "text" not in c else _lacks(name, c, ("text",))  # by its ID alone: kept as it is
         if kinds.PROBLEM.strip() in _said(c.get("text")):  # a failed Test line is split there (checklist.tests_in)
             out.append(f"{name}'s text can't hold '{kinds.PROBLEM}'")
-        was = saved.get(name)
+        if _said(c.get("text")) and (not was or was["plain"]):  # one saved before these rules is never read
+            out += _check_words(name, _said(c.get("text")), facts)
         if was:
             if any(
                 _given(got) and got != its for got, its in ((c.get("ask"), was["ask"]), (c.get("whose"), was["whose"]))
             ):
                 out.append(f"{name} stays {was['ask']}'s and {WHOSE[was['whose']]}: add a new check instead")
+            out += _check_way(name, c, was["whose"], new=False, jobs=record["ci_jobs"])
             continue
         out += _unknown(c.get("ask"), known, "R", f"{name}'s ask ")
         if c.get("whose") not in kinds.CHECK_WHOSE:
             out.append(f"{name}'s whose isn't {_one_of(kinds.CHECK_WHOSE)}")
+        else:
+            out += _check_way(name, c, c.get("whose"), new=True, jobs=record["ci_jobs"])
         said = (c.get("ask"), c.get("whose"), _said(c.get("text")))
         same = [k["id"] for k in record["checks"] if (k["ask"], k["whose"], k["text"]) == said]
         out += [f"{same[0]} already says this: send its id to reword it"] if same else []
         held.setdefault(_said(c.get("ask")), []).append(c.get("whose"))
     return held, set(held)
+
+
+# the check a refusal shows when an ask has none: one check, naming its ask
+CHECK_EXAMPLE = (
+    'each ask needs a check that names it, e.g. {"ask": "R1", "text": "a report with rows exports as CSV", '
+    '"whose": "agent", "way": "test", "run": "tests/test_export.py::test_csv"}'
+)
 
 
 def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[str]) -> None:
@@ -991,7 +1377,8 @@ def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
     for rid in parts:
         out += _unknown(rid, known, "R")
     notes: list[str] = []  # what its checks lack, said after its asks
-    held, checked = _plan_checks(_named("save_plan", args, "checks", "C", record["ids"]["C"], notes), record, notes)
+    checks = _named("save_plan", args, "checks", "C", record["ids"]["C"], notes)
+    held, checked = _plan_checks(checks, record, facts, notes)
     for a in record["asks"]:
         rid, research = a["id"], a["type"] == "Research"  # a Research ask is answered: no part, no check
         must = a["state"] != "closed" and not research
@@ -1005,6 +1392,7 @@ def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
             out.append(
                 f"{rid} needs a check whose is agent: its files are ignored by git, so no commit can show it done"
             )
+    out += [CHECK_EXAMPLE] if any(x.endswith(" has no check") for x in out) else []
     out += notes
     own: list[str] = []  # the plan's own parts it lacks, a missing standards told where they're named
     _plan_parts(args, record, work, own)
@@ -1078,21 +1466,31 @@ def _start(args: Mapping[str, object], record: Record, out: list[str]) -> None:
 
 
 def _decision_names(args: Mapping[str, object], about: list[str], record: Record) -> list[str]:
-    """What add_decision refuses of the things it names (about): one ask, check or question at most, and a commit
-    only with its ask, no result, and one of the thread's own commits that wasn't brought in."""
+    """What add_decision refuses of the things it names (about): one ask, check or question at most, and one commit
+    or one PR at most, only with its ask and no result: a commit one of the thread's own that wasn't brought in, a PR
+    one its `pr` lines name."""
     out: list[str] = []
-    one = [k for k in about if k != "commit"]  # a commit is named with the ask it counts for
+    one = [k for k in about if k not in ("commit", "pr")]  # each is named with the ask it counts for
     if len(one) > 1:
         out.append(f"{' and '.join(one)} are given: one at most")
-    if "commit" in about and "ask" not in about:
-        out.append("the ask the commit counts for")
-    if "commit" in about and _given(args.get("result")):
-        out.append("result: a decision that names a commit closes nothing, so leave result out")
+    if "commit" in about and "pr" in about:
+        out.append("commit and pr are given: one at most")
+    for k in (k for k in ("commit", "pr") if k in about):
+        if "ask" not in about:
+            out.append(f"the ask the {'commit' if k == 'commit' else 'PR'} counts for")
+        if _given(args.get("result")):
+            out.append(
+                f"result: a decision that names a {'commit' if k == 'commit' else 'PR'} closes nothing, so leave result out"
+            )
     shas = {c["sha"]: c["brought"] for c in record["commits"]}
     have = {"ask": ("R", record["ids"]["R"]), "check": ("C", record["ids"]["C"]), "question": ("Q", record["ids"]["Q"])}
     for k in about:
         if k in have:
             out += _unknown(args.get(k), have[k][1], have[k][0], its=f"the {k}'s ")
+        elif k == "pr":
+            got = args.get(k)
+            if type(got) is not int or got not in record["prs"]:
+                out.append(f"PR {got if type(got) is int else 'number'} isn't one of the thread's PRs")
         elif args.get(k) not in shas:
             out.append(f"commit {_said(args.get(k)) or 'ID'} isn't in the thread's commits")
         elif shas[str(args.get(k))]:
@@ -1140,17 +1538,22 @@ def missing(call: str, args: Mapping[str, object], record: Record, facts: Facts)
 
       save_task     a `work` that isn't one of the three, or another once a plan is saved or an ask has a commit; no
                     asks, more open after the call than levers.ASKS_MAX or more ever than levers.ASKS_EVER_MAX; an
-                    ask with no text, too many words (levers.ASK_WORDS_MAX) or a type that isn't a step's kind
+                    ask with no text (a saved one sent by its ID alone is kept), too many words (levers.ASK_WORDS_MAX) or a type that isn't a step's kind
                     (Research alone, for a question), or whose words start as a person's step (threadlog.yours); a
                     question with no question mark or no pick; no `task`; a
-                    name of the wrong type or longer than its readers take, `repos` that aren't plain folder names
+                    name of the wrong type or longer than its readers take, `repos` that aren't plain folder names.
+                    An ask's text, or a `task` or `short` that renames the thread, that holds code (_plain_words: a
+                    backtick, a path, a file the repo has)
       save_plan     a question's thread. An ask the plan must cover (not closed, not Research) left out, without the
                     parts its kind needs (ASK_NEEDS), or with no check that no decision closed, counting the saved
                     checks the call leaves out, which stay; in a thread of only files git ignores, with none of
                     those the agent's. A folder that isn't a plain path (_plain) inside the repo, or, in a
                     chat started in a folder of repos, doesn't start with one of the thread's repos. A new check with
                     no text, ask or whose, whose words hold kinds.PROBLEM, or that says what a saved one does (the
-                    same ask, whose and words: sent again without its ID it would be a second check); a saved one moved to another ask or another's to run. The plan's own
+                    same ask, whose and words: sent again without its ID it would be a second check); a saved one moved to another ask or another's to run.
+                    A check's text past levers.CHECK_WORDS_MAX words or holding code (a saved check sent by its ID
+                    alone is kept); an agent's new check without
+                    its way (kinds.CHECK_WAYS) and run, a way or run on another's (_check_way). The plan's own
                     parts its kind needs (PLAN_NEEDS), and for a change a decision, a way turned down and its risks;
                     a decision under the ID of one add_decision made; a risk's check that isn't a saved check; a
                     standard or a docs section that isn't there
@@ -1158,7 +1561,9 @@ def missing(call: str, args: Mapping[str, object], record: Record, facts: Facts)
                     (Record.plan_needed; a Research ask needs none)
       add_decision  no text or why; more than one of an ask, a check and a question; a commit with no ask, with a
                     result, brought in (a merge, a carried commit) or that isn't one of the thread's now, by its
-                    whole sha; an ask or a check a decision already closed or answered; Answered for a check, or for an ask that isn't a question's or Research;
+                    whole sha; a PR with no ask, with a result, with a commit, or that isn't one the thread's
+                    `pr` lines name; an ask or a check a decision already closed or answered; Answered for a check,
+                    or for an ask that isn't a question's or Research;
                     a result that isn't one of the three, or with no ask or check"""
     if call not in CALLS:
         raise ValueError("not one of the helper's calls")
@@ -1171,7 +1576,7 @@ def missing(call: str, args: Mapping[str, object], record: Record, facts: Facts)
         return [NO_ASKS]
     out: list[str] = []
     if call == "save_task":
-        _task(args, record, out)
+        _task(args, record, facts, out)
     elif call == "save_plan":
         _plan(args, record, facts, out)
     elif call == "start_ask":

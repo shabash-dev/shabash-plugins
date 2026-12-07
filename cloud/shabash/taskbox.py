@@ -55,7 +55,7 @@ def day_of(t: object) -> str:
 
 # the lines that are a word of Shabash's own, with nothing after it: never a task's name (26 Nov: a file holding only
 # `id: …` and `ignored` named its task "ignored"). own_word is the one place that says what such a line is
-OWN_WORDS = ("ignored", "park", "close", "up next")
+OWN_WORDS = ("ignored", "not ignored", "park", "close", "up next")
 _MARK = re.compile(r"^\s*(#+|[-*])\s*")  # a heading's or a bullet's mark before a line's words
 
 
@@ -146,7 +146,8 @@ def parse(text: object) -> TookMark | None:
     (Robin, 12 Oct: "move it back to the backlog with retaining the data it has"); "until": with `park`, a line
     `until: 2026-11-12`, the day before which it isn't offered. "short": a line `short: Sending limits`, the task's name
     in a few words for rows, pills and the status line (Robin, 16 Oct); without one, they show the full name. "ignored": a
-    line `ignored`, the work only changes files git ignores (Robin, 13 Nov): its row gets no branch or PR."""
+    line `ignored`, the work only changes files git ignores (Robin, 13 Nov): its row gets no branch or PR; False for a
+    line `not ignored`, which takes that back."""
     import kinds, levers  # beside this file in the hooks, and top-level modules in the engine
 
     todo: list[dict[str, str | bool]] = []
@@ -183,8 +184,10 @@ def parse(text: object) -> TookMark | None:
             task = plain(_MARK.sub("", line), 120)
     if not task:
         return None
-    # a line `ignored` after the task's name: its work only changes files git ignores
-    ignored = any(own_word(x) == "ignored" for x in str(text or "").splitlines()[1:])
+    # a line `ignored` after the task's name: its work only changes files git ignores; `not ignored` takes that back
+    # for a task named so before that turned out to change a tracked file (the start note's words, chat_branch)
+    words = {own_word(x) for x in str(text or "").splitlines()[1:]}
+    ignored = True if "ignored" in words else False if "not ignored" in words else None
     note = _note(task, said, later, ignored, text, day, repos, route)
     if todo:
         note["todo"] = todo
@@ -200,7 +203,7 @@ def _note(
     task: str,
     said: dict[str, str],
     later: bool,
-    ignored: bool,
+    ignored: bool | None,
     text: object,
     after: str,
     repos: list[str],
@@ -223,8 +226,8 @@ def _note(
         note["follows"] = said["follows"]
     if later:
         note["later"] = True
-    if ignored:
-        note["ignored"] = True
+    if ignored is not None:
+        note["ignored"] = ignored
     if after:
         note["after"] = after
     if park:

@@ -14,8 +14,11 @@ if TYPE_CHECKING:
 def ran(_e: Mapping[str, object]) -> bool | None:
     """Whether the shell step this hook event reports passed: never said. Codex's hooks (learn.chatgpt.com/docs/hooks,
     read 2026-11-27) have no event for a failed step, PostToolUse "also runs after commands that exit with a non-zero
-    status", and no field of its input is documented to tell the two apart. So no check's result is recorded from
-    Codex (check_runs) until tools/hook_probe.py, run in Codex, shows a field that does (docs/SETTINGS.md §4.9)."""
+    status", and no field of its input is documented to tell the two apart. Tried on 2026-12-06 with codex exec
+    0.174.0 (tools/hook_probe.py; docs/SETTINGS.md §4.9): a step that exits non-zero comes as PostToolUse, tool_name `Bash`,
+    the same as one that exits 0, its tool_response the step's output as a string and no exit code, and no
+    PostToolUseFailure comes. Telling the two apart from what the step printed would be a guess, so no check's result
+    is recorded from Codex (check_runs) until its hooks give an exit code."""
     return None
 
 

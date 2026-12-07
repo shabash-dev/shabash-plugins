@@ -303,7 +303,7 @@ HAND_TASK = "Don't commit, push, or create or switch branches: the person does g
 # "Merge #<n>? I'd say yes"
 SETTINGS_YES = "The git steps these Settings let you take are the person's yes already: take them without asking."
 TEST_LINES = (
-    "Write each check of the work under a `## Testing` heading below the steps, not as a step: `Test: <what to try, "
+    "Write each check of the work indented under the step it checks, not as a step of its own: `Test: <what to try, "
     "and where>` for one {who} can do on this Mac, `Test (you): …` for one only the person can (their accounts or "
     "keys, their eye on how it looks or reads), `Test (team): …` for a teammate's, and `Test (over time, until "
     "YYYY-MM-DD): …` for one that takes a while of use. They're tried in review, on the PR. Anything else that has to "
@@ -493,7 +493,7 @@ def one_commit(
 ) -> str:
     """The rule for a task's list and its git, in the words of the person's level in this repo (root None: Claude
     Code's own settings only): the list is the work alone (work_only), Claude commits each piece on its branch unless
-    the person does git (HAND_TASK), and checks go under Testing (TEST_LINES), said to this agent (None: Claude Code).
+    the person does git (HAND_TASK), and each step's checks go under it (TEST_LINES), said to this agent (None: Claude Code).
     project: the repo's, where the caller knows it: in a repo with no GitHub (on_github) its branch is merged here
     (no_remote_finish), never pushed or opened as a PR. c: the repo's choices where the caller has them (who_level)."""
     lv = who_level(root, c)[0]

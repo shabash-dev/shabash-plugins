@@ -194,13 +194,25 @@ SHABASH_LINE_CHARS = 110
 # A thread's list: Claude keeps this many steps, the git step last (the jobs and notes Claude is given say so, and a
 # list Shabash's AI drafts is cut to the most).
 STEPS_MIN, STEPS_MAX = 3, 7
-# A step is one short line, its outcome in about ten words; its detail goes in the thread's spec (Robin, 1 Nov): the
+# A step is one short line, its outcome in about ten words, verb first (Robin, 4 Dec); its detail goes in the thread's spec (Robin, 1 Nov): the
 # notes that ask for a list say so.
 STEP_WORDS_MAX = 12
 # A typed thread's asks (threadrecord.missing; docs/THREAD-RECORD.md step 3): a save_task that would leave more asks open
 # than this, or an ask of more words, is refused, so a thread stays one piece of work and an ask one short line
 ASKS_MAX = 12
 ASK_WORDS_MAX = 10
+# How each line a teammate scans in the Work tab is written (standards/docs.md's copy brief says these, Robin, 3 Dec):
+# a check's text, what to try, verb first, is refused past CHECK_WORDS_MAX (threadrecord.missing); the others
+# are told only, since a name or a reason over by a word is still readable
+CHECK_WORDS_MAX = 10
+NAME_WORDS_MAX = 10  # a thread's name
+WHY_WORDS_MAX = 12  # a step's why line
+COMMIT_WORDS_MAX = 10  # a commit's subject
+# a commit of at most this many files has its lines added and removed counted when it's stamped (rewrites.counted;
+# Robin, 4 Dec); git takes about 0.08 ms a file, so 200 keeps the commit hook inside its budget (ENGINEERING.md §5)
+# where 500 held it past (tests/test_speed_budgets). A step with a commit of more shows no lines
+LINES_COUNTED_FILES_AT_MOST = 200
+PR_TITLE_WORDS_MAX = 10  # a PR's title
 # the most asks a thread ever has, done and closed ones counted: the spec's and plan's part numbers (S12, P12) are read
 # as two digits
 ASKS_EVER_MAX = 99

@@ -14,6 +14,11 @@ and a commit touches an ask only through a folder of the commit's own repo.
            never outside, since bringing the default branch in isn't work outside the plan, and the record never asks
            which ask it counts for (threadrecord.fold's undecided)
 
+  added    the lines it added and removed, from `git diff-tree --numstat` (Robin, 4 Dec: trust rule 1), a binary
+  removed  file's counted as none, as git counts none; never for a merge, which git gives no lines for against one
+           parent, nor for one of more files than are counted (rewrites.counted). A rebase's copy is counted again
+           when it's stamped (rewrites.stamp_copies), since a conflict resolved on the way can change it
+
 A commit line the log missed (its lock held, a full disk) is written from the stamp at the thread's next log write
 (made_good), so an ask whose check passed before that commit reads re-run, never done on the older result.
 
@@ -78,26 +83,45 @@ def fields(home: str, tid: str | None, sid: str, folder: str | None, sha: str, c
     top = (_git(folder, "rev-parse", "--show-toplevel") or "").strip()
     if parents is None or raw is None or not top:
         return {}, None
-    if carried or len(parents.split()) > 2:
+    if len(parents.split()) > 2:
         return {"outside": False, "brought": True}, None
+    import rewrites
+
+    changed, gitlink = _files(raw)
+    got = rewrites.counted(folder, sha, len(changed))
+    lines: threadlog.Event = {"added": got[0], "removed": got[1]} if got else {}
+    if carried:
+        return {"outside": False, "brought": True, **lines}, None
     record = threadrecord.fold(events)
     said = {ask: part.get("folders", []) for ask, part in ((record["plan"] or {}).get("asks", {})).items()}
     several = len(record["repos"]) > 1
     declared = {
         ask: [h for h in (_here(f, top, several) for f in among) if h is not None] for ask, among in said.items()
     }
-    changed, gitlink = _files(raw)
     hit = {ask for ask, among in declared.items() if any(_within(n, f) for n in changed for f in among)}
     covered = [f for among in declared.values() for f in among]
     started = [e["ask"] for e in events if e["kind"] == "started" and e.get("sid") == sid]
     out: threadlog.Event = {
         "touches": sorted(hit, key=lambda i: threadlog.number(i, "R") or 0),
         "outside": any(said.values()) and any(not any(_within(n, f) for f in covered) for n in changed),
+        **lines,
     }
     if started:
         out["ask"] = started[-1]
     one = parents.split()[1:]
     return out, ((top, one[0], changed, not gitlink) if one else None)
+
+
+def unstarted(events: list[threadlog.Event]) -> list[str]:
+    """The asks of a typed thread (its log's events), in order, while none is started yet: each still to do, none
+    started, with a commit, ticked or closed. Then a commit would name no ask (fields), so the hook before it holds it
+    until one is started (before_tool._step_first). [] for an old thread, one with no asks, and a thread of only files
+    git ignores, whose asks are done by their checks with no commit."""
+    record = threadrecord.fold(events)
+    asks = record["asks"]
+    if not record["typed"] or record["ignored"] or any(a["state"] != "todo" or a["started"] for a in asks):
+        return []
+    return [a["id"] for a in asks]
 
 
 def _files(raw: str) -> tuple[list[str], bool]:
@@ -226,6 +250,9 @@ def _line(m: Mapping[str, object]) -> threadlog.Event:
         line["outside"] = outside
     if isinstance(brought, bool):
         line["brought"] = brought
+    import rewrites
+
+    line.update(rewrites.lines_of(m))
     return line
 
 

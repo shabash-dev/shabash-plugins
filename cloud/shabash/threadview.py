@@ -105,8 +105,8 @@ def proof(record: threadrecord.Record) -> Optional[str]:
     on; with none passed, that every step is closed when each is, else that every step is done, with the last commit
     stamped for the thread (asks done by their commits alone: their checks are yours). A moved thread's own Proof
     line is said as it was, and one with none says none, until a check passes after the move or a later line takes up
-    one of its steps. Shabash's own steps never hold it, and a step taken off does until it's agreed
-    (threadrecord.holding). None while one holds."""
+    one of its steps; an ignored one with no commit has nothing to commit, and says so. Shabash's own steps never
+    hold it, and a step taken off does until it's agreed (threadrecord.holding). None while one holds."""
     import threadrecord
 
     asks, commits = record["asks"], record["commits"]
@@ -115,9 +115,12 @@ def proof(record: threadrecord.Record) -> Optional[str]:
     # takes up one of its steps: a step ticked on the old list was done by no commit and no decision of the record's
     untouched = all(c["n"] == record["moved"] for c in passed)
     if record["moved"] is not None and untouched and (record["proof"] or all(a["moved"] for a in asks)):
-        return base.plain(record["proof"]) or None
+        if record["proof"] or not record["ignored"] or commits:  # its commits may be on no branch that merged
+            return base.plain(record["proof"]) or None
     if not asks or any(threadrecord.holding(a) for a in asks):  # a moved list with no step has nothing to prove
         return None
+    if record["moved"] is not None and record["ignored"] and not passed and not commits:
+        return "every step done, with nothing to commit"
     if passed:
         last = passed[-1]["sha"]
         count = f"{len(passed)} check{'' if len(passed) == 1 else 's'} passed"
