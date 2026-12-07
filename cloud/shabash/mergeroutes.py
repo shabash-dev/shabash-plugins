@@ -4,11 +4,14 @@ any other way went around all of it. So Claude's other routes to merging a PR, o
 naming the `gh` command to run instead, and the REST call that is checked as that command where gh's GraphQL API is
 blocked (a Claude cloud session; Robin, 6 Dec). A `gh api` call that opens, readies or merges a PR with its fields
 written out never comes here: every hook reads it as the gh command it is (restpr.py, through agentio.normalize), so
-what is refused below is a call that can't be read that way: a PR's number as a placeholder, a body from a file, curl,
-GraphQL and the tools of GitHub's MCP server and T3 Code:
+what is refused below is a call that can't be read that way: a PR's number as a placeholder, a PR opened with a body
+from a file, a call in a loop, an if or a line handed to a shell, curl, GraphQL and the tools of GitHub's MCP server and
+T3 Code:
 
   route                                          refused, run instead
   gh api -X PUT …/pulls/<n>/merge                gh pr merge <n> --merge
+    and a cloud session's …/ccr/auto_merge
+  gh api …/pulls/<n>/ccr/ready_for_review        gh pr ready <n>
   gh api graphql: mergePullRequest,              gh pr merge <the PR's number> --merge
     enablePullRequestAutoMerge
   gh api graphql: markPullRequestReadyForReview  gh pr ready <the PR's number>
@@ -25,13 +28,19 @@ GraphQL and the tools of GitHub's MCP server and T3 Code:
   gh api / curl: POST repos/<o>/<r>/merges,     gh pr create, then gh pr merge
     GraphQL mergeBranch (a branch merged with no PR)
 
-Commands are read with their wrappers off (env, command, sudo), and into what `bash -c` and $(...) run. The command
-named keeps the merge method asked (squash, rebase). A read of the same API (a GET of …/merge, which says whether a PR
-is merged) goes on, and so does a command other than gh api or curl that names a mutation (a grep); a gh api or curl
-call whose text names one is refused even when it only searches for the word. Not read: a GraphQL query from a file
-(-F query=@x, --input), curl to a host other than api.github.com or a URL in a variable, other programs (wget, xh,
-python3 -c). before_tool.held runs this for every such step where the person added the checks-before-merge block
-for the repo (blocks.py; Robin, 3 Dec: none until added), the block a merge's own checks wait under.
+Commands are read with their wrappers off (env, command, sudo), after a shell's own words (do, then, if, !, a case's
+x)), and into what `bash -c`, `bash -lc`, `eval` and $(...) run. A REST call is known by its endpoint, never by text in
+its fields, a GraphQL mutation only in a call to graphql, and a method in a variable counts as one that merges. The
+command named keeps the merge method asked (squash, rebase). A read of the same API (a GET of …/merge, which says
+whether a PR is merged) goes on, and so does a comment, a search or a grep that names a mutation. A call written in
+$(...) or backquotes is refused in quotes too, where no shell runs it (a note that quotes one): the same text in a
+heredoc, or handed to another program, does run. Not read: a GraphQL query from a file (-F query=@x, --input), an
+endpoint whose …/pulls/ is in a variable ($URL/merge), curl to a host other than api.github.com or after its --next,
+curl to GraphQL with a {graphql,x} list or with GitHub's host only in a header, --resolve or --connect-to, other programs
+(wget, xh, python3 -c).
+before_tool.held runs this for every such step where the person added a block for the repo that holds it (blocks.py;
+Robin, 3 Dec: none until added): checks-before-merge for each route above, and for a merge every other block that
+holds a `gh pr merge` (before_tool._routes_held; Robin, 7 Dec).
 """
 
 from __future__ import annotations
@@ -45,8 +54,11 @@ if TYPE_CHECKING:
     from typing import Mapping
     from rulebook import Said
 
-# a PR's merge in GitHub's REST API, its number written out, a placeholder, or in a variable ($N, ${N})
-REST_MERGE = re.compile(r"/pulls/([0-9]+|\{[^}]*\}|:[a-z_]+|\$\{?\w+\}?)/merge\b")
+# the endpoint of one PR's merge, or of a Claude cloud session's auto-merge or mark-ready, its number written any way
+# (4, {n}, :number, $N, and ${URL##*/}, whose / is its own), a redirection joined to its end or not (merge>/dev/null)
+ONE_PR = re.compile(
+    r"/pulls/((?:\$\{[^}]*\}|\$(?!\{)|[^/$])+)/(merge|ccr/auto_merge|ccr/ready_for_review)/?(?:[?<>].*)?$"
+)
 # the flags that make gh api or curl send a body, and so POST: fields, a body file (gh api --input) or curl's data
 BODY_FLAGS = (
     "-f",
@@ -61,8 +73,9 @@ BODY_FLAGS = (
     "--data-urlencode",
     "--json",
 )
-PR_OPEN = re.compile(r"repos/[^/\s]+/[^/\s]+/pulls/?(?=$|[?\s\"'])")  # a PR opened through the REST API (POST)
-BRANCH_MERGE = re.compile(r"repos/[^/\s]+/[^/\s]+/merges\b")  # a branch merged into another with no PR at all
+# a PR opened through the REST API (POST), or a branch merged into another with no PR at all; the repo may be a variable
+REPO_POST = re.compile(r"repos/(?:[^/\s]+/[^/\s]+|\$[^/\s]+)/(pulls|merges)(?:[$`].*|/?(?:[?#<>].*)?)$")
+PATH_END = re.compile(r"[?#<>]")  # what follows an endpoint's path: a query, a fragment, a redirect written beside it
 MERGES = ("mergePullRequest", "enablePullRequestAutoMerge", "mergeBranch")
 READY = "markPullRequestReadyForReview"
 OPEN_REFUSED = (
@@ -111,8 +124,12 @@ def _t3(tool: str, inp: Mapping[str, object]) -> tuple[str, str] | None:
     return None
 
 
-def held(tool: str, inp: Mapping[str, object]) -> tuple[Said, str] | None:
-    """(why this step is refused as a merge, mark-ready or PR opened around `gh`, the line the person sees), or None."""
+EVERY = (MERGED_LINE, READY_LINE, OPENED_LINE)
+
+
+def held(tool: str, inp: Mapping[str, object], routes: tuple[str, ...] = EVERY) -> tuple[Said, str] | None:
+    """(why this step is refused as a merge, mark-ready or PR opened around `gh`, the line the person sees), or None.
+    routes: the lines of those refused here; a step that does another goes on."""
     t3 = _t3(tool, inp) if tool.startswith("mcp__") else None
     if t3:
         got: tuple[str, str] | None = t3
@@ -128,8 +145,8 @@ def held(tool: str, inp: Mapping[str, object]) -> tuple[Said, str] | None:
         )
     else:
         cmd = inp.get("command") if tool == "Bash" else None
-        got = _in(cmd, 0) if isinstance(cmd, str) and ("api" in cmd or "curl" in cmd) else None
-    return (rulebook.held("R-merge-routes", got[0] + REST_TOO[got[1]]), got[1]) if got else None
+        got = _in(cmd, 0, routes) if isinstance(cmd, str) and ("api" in cmd or "curl" in cmd) else None
+    return (rulebook.held("R-merge-routes", got[0] + REST_TOO[got[1]]), got[1]) if got and got[1] in routes else None
 
 
 # the REST call each refusal also names: where gh's GraphQL API is blocked (a Claude cloud session), `gh pr create`,
@@ -145,55 +162,123 @@ REST_TOO = {
 
 
 INSIDE = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")  # a command run inside another's words: $(...) or `...`
+# a shell's own words before the command they run
+BEFORE = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "("}
+WITH_C = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # a shell's short flags with -c among them: -c, -lc, -ec
+# curl's short flags as one word up to -X (those before it take no value), and the method joined to it: -sXPUT
+CURL_X = re.compile(r"-[aBfgGiIjJklLMnNOpqRsSvVZ0-6#]*X(.*)")
 
 
-def _in(cmd: str, depth: int) -> tuple[str, str] | None:
-    """Why a command line is refused, read command by command with wrappers off (cmdwords: env, command, sudo...),
-    and into what `bash -c` runs and what $(...) runs, a few levels deep."""
+def _in(cmd: str, depth: int, routes: tuple[str, ...]) -> tuple[str, str] | None:
+    """Why a command line is refused, for the first call in it that's one of routes (held), read command by command with
+    wrappers off (cmdwords: env, command, sudo...), and into what `bash -c` or `eval` runs and what $(...) runs, a few
+    levels deep."""
     import cmdwords
 
     if depth > 3:
         return None
-    for m in INSIDE.finditer(cmd):
-        why = _in(m.group(1) or m.group(2) or "", depth + 1)
+    # what each $(...) runs, and each text shaped like one, as an apostrophe in a heredoc can hide the first
+    shaped = [m[1] or m[2] or "" for m in INSIDE.finditer(cmd)]
+    for inside in dict.fromkeys([r[2] for r in cmdwords.runs(cmd)] + shaped):
+        why = _in(inside, depth + 1, routes)
         if why:
             return why
-    for words in cmdwords.commands(cmd):
-        inner = cmdwords.shell_c(words)
-        why = _in(inner, depth + 1) if inner is not None else _call(words)
-        if why:
-            return why
+    # the line as it's written, then with each $(...) as one word, so one's own spaces and pipes don't split the call
+    # it's in: both, as a ` in quoted text can pair with a later one and take a command between them out of the second
+    for line in dict.fromkeys((cmd, _outer(cmdwords.without_heredocs(cmd)))):
+        for found in cmdwords.commands(line):
+            words = found
+            if words[0] == "case" and "in" in words:
+                words = words[words.index("in") + 1 :]
+            while words and (words[0] in BEFORE or words[0].endswith(")")):  # x) starts a case's command
+                words = cmdwords.strip(words[1:])
+            inner = _handed(words)
+            why = _in(inner, depth + 1, routes) if inner is not None else _call(words)
+            if why and why[1] in routes:
+                return why
     return None
+
+
+def _outer(cmd: str) -> str:
+    """A command line with each $(...) and `...` in it written as a variable: those it runs, then any text shaped like
+    one, the innermost first."""
+    import cmdwords
+
+    parts, at = [], 0
+    for start, end, _ in cmdwords.runs(cmd):
+        parts.append(cmd[at:start])
+        at = end
+    cmd = "$RUN".join([*parts, cmd[at:]])
+    n = 1
+    while n:
+        cmd, n = INSIDE.subn("$RUN", cmd)
+    return cmd
+
+
+def _handed(words: list[str]) -> str | None:
+    """The command line handed to a shell (`bash -c`, `bash -lc`, `bash -e -c`) or to `eval`, else None."""
+    import cmdwords
+
+    if words[:1] == ["eval"]:
+        return " ".join(words[1:])
+    if not words or words[0].rsplit("/", 1)[-1] not in cmdwords.SHELLS:
+        return None
+    at = next((i for i, w in enumerate(words) if i and WITH_C.fullmatch(w)), None)
+    return None if at is None else next((w for w in words[at + 1 :] if not w.startswith("-")), None)
+
+
+def _may_be_graphql(end: str) -> bool:
+    """Whether an endpoint is graphql, or one whose last part only the shell knows ($EP, https://api.github.com/$P,
+    $(cat ep)), unless it's under repos/."""
+    path = PATH_END.split(end, maxsplit=1)[0].rstrip("/")
+    last = path.rsplit("/", 1)[-1]
+    if last == "graphql":
+        return True
+    known = "$" not in path and "`" not in path
+    return not known and "repos/" not in path and ("$" in last or "`" in last or last.endswith((")", "}")))
 
 
 def _call(words: list[str]) -> tuple[str, str] | None:
     """(why one command, its words, is refused, the person's line): a gh api or curl call that merges a PR, marks it
-    ready or opens one."""
+    ready or opens one, by its endpoints. A merge comes first where one call does more."""
+    import restpr
+
     if len(words) >= 2 and words[0].endswith("gh") and words[1] == "api":
         route, rest = "`gh api` call", words[2:]
+        method, path = restpr.call_parts(rest)[:2]
+        ends = [path]
     elif words and words[0].endswith("curl"):
         route, rest = "curl to GitHub's API", words[1:]
-        if not any("api.github.com" in w for w in rest):
+        method, ends = _curl_method(rest), [w for w in rest if "api.github.com" in w]
+        if not ends:
             return None
     else:
         return None
     text = " ".join(rest)
-    m = REST_MERGE.search(text)
+    ones = [m for m in map(ONE_PR.search, ends) if m]
+    merged = [m for m in ones if m[2] != "ccr/ready_for_review" and restpr.may_be(method, "PUT")]
+    readied = [m for m in ones if m[2] == "ccr/ready_for_review"]
     how = _how(next((w.split("=", 1)[1] for w in rest if w.startswith("merge_method=")), ""))
-    if m and _method(rest) == "PUT":
-        n = m.group(1) if m.group(1).isdigit() else "<number>"
-        return REFUSED.format(verb="merge", route=route, instead=f"gh pr merge {n} {how}"), MERGED_LINE
-    posts = _posts(rest)
-    if PR_OPEN.search(text) and posts or "createPullRequest" in text:
-        return OPEN_REFUSED.format(route=route), OPENED_LINE
-    if BRANCH_MERGE.search(text) and posts:  # gh api and curl post once fields or data are given
+    n = next((m[1] for m in merged or readied if m[1].isdigit()), "<number>")
+    if merged:
+        auto = " --auto" if merged[0][2] == "ccr/auto_merge" else ""
+        return REFUSED.format(verb="merge", route=route, instead=f"gh pr merge {n}{auto} {how}"), MERGED_LINE
+    # its method, else whether it sends a body: a -X GET's fields are its query
+    posts = restpr.may_be(method, "POST") if method else any(sends_body(w) for w in rest)
+    posted = {m[1] for m in map(REPO_POST.search, ends) if m and posts}
+    query = text if any(map(_may_be_graphql, ends)) else ""
+    if "merges" in posted:  # gh api and curl post once fields or data are given
         return (
             REFUSED.format(verb="merge", route=route, instead="gh pr create, then gh pr merge <its number> --merge"),
             MERGED_LINE,
         )
-    if any(x in text for x in MERGES):
+    if any(x in query for x in MERGES):
         return REFUSED.format(verb="merge", route=route, instead=f"gh pr merge <the PR's number> {how}"), MERGED_LINE
-    if READY in text:
+    if readied:
+        return REFUSED.format(verb="ready", route=route, instead=f"gh pr ready {n}"), READY_LINE
+    if "pulls" in posted or "createPullRequest" in query:
+        return OPEN_REFUSED.format(route=route), OPENED_LINE
+    if READY in query:
         return REFUSED.format(verb="ready", route=route, instead="gh pr ready <the PR's number>"), READY_LINE
     return None
 
@@ -211,19 +296,12 @@ def sends_body(word: str) -> bool:
     return len(word) > 2 and (word.startswith("-d") or (word[:2] in ("-f", "-F") and "=" in word))
 
 
-def _posts(words: list[str]) -> bool:
-    """Whether a gh api or curl call POSTs: its method, else whether it sends a body (a -X GET with fields is a read,
-    its fields the query)."""
-    method = _method(words)
-    return method == "POST" if method else any(sends_body(w) for w in words)
-
-
-def _method(words: list[str]) -> str:
-    """The HTTP method a gh api or curl call names (-X, --method, --request), upper case; "" when it names none."""
+def _curl_method(words: list[str]) -> str:
+    """The HTTP method a curl call names (-X, --request, -sXPUT), upper case; "" when it names none."""
     for i, w in enumerate(words):
-        if w in ("-X", "--method", "--request") and i + 1 < len(words):
-            return words[i + 1].upper()
-        for flag in ("--method=", "--request=", "-X"):
-            if w.startswith(flag) and len(w) > len(flag):
-                return w[len(flag) :].upper()
+        short = CURL_X.fullmatch(w)
+        if w == "--request" or short and not short[1]:
+            return words[i + 1].upper() if i + 1 < len(words) else ""
+        if short or w.startswith("--request="):
+            return (short[1] if short else w.split("=", 1)[1]).upper()
     return ""

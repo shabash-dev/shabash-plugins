@@ -61,8 +61,123 @@ def chained(cmd: str) -> bool:
 SUBSTITUTED = re.compile(r"`|\$\(|[<>]\(")
 
 
+def runs(cmd: str) -> list[tuple[int, int, str]]:
+    """Each $(...) and `...` a command line runs, the outermost ones: (where it starts, where it ends, the command line
+    inside it). Its own quotes, parentheses, comments and case patterns are read, so a ) in one doesn't end it; none in
+    single quotes. One that doesn't close is text, and those inside it are given. The line is read once, however many
+    are open: a hook has 5 seconds."""
+    out: list[tuple[int, int, str]] = []
+    opened: list[_Open] = []  # the $(...) and "..." being read, the innermost last
+    i = 0
+    while i < len(cmd):
+        ch, top = cmd[i], opened[-1] if opened else None
+        if top and not top.quoted and ch not in "\\$`\"'":
+            i, closed = top.read(cmd, i)
+            if closed:
+                del out[top.before :]  # those inside it are its own
+                out.append((top.start, i, cmd[top.start + 2 : i - 1]))
+                opened.pop()
+            continue
+        if top and cmd[i : i + 2] != "\\\n":
+            top.in_word()
+        end = _ticks_end(cmd, i) if ch == "`" else 0
+        if end:
+            out.append((i, end, cmd[i + 1 : end - 1]))
+            i = end
+        elif cmd.startswith("$(", i):
+            opened.append(_Open(i, len(out), quoted=False))
+            i += 2
+        elif ch == "'" and not (top and top.quoted):
+            i = cmd.find("'", i + 1) + 1 or len(cmd)
+        else:
+            if ch == '"' and top and top.quoted:
+                opened.pop()
+            elif ch == '"':
+                opened.append(_Open(i, len(out), quoted=True))
+            i += 2 if ch == "\\" else 1
+    return out
+
+
+def _ticks_end(cmd: str, i: int) -> int:
+    """Where the `...` that starts at i ends; 0 when it doesn't."""
+    i += 1
+    while i < len(cmd) and cmd[i] != "`":
+        i += 2 if cmd[i] == "\\" else 1
+    return i + 1 if i < len(cmd) else 0
+
+
+# a shell's own words where a command starts: a case's two, and those a command follows
+OWN = re.compile(r"(?:(case|esac)|do|then|else|elif|if|while|until)(?![^\s;&|()])")
+
+
+class _Open:
+    """A $(...) or "..." that runs is inside of: where it starts, how many runs were found before it, and, for a $(...),
+    its open parentheses and cases and whether the next character starts a word, and that word a command."""
+
+    def __init__(self, start: int, before: int, quoted: bool) -> None:
+        self.start, self.before, self.quoted = start, before, quoted
+        self.parens = self.cases = 0
+        self.fresh = self.command = True
+
+    def in_word(self) -> None:
+        self.command = self.command and not self.fresh
+        self.fresh = False
+
+    def read(self, cmd: str, i: int) -> tuple[int, bool]:
+        """(where to read on from after what's at i, whether it closes this $(...))."""
+        ch = cmd[i]
+        if self.fresh and ch == "#":
+            end = cmd.find("\n", i)
+            return (len(cmd) if end < 0 else end), False
+        if ch == ")" and not self.parens and not self.cases:
+            return i + 1, True
+        if ch in "\n;&|()":
+            # a ) with no ( open ends a case's pattern
+            self.parens = max(0, self.parens + (ch == "(") - (ch == ")"))
+            self.fresh = self.command = True
+            return i + 1, False
+        if ch.isspace():
+            self.command = self.command and self.fresh
+            self.fresh = True
+            return i + 1, False
+        own = OWN.match(cmd, i) if self.fresh and self.command else None
+        if own and own[1]:
+            self.cases = max(0, self.cases + (1 if own[1] == "case" else -1))
+        if own and own[1] or not own and not (self.fresh and ch in "!{"):
+            self.in_word()  # else still fresh: the command is next
+        return own.end() if own else i + 1, False
+
+
+def uncommented(cmd: str) -> str:
+    """A command line without its comments: each from a # that starts a word, outside quotes, to the end of its line. A
+    # inside a word (fix#3, ${URL##*/}) is the word's own, where shlex ends the line at it."""
+    out: list[str] = []
+    q, i = "", 0
+    inside = False  # in a word: an escaped space is the word's own, and a \ at a line's end is nothing
+    while i < len(cmd):
+        ch = cmd[i]
+        if q != "'" and ch == "\\":
+            out.append(cmd[i : i + 2])
+            inside = inside or cmd[i + 1 : i + 2] != "\n"
+            i += 2
+            continue
+        if not q and ch == "#" and not inside:
+            end = cmd.find("\n", i)
+            i = len(cmd) if end < 0 else end
+            continue
+        if ch == q:
+            q = ""
+        elif not q and ch in "'\"":
+            q = ch
+        out.append(ch)
+        inside = bool(q) or ch not in " \t\r\n;&|()"
+        i += 1
+    return "".join(out)
+
+
 def _split(cmd: str) -> tuple[list[list[str]], list[str]]:
     """split's commands, an empty one kept, and what joins each to the next as it's written (`;` for a new line)."""
+    cmd = uncommented(cmd)  # before a new line is written as `;`, where a comment would take the lines after it too
     out: list[list[str]]
     joins: list[str] = []
     text: list[str]
@@ -83,7 +198,7 @@ def _split(cmd: str) -> tuple[list[list[str]], list[str]]:
     for n, line in enumerate(parts or cmd.split("\n")):
         joins += [";"] if n else []
         try:
-            toks = shwords.words(line, ";&|", comments=True)
+            toks = shwords.words(uncommented(line), ";&|")
         except ValueError:  # a quote that doesn't close, or a backslash at the end: split on the operators by hand
             toks = re.sub(r"(;|&&|\|\||\||&)", r" \1 ", line.replace('"', " ").replace("'", " ")).split()
         cur: list[str] = []

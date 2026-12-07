@@ -89,7 +89,7 @@ def _create_words(cmd: str, k: int) -> list[str]:
     """The k-th `gh pr create` in cmd as the shell gives its words, a `"$(cat <<'EOF' …)"` as its text
     (tool_call.inlined); [] for words that don't parse (an open quote), so the size holds. Read only for a create past
     the size: inlined reads to the end of the command from each heredoc that doesn't close."""
-    import shwords, threadgate, tool_call
+    import cmdwords, shwords, threadgate, tool_call
 
     sh = tool_call.shell(tool_call.inlined(cmd))
     run = threadgate.unquoted(sh)  # its heredocs' text is in quotes, blanked here as shell() takes it out of held's
@@ -98,7 +98,7 @@ def _create_words(cmd: str, k: int) -> list[str]:
         return []
     end = COMMAND_END.search(run, m.end())
     try:
-        return shwords.words(sh[m.start() : end.start() if end else len(sh)], comments=True)
+        return shwords.words(cmdwords.uncommented(sh[m.start() : end.start() if end else len(sh)]))
     except ValueError:
         return []
 

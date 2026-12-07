@@ -26,7 +26,8 @@ only the person changes (before_tool refuses Claude's edit of it). Each refusal 
   pr-size              a PR past the team's size with no reason (sizegate.py)
   review-first         gh pr ready or merge before the PR's review (mergegate._unreviewed_hold; Claude Code)
   checks-before-merge  gh pr merge before the PR's checks pass, gh pr ready with one failed, a merge with --admin,
-                       and a merge or mark-ready made around gh (mergegate.py, mergeroutes.py)
+                       and a merge, mark-ready or PR opened around gh (mergegate.py, mergeroutes.py); such a merge
+                       is also refused under each other block here that holds a merge (before_tool._routes_held)
   thread-order         a thread's PR before its list is finished or before the threads before it, and a chat's branch
                        into the default branch before its threads (mergestage.py, sessiongate.py)
   teammate-approves    a team's PR into the default branch before a teammate approves its latest commit
@@ -51,6 +52,8 @@ STEPS = (
     ("merge", ("checks-before-merge", "thread-order", "teammate-approves", "main-checks")),
 )
 IDS = tuple(b for _, ids in STEPS for b in ids)
+# those a merge's stage holds by (mergestage.py), each read for the merge's repo
+MERGE_STAGE = ("who-does-git", "thread-order", "teammate-approves", "main-checks")
 # the level each value of the who-does-git block lets the agent reach, its keys kinds.GIT_WHO_CHOICES in order; "all" also merges into
 # the default branch (mergestage.py), which "pr" leaves for the person's review
 LEVEL: Dict[str, GitLevel] = {"commit": "local", "push": "push", "pr": "pr", "all": "pr"}

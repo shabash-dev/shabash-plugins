@@ -97,7 +97,7 @@ def held(
     import blocks, chat_marks, chat_place, checklist, prmarks, sessiongate
 
     w = chat_place.repo_at(cwd, home) if cwd else None
-    on = {b for b in BLOCKS if blocks.on(w[1], b)} if w else set()
+    on = {b for b in blocks.MERGE_STAGE if blocks.on(w[1], b)} if w else set()
     if not w or not on:
         return None
     p = w[0]
@@ -171,10 +171,6 @@ def held(
     return _as("R-merge-person", person) or (
         _checks_first(e, cwd, named, default or "", head) if "main-checks" in on else None
     )
-
-
-# the blocks a merge's stage holds by (blocks.STEPS), each read here for the merge's repo
-BLOCKS = ("who-does-git", "thread-order", "teammate-approves", "main-checks")
 
 
 # what the one read of the PR asks: its branches, head and description, and for a PR into the default branch GitHub's

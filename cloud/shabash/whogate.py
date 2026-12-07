@@ -21,9 +21,9 @@ press (its subagents too), only in the one turn their first message after the ag
 (openedchats.may_save; Robin, 22 Nov: no git step unless the agent asks and the person says yes; 23 Nov: Back up's
 push). The hook knows that a message came, not what it says: the job's words tell the agent to save only on a yes. A refusal, never a permission rule: no setting changes
 (AGENTS.md rules 3 and 5). Shabash's own notes ask for no step the level refuses (agentwork tells no agent to commit
-where the person does git). before_tool.held runs this for a command that names git or gh; mergeroutes refuses a PR
-opened or merged through the API whatever this switch says, as a merge always meets the person's merge choices
-(mergestage.py).
+where the person does git). before_tool.held runs this for a command that names git or gh; mergeroutes refuses a
+merge through the API that can't be read as `gh pr merge`, under this block too unless its value is all
+(before_tool._routes_held).
 """
 
 from __future__ import annotations

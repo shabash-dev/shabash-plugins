@@ -14,18 +14,18 @@ SPACE = " \t\r\n"  # shlex's whitespace
 QUOTES = "'\""
 
 
-def words(line: str, punct: str = "", comments: bool = False) -> list[str]:
-    """What shlex gives in posix mode with whitespace_split: shlex.split(line) by default, and with punct and comments
-    list(shlex.shlex(line, posix=True, punctuation_chars=punct)). Raises ValueError where shlex does."""
-    return _Reader(line, punct, comments).read()
+def words(line: str, punct: str = "") -> list[str]:
+    """What shlex gives in posix mode with whitespace_split: shlex.split(line) by default, and with punct
+    list(shlex.shlex(line, posix=True, punctuation_chars=punct)), its commenters empty. Raises ValueError where shlex does."""
+    return _Reader(line, punct).read()
 
 
 class _Reader:
     """shlex's states, one method each: " " between words, "a" in a word, "c" in a run of punctuation, a quote in a
     quoted part, "\\" after a backslash. Each takes the next character ("" at the end) and says whether to read on."""
 
-    def __init__(self, line: str, punct: str, comments: bool) -> None:
-        self.line, self.punct, self.comments = line, punct, comments
+    def __init__(self, line: str, punct: str) -> None:
+        self.line, self.punct = line, punct
         self.i = 0
         self.out: list[str] = []
         self.tok: list[str] = []
@@ -54,17 +54,11 @@ class _Reader:
         self.tok.clear()
         self.quoted = False
 
-    def comment(self) -> None:
-        j = self.line.find("\n", self.i)
-        self.i = len(self.line) if j < 0 else j + 1
-
     def space(self, ch: str) -> bool:
         if not ch:
             return False
         if ch in SPACE:
             self.emit()
-        elif self.comments and ch == "#":
-            self.comment()
         elif ch == "\\":
             self.esc_from, self.state = "a", ch
         elif ch in self.punct:
@@ -80,9 +74,7 @@ class _Reader:
     def word(self, ch: str) -> bool:
         if not ch:
             return False
-        if ch in SPACE or self.comments and ch == "#":
-            if ch == "#":
-                self.comment()
+        if ch in SPACE:
             self.state = " "
             self.emit()
         elif self.state == "c":

@@ -451,9 +451,9 @@ def _judged(calls: List[Call], results: dict[str, str], notices: dict[str, bool]
 def _tokens(cmd: str) -> List[str]:
     """cmd's words and the operators between its parts, heredocs' text out and each new line a `;`. A redirect shlex
     splits at its & (`2>&1` as `2>`, `&`, `1`) is one word again. [] when a quote doesn't close: nothing in it counts."""
-    text = tool_call.shell(cmd).replace("\\\n", " ").replace("\n", ";")
+    text = cmdwords.uncommented(tool_call.shell(cmd)).replace("\\\n", " ").replace("\n", ";")
     try:
-        toks = shwords.words(text, ";&|", comments=True)
+        toks = shwords.words(text, ";&|")
     except ValueError:
         return []
     out: List[str] = []

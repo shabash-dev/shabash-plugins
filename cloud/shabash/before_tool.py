@@ -5,7 +5,8 @@ repo the step runs in (blocks.py; Robin, 3 Dec: none until added), the block nam
 session: any error is written down and means no opinion.
 
   a merge around gh pr merge  gh api, curl or GitHub's MCP tool merging or marking a PR ready is refused, naming the
-                              gh pr command to run instead: mergeroutes.py; checks-before-merge
+                              gh pr command to run instead: mergeroutes.py; checks-before-merge,
+                              and for a merge every block that holds one (_routes_held)
   gh pr merge, gh pr ready    wait for the PR's checks (checks-before-merge), its review (review-first) and the
                               person's merge choices and the PR's stage (mergestage.py: who-does-git, thread-order,
                               teammate-approves), never for its size; a merge into the default branch, until each of
@@ -173,11 +174,12 @@ def held(e: Event, home: str) -> tuple[Said, str | None] | None:
     gated = cmd is not None and ("pr merge" in cmd or "pr ready" in cmd)
     cwd = e.get("cwd")
     # every merge goes through `gh pr merge`, where the holds below run: another route is refused (mergeroutes.py;
-    # Robin, 5 Nov), under the checks-before-merge block, as the merge's checks are
-    if routed and blocks.on(cwd, "checks-before-merge"):
+    # Robin, 5 Nov), under each block that would hold it there (_routes_held)
+    routes = _routes_held(cmd or "", cwd, agentio.agent_of(e)) if routed else ()
+    if routes:
         import mergeroutes
 
-        routed_out = mergeroutes.held(tool, inp)  # its refusal, with the line for what the call did
+        routed_out = mergeroutes.held(tool, inp, routes)  # its refusal, with the line for what the call did
         if routed_out:
             return routed_out
     # a merge waits for its checks (checks-before-merge) and for its review (review-first: the `## Review` part the
@@ -345,18 +347,56 @@ def _step_holds(e: Event, home: str, cmd: str | None) -> tuple[Said, str | None]
 MERGE_PASSED = ("checks", "review")  # the order a merge's line names what it passed (mergegate.hold)
 
 
+def _routes_held(cmd: str, cwd: str | None, agent: str) -> tuple[str, ...]:
+    """What is refused when it's made around `gh`, by the line the person sees (_routes_in), under the blocks of the
+    repo the chat is in and of each repo it runs gh or curl in after a `cd`: no other folder is looked up, as each can
+    cost a git call and a hook has 5 seconds."""
+    folders = [cwd or ""]
+    if "cd " in cmd:
+        import stepwrites
+
+        ran = stepwrites.commands_in(cmd, cwd or "")
+        folders += [here for words, here in ran if any("gh" in w or "curl" in w for w in words)]
+    return tuple(dict.fromkeys(line for f in dict.fromkeys(folders) for line in _routes_in(f, agent)))
+
+
+def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
+    """What is refused when it's made around `gh` in the repo folder is in, by the line the person sees: a merge, a
+    mark-ready and a PR opened with checks-before-merge added, and a merge with any other block that holds one (Robin,
+    7 Dec: yes), since none of them can check a merge Shabash can't read. A block counts only where it holds a
+    `gh pr merge`: who-does-git unless the agent does every git step, review-first in Claude Code, and main-checks in an
+    agent whose record says how a check ended."""
+    import repotop
+
+    choices = repotop.choices(folder)
+    on = set(choices["blocks"])
+    if "checks-before-merge" in on:
+        return shabash_line.HELD_ROUTE, shabash_line.HELD_MARKED_READY, shabash_line.HELD_OPENED
+    on &= {*blocks.MERGE_STAGE, "review-first"}
+    if blocks.who_of(choices) == "all":
+        on.discard("who-does-git")
+    if agent != "claude":
+        on.discard("review-first")
+    if "main-checks" in on:
+        import commitchecks
+
+        if agent not in commitchecks.READS:
+            on.remove("main-checks")
+    return (shabash_line.HELD_ROUTE,) if on else ()
+
+
 def _merge_gates(cmd: str, cwd: str | None, agent: object, merge: bool) -> tuple[tuple[bool, bool], bool]:
     """((whether a `gh pr merge` or `gh pr ready` in cmd waits for its checks, and for its review), whether a merge
     asks its stage): where the person added checks-before-merge, review-first for Claude Code's step, and one of
-    mergestage.BLOCKS for a merge, for the repo of a folder one of them runs in (mergegate.merges: after a `cd`), so a
+    blocks.MERGE_STAGE for a merge, for the repo of a folder one of them runs in (mergegate.merges: after a `cd`), so a
     block added for any repo the command names holds it."""
-    import mergegate, mergestage
+    import mergegate
 
     folders = [f for _, _, f, _ in mergegate.merges(cmd, cwd)] or [cwd]
     return (
         any(blocks.on(f, "checks-before-merge") for f in folders),
         agent == "claude" and any(blocks.on(f, "review-first") for f in folders),
-    ), merge and any(blocks.on(f, b) for f in folders for b in mergestage.BLOCKS)
+    ), merge and any(blocks.on(f, b) for f in folders for b in blocks.MERGE_STAGE)
 
 
 # the person's own files of choices, which only they change, in Shabash: Claude changing one could switch off the very
