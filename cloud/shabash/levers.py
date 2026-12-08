@@ -42,6 +42,9 @@ EARLIER_CHATS_KEPT = 10
 # A permission rule for one exact command is a leftover once that command hasn't run in the repo's chats for this many
 # days (rulesmap.ran_lately; Robin, 3 Nov): `npm test` saved once and run daily stays.
 RULES_EXACT_DAYS = 30
+# How long Undo waits for the tidy chat's hook to finish writing what it saw (tidystate.change): a hook holds that lock
+# for as long as it takes to hash the copied files; one held longer is a stopped process, and the person is told
+TIDY_UNDO_WAIT_SECONDS = 2
 RULES_OLD_COPY_MIN = 3  # the rules map: repos repeating a section before it reads as a shared rule copied into each
 # How long gitwho keeps its answer to whether the sandbox stops a repo's push, when no settings file changed: the
 # remote can change without one (gitwho.sandbox_blocks_push)
@@ -59,6 +62,9 @@ ASK_CHARS = 4000
 # a repo file Shabash hands the person's agent to write (srv_job.write_by_agent): at most this many characters in all, so
 # the job's words keep it whole inside the launch's prompt (srv_launch.PROMPT_MAX, 12000)
 REPO_FILE_CHARS = 9000
+# a team's .shabash/blocks.json longer than this is one that can't be read (teamblocks.parsed): every block's id fits
+# many times over, and what's read is kept in the file each hook opens
+TEAM_BLOCKS_CHARS = 20_000
 ASKS_READ_SECONDS = 2.0
 # Merged work stays under Done this long, and your merged PRs are fetched from this far back.
 DONE_SHOWN_DAYS = 14
@@ -230,9 +236,6 @@ HEADER_CHARS = 60
 # how much of a thread's doc (its spec and plan, checklist.read_doc) the drawer reads: a big change's plan is a few
 # pages, and a runaway one shouldn't stall the drawer (in bytes)
 DOC_READ_MAX = 64_000
-# A list Shabash's server held back without saying until when (a server from before retry_at): shown as held back,
-# and not tried again, for this long after it was held. The server's own AI_HOLD_HOURS default, 6 hours.
-LIST_HELD_MINUTES = 360
 
 # ---------- Git ----------
 
@@ -447,7 +450,7 @@ FIX_PROMPT_READ_CHARS = 600
 
 # ---------- a thread's checks ----------
 # how much of a check's words (and of a failed one's problem) is said outside its list: in what Claude is told
-# (thread_cmd.note, Test it for me's prompt) and a row's reason (settle). The check itself is read whole, however
+# (thread_cmd.note, checks_note) and a row's reason (settle). The check itself is read whole, however
 # long (checklist.TEST_LINE), and Claude reads the rest on its line
 CHECK_SAID_MAX = 300
 # what checklist.read_file keeps of a thread's Proof line (a row shows it) and Hand-off line (the Stop hook only checks
@@ -501,9 +504,8 @@ DOC_NAME_MAX = 60
 TEAM_DOCS_MAX = (
     20  # docs folders a team's repo can offer its people (.shabash/rules.json's "docs"); the rest aren't offered
 )
-# the clash check (clashcheck.py; docs/SETTINGS.md §4.8): the most a quote of a file's line that Claude notes keeps
-CLASH_QUOTE_MAX = 160
-SHORT_NAME_CHARS = 40  # the most a short name Claude wrote keeps, so a sentence written there still fits a pill
+# the most a short name Claude wrote keeps, so a sentence written there still fits a pill
+SHORT_NAME_CHARS = 40
 # The status line names the thread's next step in at most this many characters, so the line stays one line under the
 # prompt (row_link.move).
 STATUS_STEP_CHARS = 40

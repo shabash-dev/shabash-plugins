@@ -54,6 +54,7 @@ PROFILE: dict[str, object] = dict(
     repo_files=("AGENTS.md", "opencode.json"),
     repo_dirs=(".opencode",),
     reader="opencode",
+    checks_unread=None,
     settings_files=("opencode.json", "opencode.jsonc"),
     # the plugin hands every event on in Claude Code's own names and shapes, marked --opencode
     **agent_claude.HOOK_SHAPES,

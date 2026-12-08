@@ -78,6 +78,23 @@ def command_note(e: Event, home: str, sid: str) -> str | None:
     return said or None
 
 
+def say_popup(e: Event, home: str, ours: bool, where: object) -> None:
+    """Once a Mac, in the first Claude Code chat Shabash opens in macOS's Terminal: whose popup may come (Robin, 7 Dec:
+    a person got it after Sort with Claude and took it for Shabash's; say it in the chat, not in the Mac app). To
+    notify you, Claude Code asks Terminal for its profile's name, and macOS asks you about that under the name of
+    Claude Code's program file, which is its version number unless Homebrew installed it ("claude", which says whose
+    it is). ours: Shabash sent this prompt (openedchats.on_event); where: the record's (event_log.surroundings)."""
+    if not ours or not agentio.profile(e).shows_line or not isinstance(where, dict) or where.get("tmux"):
+        return
+    if os.path.basename(str(where.get("app") or "")) != "Terminal.app":
+        return
+    try:
+        os.close(own.os_open(os.path.join(home, "popup-told"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except OSError:
+        return  # said already, or it can't be noted as said: never in every chat
+    shabash_line.say(shabash_line.POPUP, first=True)
+
+
 def opens_row(e: Event, kind: str) -> bool:
     """/thread: this chat's threads open in the app, and the prompt stops here, so Claude isn't asked anything. True
     when it did."""
@@ -465,18 +482,21 @@ def asks_for(company: str, lst: str) -> None:
 NOTE_PARTS = (command_part, nogit_part, work_part, repos_part, ask_part, done_part, fix_part, task_part, lookups_part)
 
 # Codex and Cursor can't edit a file in ~/.shabash without asking each time: they change a checklist with the helper
-MCP_HINT = " To change a checklist or write one, call the `save_checklist` tool of the `shabash` MCP server with its path and the whole text."
+MCP_HINT = (
+    " To change a checklist or write one, call the `save_checklist` tool of the `shabash` MCP server with session `{}`, "
+    "its path and the whole text."
+)
 
 
 def notes(e: Event, home: str, sid: str, place: PlaceFn | None = None, dry: bool = False) -> str:
     """What the agent is told with a prompt: the current task's checklist, and how to name a new task. place:
-    place_of for e's folder, when the caller has it. A clean-up chat's prompt from Shabash gets none: no thread, list
-    or branch is made of it (openedchats.chore_prompt; Robin, 13 Nov). dry: only its words, for a note given back
+    place_of for e's folder, when the caller has it. A chore chat Shabash opened gets none, at any message: no thread, list
+    or branch is made of it (openedchats.chore_chat; Robin, 13 Nov). dry: only its words, for a note given back
     after a rewind (standing_rules.rewound): no part writes a file (its once marks, a list's session) and the caller
     takes back the lines they say (shabash_line.back_to)."""
     import openedchats
 
-    if openedchats.chore_prompt(e.get("prompt")):
+    if openedchats.chore_chat(sid, e.get("prompt")):
         return ""
     n = Prompt(e, home, sid, place, dry)
     out = []
@@ -489,5 +509,5 @@ def notes(e: Event, home: str, sid: str, place: PlaceFn | None = None, dry: bool
             break  # a recorded chat's thread command: its note has the thread's facts; the rest waits for a message
     ctx = " ".join(x for x in out if x)
     if ctx and n.tool and ("checklist" in ctx or "to-do list is" in ctx or "no to-do list yet" in ctx):
-        ctx += MCP_HINT
+        ctx += MCP_HINT.format(sid)
     return ctx

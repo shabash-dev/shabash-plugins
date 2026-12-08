@@ -17,7 +17,10 @@ index's links:
   refused, naming that branch (Robin, 30 Oct): a thread's work stays on its one branch. When that branch was named
   and never made, the branch Claude is on becomes the thread's instead and the commit goes (Robin, 14 Nov).
 
-Nothing is refused where the chat has no task, the folder isn't one Shabash knows, or the person hasn't added the
+- A chore chat Shabash opened (openedchats.chore_chat) has no thread, and is held all the same: its commit on a
+  branch linked to a thread, and an agent's push or PR there.
+
+Nothing is refused where any other chat has no task, the folder isn't one Shabash knows, or the person hasn't added the
 refusal's block for the repo (blocks.py; Robin, 3 Dec: none until added): a commit's under own-branch, a PR's base
 under right-base, an agent's push or PR under who-does-git. Quoted text (a grep for "gh pr create", a
 commit message) is never read as a command. Matched by IDs only, never by names. before_tool.held runs this for a
@@ -71,7 +74,7 @@ def held(e: Event, home: str) -> tuple[Said, str] | None:
         why = _agent_on_default(home, d, chat) if agent and chat and not _underway(d) else None
         if why:
             return _as("R-agent-commits", why)
-        why = _commit(home, d, chat, bool(agent))
+        why = _commit(home, d, chat, bool(agent)) if chat else _chore_commit(home, d, sid)
         if why:
             return _as("R-one-branch", why)
     why = _pr(home, run, pr, cwd) if pr else None
@@ -88,15 +91,24 @@ def _as(rule: str, got: tuple[str, str]) -> tuple[Said, str]:
 def _agent(home: str, run: str, cwd: str | None, sid: str | None) -> tuple[str, str] | None:
     """An agent the chat sent never pushes or opens a PR while its chat is on a thread: its commits stay where it made
     them, and the chat merges them into the thread's one branch (Robin, 25 Oct: "1 thread = 1 pr = 1 branch always").
+    The same in a chore chat, which has no thread: the chat does its own git, once the person says yes to it.
     Where the person added the who-does-git block for the repo, whatever its value (blocks.git_who)."""
-    import blocks, chat_marks, chat_place, gitcmd, tool_call
+    import blocks, chat_marks, chat_place, gitcmd, openedchats, tool_call
 
     push = bool(gitcmd.PUSH_CMD.search(run))
     sends = "push this branch" if push else "open a PR" if tool_call.PR_CMD.search(run) else None
     tasks = chat_marks.session_tasks(home, sid) if sends and cwd and sid else []
-    w = chat_place.where(cwd, home) if tasks and tasks[-1][1] else None
+    on_thread = bool(tasks and tasks[-1][1])
+    chore = bool(sends) and not on_thread and openedchats.chore_chat(sid)
+    w = chat_place.where(cwd, home) if on_thread or chore else None
     if not w or not blocks.git_who(w[1]):
         return None
+    if chore:
+        return (
+            "instead of this, commit your work here and finish: the chat that sent you pushes it or opens its PR, if "
+            f"the person said yes to that (you're an agent, so you don't {sends}).",
+            "Held an agent's push: its chat does that" if push else "Held an agent's PR: its chat opens it",
+        )
     return (
         f"instead of this, commit your work here and finish: the chat that sent you merges it into its thread's branch "
         f"and pushes that, so the thread stays one branch and one PR (you're an agent, so you don't {sends}).",
@@ -133,18 +145,38 @@ def _sent_for(home: str, sid: str, agent: str) -> str | None:
     )
 
 
-def _commit(home: str, d: str | None, chat: str | None, agent: bool = False) -> tuple[str, str] | None:
+def _chore_commit(home: str, d: str | None, sid: str) -> tuple[str, str] | None:
+    """A chore chat's commit, or its agent's, on a branch linked to a thread: refused, since that thread's PR would
+    carry it. It's told to use a new branch and never to name a task, which would make a thread of it."""
+    import chat_place, openedchats
+
+    got = _linked(home, d, "own-branch") if openedchats.chore_chat(sid) else None
+    if not got or _underway(d):
+        return None
+    p, branch, linked = got
+    names = _names(p)
+    default = chat_place.default_of(p)
+    return (
+        f"`{branch}` is the branch of other work ({_said(names, linked)}), so this commit would go into its PR. Make a "
+        f"new branch from the default branch first (`git switch -c <a name>{f' {default}' if default else ''}`), in a "
+        "step of its own, then commit only the files you changed there. If git won't switch with the changes here, "
+        "leave them uncommitted and tell the person.",
+        f"Held a commit on {branch}, another thread's branch: told Claude to make a new one",
+    )
+
+
+def _commit(home: str, d: str | None, chat: str, agent: bool = False) -> tuple[str, str] | None:
     """(why the chat's commit in d files its thread's work outside its one branch, the person's line), or None (an
     agent's on the default branch is held before this: _agent_on_default)."""
     import checklist
 
-    got = _linked(home, d, "own-branch") if chat else None
-    if not got and chat and not agent and not _underway(d):
+    got = _linked(home, d, "own-branch")
+    if not got and not agent and not _underway(d):
         return _off_thread(home, d, chat)
     if not got or got[2] == chat or agent or _underway(d):
         return None  # an agent's commit on another thread's branch counts for that thread
     p, branch, linked = got
-    names = {t.get("id"): t.get("name") for t in p.get("threads") or [] if isinstance(t, dict)}
+    names = _names(p)
     mine = checklist.branches_of_thread(p["key"], chat)
     go = (
         f"its branch is `{mine[0]}`: `git switch {mine[0]}` if it's here, else `git switch -c {mine[0]}` from the "
@@ -292,6 +324,11 @@ def _underway(d: str | None) -> bool | None:
     git_dir = reads.at(gd, "chat-tracking")
     git_dir.looked()  # git's folder, checked by name for what it's finishing
     return any(git_dir.exists(x) for x in UNDERWAY)
+
+
+def _names(p: Project) -> dict[str | None, str | None]:
+    """The project's threads' names, by ID."""
+    return {t.get("id"): t.get("name") for t in p.get("threads") or [] if isinstance(t, dict)}
 
 
 def _said(names: dict[str | None, str | None], tid: str | None) -> str:

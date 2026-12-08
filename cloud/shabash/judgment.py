@@ -3,7 +3,7 @@ names or titles compared, a similarity score, a time window, an id built from a 
 first, the top few, the biggest). tools/shortcuts.py reads them over the whole repo (ENGINEERING.md §1); a recorded
 thread's plan names its design and its checks itself (threadrecord.PLAN_NEEDS), so no tick of its list asks about them.
 And the ids of the sections a thread's plan may say it read (section_ids, for thread_calls), and which helpers a
-plan's `reuses` names that its repo hasn't got (not_in_repo, a `git grep` by name: AGENTS.md rule 1's ninth exception).
+plan's `reuses` names that its repo hasn't got (not_in_repo, a `git grep` by name).
 
 The misses they come from: on 9 Oct, unpushed commits matched to GitHub's by their message, which only covered for
 copies pushed under new hashes (the fix was to push the one commit; 42cd579, reverted in ae6f69c); on 13 Oct, a chat

@@ -44,7 +44,7 @@ ROW_KINDS = frozenset(
     {"agent", "your-turn", "review", "team-review", "claim", "ask-review", "review-open", "local", "open-session"}
 )
 # The kinds that are a review of someone else's PR: not your own work, so never in your counts or your plans
-# (grouping.NOT_YOURS, srv_work.OTHERS, plan.wants_list, web/app/work.js OTHERS).
+# (grouping.NOT_YOURS, srv_work.OTHERS, work.takes_list, web/app/work.js OTHERS).
 REVIEW_KINDS = frozenset({"review", "team-review", "review-open", "claim"})
 # Why a row is where it is, as a code beside its words: the row's "why" is the sentence the person reads, its "reason"
 # is what code branches on, so a change of wording never changes what a button does. One code per sentence rows.py,
@@ -263,6 +263,7 @@ JOB_KINDS = (
     "repo-file",
     "merge",
     "pull",
+    "steps",
 )
 # The jobs on an open PR's branch: fixing its CI, its review or its conflicts (they push the fix and watch CI), and
 # testing it from In review (it runs the checks and lists each failure as a step: no merge of main, no push)
@@ -528,7 +529,7 @@ LAUNCHERS = (
     "WezTerm",
     "Warp",
 )
-# the launchers that type Claude Code's own command, so its flags reach it (a sort chat's --disallowedTools); the Claude
+# the launchers that type Claude Code's own command, so its flags reach it (the tidy chat's --disallowedTools); the Claude
 # app, an editor's panel and the clipboard can't take one
 TERMINAL_LAUNCHERS = ("tmux", "iTerm", "Terminal", "Ghostty", "kitty", "WezTerm", "Warp")
 # what the page gets as its switches (team.switches), which the engine works out: team_offer, this person is on their
@@ -800,6 +801,7 @@ if TYPE_CHECKING:
         "repo-file",
         "merge",
         "pull",
+        "steps",
     ]
     ThreadStatus = Literal["open", "quiet"]
     DecisionKind = Literal["projects", "threads", "sessions", "work"]

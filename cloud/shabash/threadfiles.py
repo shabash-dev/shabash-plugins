@@ -147,8 +147,8 @@ def _part(ask: threadrecord.Ask, plan: threadlog.Event, head: str) -> list[str]:
 
 
 def _runs(c: threadrecord.Check) -> list[str]:
-    """A check's `Runs:` line, what its agent said runs it: none for a check saved before ways were asked, which
-    has no run (threadrecord._check), so an old thread's plan reads as it did."""
+    """A check's `Runs:` line, what its agent said runs it, never a command read from the Mac: none for a check
+    saved before ways were asked, which has no run (threadrecord._check), so an old thread's plan reads as it did."""
     return [f"Runs: {checklist.plain(c['run'])}"] if c["run"] else []
 
 

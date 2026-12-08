@@ -44,7 +44,6 @@ _BEFORE = re.compile(r"\s*SHABASH_CHECK=(C[0-9]+)[ \t]+\S")
 # how the agent is told to run a check so its result is kept, where a step has it run its thread's checks (the /test
 # and /pr commands, thread_cmd.RAN): the marker, after the command
 MARK = 'Run each check of yours with " # SHABASH_CHECK=<its ID>" after its command, so its result is kept.'
-MARK_ONE = 'run it with " # SHABASH_CHECK={}" after its command'  # one check's, by its ID (srv_launch.test_run_prompt)
 DIRTY = "{check} passed with uncommitted changes: it counts for a commit of exactly these changes; else run it again."
 RERUN = "{check} passed before this commit, but the commit isn't exactly what it tested: run it again."
 # why a marked run of the agent's own check left no result, each as what the agent is told to do about it

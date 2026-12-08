@@ -231,11 +231,11 @@ def merges(project: Mapping[str, object] | None = None) -> tuple[Merges, Source]
 
 def review_chosen() -> bool:
     """Whether the person chose Claude's PR review, so Shabash's reviewer agent is there for it (hooks._own_agent_install):
-    its block (review-first) added for any repo (repochoices; Robin, 3 Dec)."""
+    its block (review-first) added for any repo, by the person or by a team whose blocks they use (repochoices; Robin,
+    3 and 7 Dec)."""
     import repochoices
 
-    every = repochoices.saved_all().values()
-    return any(isinstance(c, dict) and "review-first" in (c.get("blocks") or ()) for c in every)
+    return any("review-first" in c["blocks"] for c in repochoices.get_each(list(repochoices.saved_all())))
 
 
 def kind_of(project: Mapping[str, object] | None) -> bool | None:

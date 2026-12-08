@@ -165,7 +165,8 @@ def _after_tool(e: Event, home: str, sid: str) -> str | None:
         again = not_carried(home, sid, rerun)  # a check's pass before it that doesn't count for it
         record = moments(e, home, sid, made, stamps, {c for _, c, _ in rerun})
         issue = issue_moment(e, home, sid) if opened_pr else None
-        said = " ".join(x for x in (said, record, up, again, issue) if x) or None
+        checks = checks_moment(e, home, sid, bool(opened_pr))
+        said = " ".join(x for x in (said, record, up, again, issue, checks) if x) or None
     except Exception:
         agentio.trace("session_event commit")
     if edit:
@@ -217,6 +218,17 @@ def issue_moment(e: Event, home: str, sid: str) -> Said | None:
         return issuenote.moment(e, home, sid, w[0] if w else None)
     except Exception:  # the PR is opened either way; the note waits for the next one
         agentio.trace("session_event issue note")
+        return None
+
+
+def checks_moment(e: Event, home: str, sid: str, opened_pr: bool) -> Said | None:
+    """The repo's checks, right after its agent opened a PR, marked one ready or made a release tag (checks_note)."""
+    import checks_note
+
+    try:
+        return checks_note.after_step(e, home, sid, opened_pr)
+    except Exception:  # the step is done either way; the turn's end asks for a change's checks (stop_sends.all_ticked)
+        agentio.trace("session_event checks note")
         return None
 
 

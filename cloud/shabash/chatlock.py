@@ -4,6 +4,11 @@ hook before a tool runs (before_tool.py): Read and Grep of one, a search aimed a
 an edit of one, and a shell command that reads one (cat, grep, head and the other readers cmdwords knows). Sort with
 Claude's chat also opens with Claude Code's own --disallowedTools for them. A chat the person started themselves is
 untouched.
+
+A chat that copies a person's docs for Shabash may write only that copy (openedchats.only_file; Robin, 7 Dec: Shabash
+never touches a person's files): an edit of any other file is refused, and its shell runs only commands that read
+(SHELL_READS, _only_reads). What a command writes can't all be told from its words (a script, `for`, `git rm`), so
+the ones let through are listed, never the ones refused.
 """
 
 from __future__ import annotations
@@ -17,13 +22,26 @@ if TYPE_CHECKING:
 import os
 import re
 
-import agentio, cmdwords, openedchats, rulebook
+import agentio, cmdwords, flags, openedchats, rulebook
 from base import tilde  # paths as Shabash shows them: ~ for your home folder
 
 REFUSED = (
     "Shabash opened this chat, and a chat Shabash opens never opens Claude Code's settings files ({}): they can hold "
     "tokens. Go on without it; the person can change them in a chat of their own."
 )
+COPY_ONLY = (
+    "Shabash opened this chat to copy docs, and it writes only the copy (`{}`), never `{}`. Leave every other file as it "
+    "is; the person can change files in a chat of their own."
+)
+SHELL_ONLY_READS = (
+    "Shabash opened this chat to copy docs, and its shell only reads: {}, with nothing sent to a file. Write the copy "
+    "(`{}`) with your edit tool, and leave every other file as it is."
+)
+# the shell commands a chat that copies docs may run: none can write a file or run another command, whatever its
+# options (so no find, sed, sort or rg)
+SHELL_READS = ("cat", "cd", "diff", "echo", "grep", "head", "jq", "ls", "nl", "pwd", "stat", "tail", "wc")
+QUIET = re.compile(r"(?:\d|&)?>\s*/dev/null(?![^\s;&|])|2>&1(?![^\s;&|])")  # output thrown away or joined: no file's
+WRITES_OR_RUNS = re.compile(r"[<>`]|\$[(']")  # a redirection, or a command inside another
 READS = ("Read", "Grep")  # the tools that show a file's contents, by the path they're given
 
 
@@ -40,22 +58,28 @@ def _resolved(path: str, cwd: str | None) -> str:
     return os.path.realpath(os.path.abspath(os.path.join(cwd or "", path)))
 
 
+def _claude() -> str:
+    """Claude Code's folder, the one chosen in Setup included, as the disk has it and lowercased."""
+    return os.path.realpath(flags.claude_dir()).lower()
+
+
 def _settings(path: str, cwd: str | None) -> str | None:
     """A Claude Code settings file (yours, a repo's, or IT's managed ones), as a person would name it; else None."""
     p = _resolved(cmdwords.home_written(path), cwd)
-    if re.search(r"/\.claude/settings(\.local)?\.json$", p.lower()):
+    folder, name = os.path.split(p.lower())
+    if re.match(r"settings(\.local)?\.json$", name) and (os.path.basename(folder) == ".claude" or folder == _claude()):
         return tilde(p)
     return p if p.lower().startswith(_managed() + os.sep) else None
 
 
 def _folder(path: object, cwd: str | None) -> str | None:
-    """A folder that holds Claude Code's settings files by itself (a .claude folder, ~/.claude, IT's managed folder),
+    """A folder that holds Claude Code's settings files by itself (a .claude folder, the one chosen in Setup, IT's),
     as a person would name it, when a search is aimed at it; else None. A search of a whole repo isn't refused: it would
     stop a chat's ordinary searches, and its .claude folder is hidden from them."""
     if not isinstance(path, str) or not path:
         return None
     p = _resolved(os.path.expanduser(path), cwd)  # ~ only: a $HOME here is left as written
-    return tilde(p) if os.path.basename(p) == ".claude" or p.lower() == _managed() else None
+    return tilde(p) if os.path.basename(p) == ".claude" or p.lower() in (_managed(), _claude()) else None
 
 
 def _named(glob: str) -> str | None:
@@ -63,10 +87,39 @@ def _named(glob: str) -> str | None:
     return glob if re.search(r"settings(\.local)?\.json|settings\*|managed-settings", glob) else None
 
 
+def _only_reads(cmd: str) -> bool:
+    """Whether every command in a shell step is one of SHELL_READS and none sends anything to a file. A > or ` inside
+    quotes counts too: the step is refused, and the agent reads another way."""
+    plain = QUIET.sub(" ", cmd)
+    return not WRITES_OR_RUNS.search(plain) and all(w[0] in SHELL_READS for w in cmdwords.split(plain) if w)
+
+
+def _not_the_copy(e: Event, tool: str, inp: Mapping[str, object], cwd: str | None) -> rulebook.Said | None:
+    """The refusal of an edit of a file other than the copy, or a shell step that does more than read, in a chat that
+    copies docs; None for any other."""
+    only = openedchats.only_file(agentio.session_id(e))
+    if not only:
+        return None
+    import stepwrites
+
+    copy = stepwrites.whole(only, cwd)
+    if tool == "Bash":
+        if _only_reads(str(inp.get("command") or "")):
+            return None
+        return rulebook.held("R-docs-copy", SHELL_ONLY_READS.format(", ".join(SHELL_READS), tilde(copy)))
+    for p in stepwrites.paths(tool, inp, cwd):
+        if p != copy:
+            return rulebook.held("R-docs-copy", COPY_ONLY.format(tilde(copy), tilde(p)))
+    return None
+
+
 def refusal(e: Event, tool: str, inp: Mapping[str, object], cwd: str | None) -> rulebook.Said | None:
-    """Why this step is refused in a chat Shabash opened, or None (another chat, or not a settings file)."""
+    """Why this step is refused in a chat Shabash opened, or None (another chat, or a step it may take)."""
     if not openedchats.is_ours(agentio.session_id(e)):
         return None
+    other = _not_the_copy(e, tool, inp, cwd)
+    if other:
+        return other
     if tool in READS:
         # Claude Code names the file as file_path (Read) or path (Grep); Cursor's read tools as target_file
         p = inp.get("file_path") or inp.get("path") or inp.get("target_file")

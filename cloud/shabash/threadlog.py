@@ -3,9 +3,8 @@
 Robin, 26 Nov: "record events; work everything else out").
 
 A line is written at the moment its event already happens, by the code that sees it, beside the file that holds it
-today (marks/, the list's own file, commit-marks.jsonl, pr-marks.jsonl), and names what it concerns by ID. Nothing
-reads the log in the app yet: rebuilt gives a thread's name, list, commits and PR from the log alone, for the tests
-that drive the real hooks and state what the log must then give.
+today (marks/, the list's own file, commit-marks.jsonl, pr-marks.jsonl), and names what it concerns by ID. rebuilt
+gives a thread's name, list, commits and PR from the log alone.
 
   {"n": 4, "at": "2026-11-26T10:02:11", "by": "agent:claude", "kind": "commit", "sha": "…", "subject": "…", …}
 
@@ -16,9 +15,9 @@ that drive the real hooks and state what the log must then give.
         commit's copy after a rebase)
   kind  one of KINDS, each with the IDs it concerns (Event)
 
-A log is made when its thread is (append's new, with the thread's first `named`), and only then: a thread from
-before the log has none, and every other event of a thread with no log is left out (old threads are moved in a later
-step, docs/THREAD-RECORD.md). A log always starts with a `named` line: while it has no line, only a `named` one is
+A log is made when its thread is (append's new, with the thread's first `named`), or for a thread from before
+the log when the app opens (oldthreads.run, docs/THREAD-RECORD.md step 6). Every other event of a thread with no log is
+left out. A log always starts with a `named` line: while it has no line, only a `named` one is
 written. A line that can't be written (the log's lock held past its wait, a full disk) is left out and said in
 errors.log; only a list's line is written later, at the next hook's read of the list, with that read's time and
 place in the log.

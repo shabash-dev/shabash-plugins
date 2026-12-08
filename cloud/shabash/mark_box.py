@@ -8,7 +8,7 @@ import agentio, own, threadid, shabash_line  # the hooks' shared modules, most o
 from base import tilde  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
-import chat_branch, chat_marks, chat_place, commit_stamps, filed_chat, parks, work_level
+import chat_branch, chat_marks, chat_place, commit_stamps, parks, work_level
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -223,8 +223,6 @@ def take_note(
     before = chat_marks.session_tasks(home, sid)
     given = said.get("id")
     said = with_thread_id(home, sid, said, cwd, place)
-    if not filed_chat.run_allows(home, sid, said):
-        return None
     said = with_follows(said, cwd, home, place)
     if typed is not None:
         rec = with_record(home, sid, said, cwd, place, typed)

@@ -32,7 +32,11 @@ SESSIONS_DB = "~/.local/share/goose/sessions/sessions.db"
 TOOLS = {
     "developer__shell": "Bash",
     "shell": "Bash",
-    "developer__text_editor": "Edit",
+    "developer__write": "Write",
+    "write": "Write",
+    "developer__edit": "Edit",
+    "edit": "Edit",
+    "developer__text_editor": "Edit",  # in its hooks' own example; its tools are write and edit (developer/mod.rs, 8 Dec)
     "text_editor": "Edit",
     "developer__read": "Read",
     "read": "Read",
@@ -64,6 +68,7 @@ PROFILE: dict[str, object] = dict(
     repo_files=("AGENTS.md", ".goosehints"),
     repo_dirs=(".agents/skills", ".goose/skills"),
     reader="goose",
+    checks_unread=None,
     settings_files=("config.yaml",),
     # matcher_context, which every one of its events carries and no other agent's does, tells them apart; its own
     # field and tool names, as Claude Code's

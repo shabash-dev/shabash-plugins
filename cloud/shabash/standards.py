@@ -369,7 +369,7 @@ FOCUS_LINES = (
 )
 # how Claude marks a check it ran, where the check is written, the one form checklist.TEST_LINE reads and the drawer's
 # Testing tab shows (Robin, 6 Nov: of 354 merged threads' 963 checks Claude ran, 64 were marked, since only /test and
-# Have Claude test these asked for the mark): every note that has Claude run a thread's checks says it
+# a button since removed asked for the mark): every note that has Claude run a thread's checks says it
 MARK_RUN = (
     "When you run a `Test:` line's check, rewrite that line where it is: `Test passed: <its words> · by Claude`, or "
     "`Test failed: <its words> · Problem: <what you saw> · by Claude`."

@@ -41,6 +41,7 @@ EVENT: dict[str, str] = {
     "diff_grows": "PostToolUse",  # the branch nears the team's PR size
     "command": "PreToolUse",  # a commit, push, PR or merge, or a read or edit of a guarded file
     "pushed": "PostToolUse",  # a push or PR sent to GitHub
+    "tagged": "PostToolUse",  # right after a release tag the agent made
     "merged": "PostToolUse",  # right after a merge the agent made
     "turn_ends": "Stop",
     "agent_starts": "SubagentStart",
@@ -115,6 +116,7 @@ class Status(_Frozen):
 # (all, or those it's for: claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads (rows()).
 TABLE = """
 R-settings-files | P0 | chat_start command | chatlock:REFUSED | chatlock | - | all | A chat Shabash opened never opens Claude Code's settings files
+R-docs-copy | P0 | command | chatlock:COPY_ONLY | chatlock | - | all | A chat that copies docs writes only the copy
 R-own-files | P0 | command | before_tool:_choices_change | before_tool | - | all | Shabash's config is the person's
 R-chat-records | P0 | command | before_tool:_choices_change | before_tool | - | all | The person's chat records stay
 R-force-push | P0 | command | historygate:PUSH_REFUSED | historygate | - | all | No force-push: merge
@@ -159,6 +161,8 @@ R-keep-going | P1 | turn_ends | stop_sends:keep_going | - | keep_going | all | C
 R-work-copies | P1 | merged | gitwho:AFTER_MERGE | - | git_standards | all | Remove a merged branch's work copies and the branch
 R-pr-receipt | P1 | pushed | pr_receipt:main | - | pr_receipts | all | PRs carry Shabash's receipt
 R-issue-key | P1 | pushed | issuenote:linked_note | - | checklist_notes | all | A linked chat's PRs name its issue
+R-checks-change | P1 | pushed turn_ends | checks_note:_told | - | checklist_notes | all | Do the thread's and the repo's checks in this chat
+R-checks-release | P1 | tagged | checks_note:_told | - | checklist_notes | all | Do the release checks at the tag
 R-issue-ask | P2 | pushed | issuenote:ask | - | checklist_notes | all | A chat's agent suggests its issue
 R-day-chat | P1 | prompt | day_start:moving_on_note | - | - | claude | Start of day answers its questions
 R-early-commit | P1 | pushed | after_tool:early | - | - | all | Commit once the list's steps are done

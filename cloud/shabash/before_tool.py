@@ -27,7 +27,8 @@ session: any error is written down and means no opinion.
                               (~/.shabash/repo-choices.json) or
                               their Settings (~/.shabash/shabash.config.json) is refused: only the person sets them;
                               so is changing Claude Code's chat records, where the commit checks read what ran
-  a chat Shabash opened       never opens Claude Code's settings files (chatlock.py)
+  a chat Shabash opened       never opens Claude Code's settings files, and one that copies docs writes only the copy
+                              (chatlock.py)
   an edit of a tracked file   with Plan checks on, in a recorded change past levers.PLAN_LINES while an open ask has
                               no saved plan, or in a recorded question, until it is sized again: _plan_first
   a turn's first step         the prompt's note given back when a rewind cut it out (standing_rules.rewound)
@@ -262,10 +263,29 @@ def _last_holds(
         why = chatlock.refusal(e, tool, inp, e.get("cwd"))
         if why:
             return why, None
+        _tidy_step(e)
     why = _plan_first(e, home, tool, inp)
     if why:
         return why, shabash_line.HELD_PLAN
     return _commit_holds(e, home, cmd) if cmd is not None and "commit" in cmd else None
+
+
+def _tidy_step(e: Event) -> None:
+    """A Tidy up chat is about to change files: how each one it may change is now is kept first, so an edit of the
+    person's since the last step is known as theirs (tidystate.before). Never in the step's way."""
+    import openedchats
+
+    step = agentio.writes(e)
+    if not step:
+        return
+    try:
+        tidy = openedchats.tidy_of(agentio.session_id(e))
+        if tidy:
+            import tidystate
+
+            tidystate.before(tidy, *step)
+    except Exception:
+        agentio.trace("tidystate.before")
 
 
 def _commit_holds(e: Event, home: str, cmd: str) -> tuple[Said, str | None] | None:

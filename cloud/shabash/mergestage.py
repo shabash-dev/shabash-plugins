@@ -1,4 +1,4 @@
-"""Whether Claude may merge this PR now, from the person's two choices in Settings and the PR's stage (Robin,
+"""Whether Claude may merge this PR now, from the blocks the person added for its repo and the PR's stage (Robin,
 27 Oct: "a user should be able to decide if claude is allowed to merge prs to feature branches as one setting, and
 then if claude is allowed to merge feature branches to main as another setting", and "shabash should decide if it's
 allowed based on the stage of the thread/pr").

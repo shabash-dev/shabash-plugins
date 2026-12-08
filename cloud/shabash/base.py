@@ -252,7 +252,7 @@ def json_object(line: str | bytes) -> dict[str, object] | None:
 
 def file_text(v: object, sort_keys: bool = False) -> str:
     """A JSON file's text as Shabash hands it to the person's agent to write (srv_job.write_by_agent): indented, every
-    character past ASCII and every "<" and "&" escaped, so the fence around it changes none of it (prompts.neutral) and
+    character past ASCII and every "<" and "&" escaped, so the fence around it changes none of it (fences.neutral) and
     it reads back as the same value."""
     import json
 

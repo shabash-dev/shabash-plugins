@@ -164,6 +164,7 @@ PROFILE: dict[str, object] = dict(
     shows_line=True,
     says_compacted=True,
     reader="scan",
+    checks_unread=None,
     settings_files=("settings.json", "settings.local.json"),
     **HOOK_SHAPES,
     hook_fallback={},

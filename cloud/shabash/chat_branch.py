@@ -106,7 +106,9 @@ def thread_branch(
     first = chat_branch_made(lv, chat, default, fetch, github) if new_chat else chat_branch_current(lv, chat, fetch)
     import threadfiles
 
-    if threadfiles.recorded(home, mine["path"]) and not (co and (co.get("busy") or co.get("dirty"))):
+    if threadfiles.recorded(home, mine["path"]) and not (
+        co and (co.get("busy") or co.get("dirty") or gitwho.unseen(co))
+    ):
         # a recorded thread's agent is told what it acts on alone: the branch, where its PR goes (in a repo with no
         # GitHub, where it merges: gitwho.on_github), the git steps that make it, its first draft PR in a team's repo
         # on GitHub (gitwho.draft_first) and when it may depend on another thread (the step plan's section 4); a busy
@@ -370,6 +372,8 @@ def task_branch_note(
     """When this session's task has its work on another branch (a session joined it from main, say): which branch, and
     to go to it as far as the person's "Who does git" allows; a worktree when someone else is in this checkout. Only a
     branch that still exists here or on origin. "" when the work is on this branch, or has none."""
+    import gitwho
+
     b = task_branch(p, c, root, branch)
     if not b:
         return ""
@@ -388,6 +392,11 @@ def task_branch_note(
         return (
             say
             + f": switch to it (`git switch {b}`) before changing files, and if this checkout's uncommitted changes aren't this task's, ask the person first."
+        )
+    if gitwho.unseen(co):
+        return (
+            say
+            + f": run `git status` here first, and if it shows uncommitted changes that aren't this task's, ask the person before you switch to it (`git switch {b}`)."
         )
     return say + f": switch to it (`git switch {b}`) before changing files."
 

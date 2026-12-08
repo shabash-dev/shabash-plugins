@@ -4,7 +4,7 @@ told. Part of the prompt hook (session_event.py)."""
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, flags, own  # the hooks' shared modules, most of them copies of the engine's
+import agentio, flags, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
 import chat_marks, event_log, mark_box, prompt_note  # the prompt hook's other parts (session_event.py)
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -13,11 +13,12 @@ if TYPE_CHECKING:
     from session_types import Event
 
 
-def day_chat_logged(e: Event, kind: str) -> bool:
+def day_chat_logged(e: Event, kind: str, ours: bool) -> bool:
     """Start of day's chat (day_chat): its prompts and turns are logged, marked "day" so the app never lists it
     (live.events), and nothing else happens but one note on each prompt (moving_on_note): no task note, list or send
     on. False for any other chat, and from the moment Claude names other work here in the mailbox: the chat carries on
-    as an ordinary one, so that work gets its row (Robin, 13 Oct: a Start chat that went on to a redesign had none)."""
+    as an ordinary one, so that work gets its row (Robin, 13 Oct: a Start chat that went on to a redesign had none).
+    ours: Shabash sent this prompt, so the line about macOS's popup may show (prompt_note.say_popup)."""
     home, sid = flags.home(), agentio.session_id(e)
     if not sid or not day_chat(e, kind, home, sid):
         return False
@@ -28,14 +29,17 @@ def day_chat_logged(e: Event, kind: str) -> bool:
             pass  # gone already: the chat is an ordinary one either way
         return False
     if kind != "PostToolUse":
-        event_log.log(home, {**event_log._record(e, kind), "day": True})
+        rec = event_log._record(e, kind)
+        event_log.log(home, {**rec, "day": True})
+        prompt_note.say_popup(e, home, ours, rec.get("where"))
     # the note says to write the mailbox: for an agent that writes Shabash's files itself (no helper_file)
     if (
         kind == "UserPromptSubmit"
         and not agentio.profile(e).helper_file
         and not prompt_note.asks_for_row(e.get("prompt"), agentio.profile(e).id)
     ):
-        print(json.dumps(agentio.context(e, moving_on_note(mark_box.box_path(home, sid)))))
+        # the line is about the popup, not the note's rule: no level
+        print(json.dumps(shabash_line.add(e, agentio.context(e, moving_on_note(mark_box.box_path(home, sid))))))
     return True
 
 

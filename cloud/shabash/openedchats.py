@@ -6,10 +6,17 @@ or its words.
 
   issue(root, chore)       a new token for a launch in root, and the line its prompt ends with
   marked(prompt, root)     the prompt with that line, unless it carries a mark already
-  chore_prompt(prompt)     whether the prompt carries the mark of a clean-up chat: no thread is made of it
+  chore_chat(session)      whether the chat is a chore (a clean-up, Tidy up...): no thread is made of it, at its first
+                           message or any later one
+  chores()                 every chore chat, by its session ID
+  list_of(mark)            the one to-do list a Generate steps chat was opened to write, by the mark in its prompt
+  tidy_of(session)         a Tidy up chat's copy of the files it may change, by its ID (tidycopies.py)
+  tidies()                 every Tidy up chat that sent its first message: its session ID, by its copy's ID
+  unheard()                every Tidy up launch no chat's first message came from: its token and when, by its copy's ID
   claim(session, prompt)   the session whose prompt carries an unclaimed token becomes one Shabash opened
   adopt(session, root)     a chat Shabash reopens with no prompt, known by its session ID already
   is_ours(session)         whether a session is one
+  only_file(session)       the one file a chat that copies a person's docs may write, the copy (Robin, 7 Dec)
   may_save(session, step)  whether a Save, Restore or Back up chat may take its one git step now ("commit" or
                            "push", the one its mark names): the turn answering the person's reply to its ask
                            (_saves_on; Robin, 22 Nov)
@@ -25,11 +32,11 @@ import os, re, time
 
 TYPE_CHECKING = False  # typing is for the type checker only: the hook before every tool step imports this
 if TYPE_CHECKING:
-    from typing import Dict, Optional, Tuple, TypedDict
+    from typing import Dict, Optional, Set, Tuple, TypedDict
 
     class OpenedChats(TypedDict):
-        """opened-chats.json: each token issued ({root, at, chore?}) and each session that claimed one ({id: token}),
-        as read (_load): each value is checked where it's used."""
+        """opened-chats.json: each token issued ({root, at, chore?, tidy?, saves?, writes?, only?}) and each session
+        that claimed one ({id: token}), as read (_load): each value is checked where it's used."""
 
         tokens: Dict[str, object]
         sessions: Dict[str, object]
@@ -43,7 +50,7 @@ STEPS = ("commit", "push")
 LINE = "Shabash's mark for this chat: chat-{}"
 # sort- was the mark's prefix until 4 Nov: a token issued then is kept up to KEEP_S, so its prompt still claims it
 TOKEN = re.compile(r"Shabash's mark for this chat: (?:chat|sort)-([0-9a-f]{24})\b")
-KEEP_S = 30 * 86_400  # a token never claimed is dropped after this long
+KEEP_S = 30 * 86_400  # a token is dropped after this long, but for a chore's that a chat claimed: it stays a chore
 
 
 def _file() -> str:
@@ -73,19 +80,38 @@ def _save(d: OpenedChats) -> None:
     own.write_json(_file(), d)
 
 
-def issue(root: str, now: Optional[float] = None, chore: bool = False, saves: Optional[str] = None) -> Tuple[str, str]:
+def _is_chore(token: object) -> bool:
+    return isinstance(token, dict) and token.get("chore") is True
+
+
+def issue(
+    root: str,
+    now: Optional[float] = None,
+    chore: bool = False,
+    saves: Optional[str] = None,
+    tidy: Optional[str] = None,
+    writes: Optional[str] = None,
+    only: Optional[str] = None,
+) -> Tuple[str, str]:
     """A new token for a chat Shabash opens in root, and the line its prompt ends with. chore: the chat is a clean-up
-    (Clean them up), whose prompt gets no thread, list or branch (Robin, 13 Nov: "it's just a clean up task"). saves:
+    (Clean them up), which gets no thread, list or branch (Robin, 13 Nov: "it's just a clean up task"), whatever the
+    person types in it later (Robin, 7 Dec: their yes to it made a thread). tidy: a Tidy up chat, a chore too, by the
+    ID of its copy of the files it may change (tidycopies.py). saves:
     the one git step (STEPS) of a Save, Restore, Start saving versions ("commit") or Back up ("push") press for
-    someone who doesn't use git, whose agent asks before it takes it (may_save)."""
+    someone who doesn't use git, whose agent asks before it takes it (may_save). writes: the path of the one to-do list
+    a Generate steps chat may save through the helper, by its mark (list_of). only: the one file this chat may write
+    (only_file)."""
     if saves is not None and saves not in STEPS:
         raise ValueError(f"not a step a save mark allows: {saves!r}")  # a bug in its caller
     t = now if now is not None else time.time()
     d = _load()
+    claimed = set(map(str, d["sessions"].values()))
     d["tokens"] = {
         k: v
         for k, v in d["tokens"].items()
-        if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and t - v["at"] < KEEP_S
+        if isinstance(v, dict)
+        and isinstance(v.get("at"), (int, float))
+        and (t - v["at"] < KEEP_S or (k in claimed and _is_chore(v)))
     }
     # a chat's mark goes with its token
     d["sessions"] = {s: k for s, k in d["sessions"].items() if isinstance(k, str) and k in d["tokens"]}
@@ -96,8 +122,11 @@ def issue(root: str, now: Optional[float] = None, chore: bool = False, saves: Op
     d["tokens"][token] = {
         "root": root,
         "at": t,
-        **({"chore": True} if chore else {}),
+        **({"chore": True} if chore or tidy else {}),
+        **({"tidy": tidy} if tidy else {}),
         **({"saves": saves} if saves else {}),
+        **({"writes": writes} if writes else {}),
+        **({"only": only} if only else {}),
     }
     _save(d)
     return token, LINE.format(token)
@@ -124,14 +153,14 @@ def _session(session: object) -> Optional[str]:
     return session if isinstance(session, str) and session else None
 
 
-def on_event(kind: str, session: object, prompt: object) -> None:
+def on_event(kind: str, session: object, prompt: object) -> bool:
     """The prompt hook's call on every event: a prompt claims a token it carries; a prompt or a turn's end moves a Save
-    or Restore chat's ask on (_saves_on)."""
-    if kind == "UserPromptSubmit":
-        claim(session, prompt)
+    or Restore chat's ask on (_saves_on). -> whether this prompt claimed one: Shabash just sent it"""
+    claimed = kind == "UserPromptSubmit" and claim(session, prompt)
     sid = _session(session)
     if kind in ("UserPromptSubmit", "Stop") and sid:
         _saves_on(kind, sid, prompt)
+    return claimed
 
 
 def _saves_on(kind: str, session: str, prompt: object) -> None:
@@ -176,23 +205,86 @@ def _step_of(token: object) -> Optional[str]:
     return "commit" if v is True else v if v in STEPS else None
 
 
-def marked(prompt: str, root: str, chore: bool = False, saves: Optional[str] = None) -> str:
-    """The prompt as Shabash opens a chat with it: ending with the chat's mark, unless it carries one already (Sort with
-    Claude's brief adds its own). chore and saves: as issue's."""
+# said in the prompt itself: Cursor takes Shabash's note on naming a task as a chat starts, before the prompt's mark
+# can say it's a chore (session_event.start_note)
+ONE_OFF = "This chat is a one-off: don't name a task or start a thread for it."
+
+
+def marked(
+    prompt: str,
+    root: str,
+    chore: bool = False,
+    saves: Optional[str] = None,
+    writes: Optional[str] = None,
+    only: Optional[str] = None,
+) -> str:
+    """The prompt as Shabash opens a chat with it: ending with the chat's mark, unless it carries one already (Tidy up's
+    does). chore, saves, writes and only: as issue's."""
     if TOKEN.search(prompt):
         return prompt
-    _, line = issue(root, chore=chore, saves=saves)
-    return prompt.rstrip("\n") + "\n\n" + line
+    _, line = issue(root, chore=chore, saves=saves, writes=writes, only=only)
+    return prompt.rstrip("\n") + "\n\n" + (ONE_OFF + "\n\n" if chore else "") + line
 
 
-def chore_prompt(prompt: object) -> bool:
-    """Whether this prompt carries the mark of a clean-up chat Shabash opened (issue's chore), by its token. Only that
-    prompt: what the person types later in the same chat is work like any other."""
+def _token_of(session: object, prompt: object) -> object:
+    """The token a chat goes by: the one its prompt carries, when Shabash issued it, else the one the session claimed.
+    The prompt's own is for an event with no session ID."""
+    d, sid = _load(), _session(session)
     m = TOKEN.search(prompt) if isinstance(prompt, str) else None
-    if not m:
-        return False
-    v = _load()["tokens"].get(m.group(1))
-    return isinstance(v, dict) and v.get("chore") is True
+    if m and m.group(1) in d["tokens"]:
+        return d["tokens"][m.group(1)]
+    return d["tokens"].get(str(d["sessions"].get(sid))) if sid else None
+
+
+def chore_chat(session: object, prompt: object = None) -> bool:
+    """Whether this chat is a chore Shabash opened (issue's chore), by its session ID: from its first prompt to its
+    last, whatever the person types in it. One Shabash later sends other work into (a prompt with a mark that isn't a
+    chore's, claimed by the same session) is an ordinary chat from then on."""
+    return _is_chore(_token_of(session, prompt))
+
+
+def chores() -> Set[str]:
+    """Every chore chat's session ID, for the app to leave them out of its threads (scan, rows)."""
+    d = _load()
+    return {s for s, k in d["sessions"].items() if _is_chore(d["tokens"].get(str(k)))}
+
+
+def list_of(mark: str) -> Optional[str]:
+    """The path of the one list a Generate steps chat was opened to write (issue's writes), by the mark its prompt ends
+    with ("chat-..."); None for any other chat's, and for a mark Shabash never issued."""
+    token = _load()["tokens"].get(mark.strip()[len("chat-") :]) if mark.strip().startswith("chat-") else None
+    got = token.get("writes") if isinstance(token, dict) else None
+    return got if isinstance(got, str) and got else None
+
+
+def _tidy(token: object) -> Optional[str]:
+    got = token.get("tidy") if isinstance(token, dict) else None
+    return got if isinstance(got, str) and got else None
+
+
+def tidy_of(session: object) -> Optional[str]:
+    """The ID of a Tidy up chat's copy (issue's tidy), or None for any other chat."""
+    return _tidy(_token_of(session, None))
+
+
+def tidies() -> Dict[str, str]:
+    """{a copy's ID: its Tidy up chat's session ID}, for the app to say whether that chat is open."""
+    d = _load()
+    by = {_tidy(d["tokens"].get(str(k))): s for s, k in d["sessions"].items()}
+    return {t: s for t, s in by.items() if t}
+
+
+def unheard() -> Dict[str, Tuple[str, float]]:
+    """{a copy's ID: the token its launch got, and when (time.time())} for each Tidy up launch whose chat's first
+    message hasn't come: its window may be waiting for the person, closed, or never have run."""
+    d = _load()
+    claimed = set(map(str, d["sessions"].values()))
+    out: Dict[str, Tuple[str, float]] = {}
+    for k, v in d["tokens"].items():
+        tidy, at = _tidy(v), v.get("at") if isinstance(v, dict) else None
+        if tidy and k not in claimed and isinstance(at, (int, float)):
+            out[tidy] = (k, float(at))
+    return out
 
 
 def sent(prompt: object) -> bool:
@@ -204,7 +296,9 @@ def sent(prompt: object) -> bool:
 
 def adopt(session: str, root: str) -> None:
     """A chat Shabash reopens as it was, with no prompt to carry a mark (Continue's "or open session"): recorded by the
-    session ID it reopens."""
+    session ID it reopens. A chore chat reopened is still that chore."""
+    if chore_chat(session):
+        return
     token, _ = issue(root)
     d = _load()
     d["sessions"][session] = token
@@ -214,6 +308,17 @@ def adopt(session: str, root: str) -> None:
 def is_ours(session: object) -> bool:
     sid = _session(session)
     return bool(sid) and sid in _load()["sessions"]
+
+
+def only_file(session: object) -> Optional[str]:
+    """The one file this chat may write (issue's only), for a chat that copies a person's docs; None for any other."""
+    sid = _session(session)
+    if not sid:
+        return None
+    d = _load()
+    v = d["tokens"].get(str(d["sessions"].get(sid)))
+    only = v.get("only") if isinstance(v, dict) else None
+    return only if isinstance(only, str) and only else None
 
 
 def may_save(session: object, step: str) -> bool:

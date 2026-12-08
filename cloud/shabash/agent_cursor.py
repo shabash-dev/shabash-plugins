@@ -94,6 +94,7 @@ PROFILE: dict[str, object] = dict(
     shows_line=False,
     says_compacted=False,
     reader="cursor",
+    checks_unread="Cursor keeps no record of whether a check passed",
     settings_files=("cli-config.json",),
     version_field="cursor_version",
     # seen on 2026-09-29 with Cursor 3.22 (cursor.com/docs/agent/hooks); a shell step reported on its own is Bash

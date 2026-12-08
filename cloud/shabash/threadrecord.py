@@ -1403,7 +1403,11 @@ def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
     unknown = [s for s in _words(args.get("docs")) if not facts["doc"](s)]
     if unknown:
         have = facts["sections"]()
-        there = f"they have: {', '.join(have)}" if have else "the repo has none Shabash reads: leave docs out"
+        words = (  # what tells two READMEs apart
+            "each one's words are in `~/.shabash/checklists/_docs/<section>.md`, and the path of the file they're from in "
+            "`~/.shabash/checklists/_docs/<the part before its first slash>.json`"
+        )
+        there = f"they have: {', '.join(have)}; {words}" if have else "the repo has none Shabash reads: leave docs out"
         out += [f"section {s} isn't in the repo's docs ({there})" for s in unknown]
     out += _breaks(args)
 

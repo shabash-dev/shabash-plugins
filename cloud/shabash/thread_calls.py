@@ -249,8 +249,8 @@ REUSES_ASKED = "reuses-asked"  # ~/.shabash/reuses-asked/<session>: the plans al
 
 def reuses_said(home: str, sid: str, tid: str, cwd: str) -> str:
     """After save_plan, with Plan checks on: the helpers the thread's saved plan names in its `reuses` that no tracked
-    file of the chat's repo defines (judgment.not_in_repo, one `git grep` by name in a folder the person ticked;
-    AGENTS.md rule 1's ninth exception), said once a session per plan (its line's number); "" when each is there,
+    file of the chat's repo defines (judgment.not_in_repo, one `git grep` by name in a folder the person ticked),
+    said once a session per plan (its line's number); "" when each is there,
     the plan names none, or it was looked for already. Nothing found is kept or sent."""
     import fixcheck, flags, judgment
 

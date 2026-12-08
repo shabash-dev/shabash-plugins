@@ -1,5 +1,5 @@
-"""A commit with a key in it is held before it's made (E11, P0; Robin, 15 Nov: "ok" to a written exception to trust rule
-1, TRUST-RULES.md). Before an agent's `git commit` in a folder the person ticked, the lines that commit adds are read on
+"""A commit with a key in it is held before it's made (E11, P0; Robin, 15 Nov: "ok" to reading the
+lines a commit adds). Before an agent's `git commit` in a folder the person ticked, the lines that commit adds are read on
 this Mac, only to look for a known key's shape (KEY_SHAPE): an API key's or token's prefix and length, or a private
 key's block with its key under it. One found refuses the commit, naming its file and line and the kind of key by its
 public prefix (`ghp_`, `sk-`), never any of the key. Nothing read is kept or sent; each read is recorded (reads.py,

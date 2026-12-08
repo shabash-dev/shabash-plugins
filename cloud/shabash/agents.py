@@ -1,6 +1,6 @@
 """Agents: each coding agent Shabash works with, in one place.
 
-Shabash reads the history of, and adds its hooks and commands to, Claude Code, Codex and Cursor. What differs between
+Shabash reads the history of, and adds its hooks and commands to, each agent in FILES the person ticks. What differs between
 them is one Profile each: what it's called, where its files are, the program and Mac app that run it, how its
 commands are typed and what its hooks can't do. Each agent's record is its own file (agent_claude.py...), plain data
 this module makes a Profile of. Code asks the profile (`agents.get(a).hooks_file`, `agents.get(a).own_switch`) instead
@@ -80,6 +80,7 @@ class Profile:
         "typed_from_hooks",
         "stop_gives_last",
         "tells_passed",
+        "checks_unread",
         "archived_at_end",
         "if_missing",
         "app_resumes",
@@ -151,6 +152,7 @@ class Profile:
     typed_from_hooks: bool
     stop_gives_last: bool
     tells_passed: bool
+    checks_unread: str | None
     archived_at_end: bool
     if_missing: str | None
     app_resumes: bool
@@ -269,6 +271,8 @@ class Profile:
 #                     transcript, which event_log.last_said reads
 #   tells_passed      its hooks say whether a shell step passed or failed, so a check its agent ran has a result
 #                     (threadfiles.checks: where they can't, the check reads No result, never passed)
+#   checks_unread     why its own record of a chat can't say whether a check passed, so the person's checks never hold its
+#                     commits and merges (Cursor's, Grok Build's), or None where commitchecks.py reads it
 #   archived_at_end   its transcript is copied into Shabash's archive as its session ends (session_end starts
 #                     archive_one); Codex's and Cursor's chats are kept by archive.py's own pass
 #   if_missing        who opens its work when its program isn't on this Mac (srv_launch.launch_one): itself (Claude
@@ -326,7 +330,8 @@ class Profile:
 #   subagent_lookups  the part of the note on keeping a chat short (prompt_note.lookups_part) that sends broad searches
 #                     and screenshot checks to its own subagents, in its words, or "" where it starts one only when the
 #                     person asks (Codex: developers.openai.com/codex/subagents)
-# each agent's file, in kinds.AGENTS' order: a new agent is its file here and its id there (test_agents checks they agree)
+# each agent's file, in kinds.AGENTS' order: a new agent is its file here and its id there (test_agents checks they agree).
+# It joins only with Robin's yes (22 Nov), as a new read and write on the person's Mac
 FILES = (agent_claude, agent_codex, agent_cursor, agent_grok, agent_copilot, agent_goose, agent_opencode)
 PROFILES: dict[str, Profile] = {str(m.PROFILE["id"]): Profile(**m.PROFILE) for m in FILES}
 
@@ -343,6 +348,7 @@ PAGE_FIELDS = (
     "reads_commands_of",
     "own_switch",
     "says_waiting",
+    "checks_unread",
     "program",
     "get_from",
     "install_cmd",

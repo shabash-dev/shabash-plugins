@@ -69,6 +69,7 @@ PROFILE: dict[str, object] = dict(
     shows_line=False,
     says_compacted=False,
     reader="copilot",
+    checks_unread=None,
     settings_files=("settings.json",),
     # Claude Code's shapes: with Claude's event names its input carries Claude's field names, and nothing of its own
     # tells its events apart, so Shabash's entries carry --copilot (agentio.agent_of)

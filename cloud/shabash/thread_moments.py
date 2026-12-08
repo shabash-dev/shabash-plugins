@@ -126,14 +126,26 @@ def _decision(c: Commit) -> str:
 
 def opened(e: Event, home: str, sid: str, stamps: list[PrStamp] | None) -> Said | None:
     """Right after `gh pr create` opened PRs (stamp_pr's stamps) that aren't drafts: at_pr for each typed thread's."""
-    import mergegate
-
-    creates = [
-        w for w in mergegate.segment_words(_shell(e)) if w and w[0].endswith("gh") and w[1:3] == ["pr", "create"]
-    ]
-    if not stamps or all(_draft(w[3:]) for w in creates):
+    if not stamps or not opens_ready(e):
         return None  # a draft opens before the work is done: marking it ready says the line
     return at_pr(e, home, sid, [(int(s["number"]), str(s["id"])) for s in stamps if s.get("id")])
+
+
+def _gh_pr(e: Event, verb: str) -> list[list[str]]:
+    """The words of each `gh pr <verb>` in the step's command."""
+    import mergegate
+
+    return [w for w in mergegate.segment_words(_shell(e)) if w and w[0].endswith("gh") and w[1:3] == ["pr", verb]]
+
+
+def opens_ready(e: Event) -> bool:
+    """Whether a `gh pr create` in the step opens a PR that isn't a draft."""
+    return any(not _draft(w[3:]) for w in _gh_pr(e, "create"))
+
+
+def marks_ready(e: Event) -> bool:
+    """Whether the step marks a PR ready: `gh pr ready`, never its --undo."""
+    return any("--undo" not in w for w in _gh_pr(e, "ready"))
 
 
 def _draft(words: list[str]) -> bool:

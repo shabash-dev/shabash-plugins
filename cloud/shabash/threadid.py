@@ -35,23 +35,6 @@ def minted(tid: object) -> bool:
     return isinstance(tid, str) and MINTED.match(tid) is not None
 
 
-# The line Have Claude test's chat ends its first prompt with (testrun.prompt): the threads it tests, by ID. The prompt
-# hook keeps them for the chat, which then has no task of its own and starts no thread (25 Oct: one test chat named
-# "Test the In review threads' checks on their own branches" as a thread, and it sat in the finished bar as work)
-RUN = "Shabash test run: "
-
-
-def run_line(tids: list[str]) -> str:
-    return RUN + " ".join(tids)
-
-
-def run_in(prompt: object) -> list[str]:
-    """The thread IDs on a prompt's last line when that line is run_line's, each one mint made; [] otherwise."""
-    lines = [x for x in str(prompt or "").splitlines() if x.strip()]
-    last = lines[-1].strip() if lines else ""
-    return [t for t in last[len(RUN) :].split() if minted(t)] if last.startswith(RUN) else []
-
-
 # The line a PR's description carried its thread's ID in, hidden on GitHub (an HTML comment), written when the PR opened
 # (Robin, 20 Oct: "when a PR is created, it needs to be created with the thread's id hash"; #147 was filed under the
 # chat's previous task). Since 6 Nov none is written: a PR is stamped by its number (prmarks), and the line is read only

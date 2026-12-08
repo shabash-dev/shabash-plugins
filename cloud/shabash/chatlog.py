@@ -1,5 +1,5 @@
 """One log for each chat's issues: what its agent suggested, what the person linked, and each Not this, one line
-each, in ~/.shabash/chats/<repo>/<session id>.jsonl (Robin, 3 Dec: yes to suggested links confirmed by you, rule 1).
+each, in ~/.shabash/chats/<repo>/<session id>.jsonl (Robin, 3 Dec: yes to suggested links confirmed by you, rule 1). Only the person can read it, and it's never sent.
 
 A chat is one session on one branch, so its issue is the chat's, never each thread's. A line is written when its
 event happens, by the code that sees it: the helper's `name_issue` (an agent's suggestion), the app's Link, Not this

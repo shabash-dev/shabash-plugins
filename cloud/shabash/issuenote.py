@@ -1,5 +1,4 @@
-"""The notes about a chat's issue, after its agent opens a PR (Robin, 3 Dec: suggested links, confirmed by you;
-TRUST-RULES.md rule 3).
+"""The notes about a chat's issue, after its agent opens a PR (Robin, 3 Dec: suggested links, confirmed by you).
 
 A chat with no issue: the note gives the agent the person's open issues (openissues.py's file, never a tracker) and
 asks it to name the one or two that fit, or a project, through Shabash's helper (`name_issue`), or nothing. It never

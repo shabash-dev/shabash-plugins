@@ -8,7 +8,7 @@ import agentio, levers, nextmove, own  # the hooks' shared modules, most of them
 from base import tilde  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
-import chat_branch, chat_marks, chat_place, filed_chat, mark_box, note_text, person_switch
+import chat_branch, chat_marks, chat_place, mark_box, note_text, person_switch
 import standing_rules, work_level
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -426,19 +426,6 @@ def task_note(
     if start:
         todo += ", and `repos` naming" if tool else ", and a line `repos: ` naming"
         todo += " the repos it changes"
-    run = filed_chat.filed_run(home, sid)
-    if run:  # Have Claude test's chat: no task of its own (take_mark starts none), only the threads it tests
-        ids = ", ".join(f"`{t}`" for t in run)
-        name = (
-            f"save that thread's name and its `id` with the `save_task` tool of the `shabash` MCP server, session `{sid}`"
-            if tool
-            else f"write that thread's name and a line `id: <its id>` as the first lines of `{box}` with the Write tool"
-        )
-        return rulebook.told(
-            "R-name-task",
-            f"Shabash: this chat is Have Claude test's run over these threads: {ids}. It has no task of its own, so "
-            f"don't name one. When you work on one of them (a fix on its branch), {name}. Don't mention this note.",
-        )
     cos = own_companies(home)
     if cos:  # the companies the person named (companies.py): Claude picks the one the work is in
         # only when one fits: work that fits none stays under its folder or repo (fact check of Anthony's plan, 12 Oct)

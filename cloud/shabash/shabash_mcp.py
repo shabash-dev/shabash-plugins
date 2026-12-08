@@ -283,10 +283,15 @@ TOOLS: list[dict[str, object]] = [
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["path", "text"],
+            "required": ["session", "path", "text"],
             "properties": {
+                "session": SESSION,
                 "path": {"type": "string", "description": "The checklist's path, as Shabash gave it"},
                 "text": {"type": "string", "description": "The whole checklist, as markdown"},
+                "mark": {
+                    "type": "string",
+                    "description": "Only when the message that opened this chat asks for it: the `chat-` mark it ends with",
+                },
             },
         },
         "annotations": {
@@ -733,7 +738,7 @@ def teammates(a: Mapping[str, object]) -> str:
             "Shabash hasn't read teammates' branches yet: ask the person to press Refresh in Shabash, then ask again."
         )
     if read.get("github") is False:
-        return "Shabash reads teammates' branches once the person allows GitHub in Shabash: Setup's Check GitHub step, or Settings → GitHub."
+        return "Shabash reads teammates' branches once the person allows GitHub in Shabash: Setup's Choose your repos step, or Settings → GitHub."
     items = [obj(x) for x in listed(obj(read.get("repos")).get(str(project.get("key") or "")))]
     mine = [x for x in items if x.get("yours") == branch and x.get("kind") in TOUCHES]
     when = str(read.get("read_at") or "")[:16].replace("T", " ")
@@ -830,6 +835,29 @@ def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
     return run
 
 
+def _no_chore(call: str, a: Mapping[str, object]) -> None:
+    """Each call that saves would make or link a thread: refused in a chore chat Shabash opened, which has none. But for
+    the one list a Generate steps chat was opened to write: its call gives the mark from its prompt, which Shabash made
+    and tied to that list's path (openedchats.list_of). A call with a mark saves that list or nothing, whatever session
+    it names. One with none goes by the session it names, as an ordinary chat's does."""
+    import openedchats
+
+    mark = str(a.get("mark") or "") if call == "save_checklist" else ""
+    if mark:
+        if openedchats.list_of(mark) == os.path.abspath(os.path.expanduser(str(a.get("path") or ""))):
+            return
+        raise ValueError(
+            "Nothing was saved: `mark` must be the `chat-` mark at the end of the message that opened this chat, and "
+            "`path` the list that message names"
+        )
+    if openedchats.chore_chat(_session(a)):
+        raise ValueError(
+            "Shabash opened this chat for one small job, so it has no thread and nothing was saved. Go on with the job. "
+            "Other work belongs in a new chat"
+            + (". If the job is to write a list, give its `mark` too" if call == "save_checklist" else "")
+        )
+
+
 # the tools an agent can call, by name
 CALLS: dict[str, Callable[[Mapping[str, object]], str]] = {
     "save_task": save_task,
@@ -869,7 +897,10 @@ def answer(msg: Mapping[str, object]) -> dict[str, object] | None:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"no tool {name}"}}
         _TOLD.clear()
         try:
-            text, err = fn(obj(params.get("arguments"))), False
+            args = obj(params.get("arguments"))
+            if isinstance(name, str) and name in kinds.SAVES:
+                _no_chore(name, args)
+            text, err = fn(args), False
         except (ValueError, OSError) as e:
             text, err = str(e), True
         text = " ".join([text, *_TOLD])  # what a mark the call took tells the agent, refused or not

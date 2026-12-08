@@ -53,12 +53,13 @@ if TYPE_CHECKING:
     class GitCheckout(TypedDict, total=False):
         """The checkout a chat is in (checkout): its top folder, whether it holds another chat's unfinished work, and
         how many files in it have uncommitted changes, and how many of those git tracks (edited: a file git doesn't
-        track yet goes along with a branch switch and leaves no one's work behind)."""
+        track yet goes along with a branch switch and leaves no one's work behind). Both None: git didn't answer in
+        time, so nobody knows (unseen)."""
 
         top: str
         busy: bool
-        dirty: int
-        edited: int
+        dirty: int | None
+        edited: int | None
 
     class SandboxPush(TypedDict):
         """sandbox_push: which of REMOTE_CMDS the sandbox stops, in their order, and whether a command may be run
@@ -351,6 +352,12 @@ def repo_kind(p: Mapping[str, object], known: KnownKinds | None = None) -> tuple
     k = known_kinds() if known is None else known
     pressed = repochoices.kind_set(k["pressed"], p.get("paths"))
     return (pressed == "team", "you", "") if pressed else worked_kind(p, k)
+
+
+def kind_known(p: Mapping[str, object], why: RepoWhy) -> bool:
+    """Whether repo_kind's answer (why) comes from something known. "alone" with nobody's commits read (build.py's team
+    is None) is only what Shabash takes a repo for until it knows."""
+    return why != "alone" or isinstance(p.get("team"), dict)
 
 
 def worked_kind(p: Mapping[str, object], known: KnownKinds | None = None) -> tuple[bool, RepoWhy, str]:
@@ -728,13 +735,14 @@ def _hides_ssh(path: object) -> bool:
 
 def _over_ssh(root: str, push: bool) -> bool:
     """Whether origin is reached over SSH (git@host:owner/repo or ssh://) for a push (its push URL, which a pushurl or
-    pushInsteadOf can make differ) or for a fetch or pull (its fetch URL)."""
+    pushInsteadOf can make differ) or for a fetch or pull (its fetch URL). A git too slow to say raises
+    TimeoutExpired: that's no answer, and the caller keeps answers for days (sandbox_push)."""
     import flags
 
     try:
         argv = [flags.program("git"), "-C", root, "remote", "get-url", *(["--push"] if push else []), "origin"]
         url = reads.run_process(argv, "git-guidance", capture_output=True, text=True, timeout=2).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired, TypeError):  # no git, too slow, or no folder: no remote to read
+    except (OSError, TypeError):  # no git, or no folder: no remote to read
         return False
     return bool(re.match(r"(ssh://|[\w.-]+@[\w.-]+:)", url))
 
@@ -817,7 +825,10 @@ def sandbox_push(root: str | None) -> SandboxPush | None:
             return None
         if isinstance(v, dict) and isinstance(v.get("way_out"), bool) and isinstance(v.get("stopped"), list):
             return {"stopped": [str(x) for x in v["stopped"]], "way_out": v["way_out"]}
-    got = _sandbox_push_now(root)
+    try:
+        got = _sandbox_push_now(root)
+    except subprocess.TimeoutExpired:  # git didn't say how origin is reached: asked again next time
+        return None
     d = _cache_load()
     d[key] = {"at": time.time(), "sig": sig, "v": got}
     _cache_save(d)
@@ -892,27 +903,33 @@ def checkout(
     cwd: str | None, sid: str | None = None, finished: Callable[[str], bool] | None = None
 ) -> GitCheckout | None:
     """{top, busy, dirty, edited}: the checkout cwd is in, whether it holds another chat's unfinished work
-    (folder_state), how many files in it have uncommitted changes and how many of those git tracks. None outside git.
-    Cached a minute.
+    (folder_state), how many files in it have uncommitted changes and how many of those git tracks (both None when git
+    didn't answer in time: unseen). None outside git. Cached a minute.
 
     finished(tid) -> bool: see folder_state. The hooks pass checklist's; nothing else needs to."""
-    import flags
+    import flags, gitplace
 
     if cwd is None or not flags.ticked(cwd, "git-guidance"):
         return None  # no folder, or one the person didn't tick in Setup: git isn't run in it
-    try:
-        argv = [flags.program("git"), "-C", cwd, "rev-parse", "--show-toplevel"]
-        top = reads.run_process(
-            argv,
-            "git-guidance",
-            capture_output=True,
-            text=True,
-            timeout=2,
-        ).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired, TypeError):  # no git, too slow, or no folder: not a checkout
-        return None
-    if not top:
-        return None
+    place = gitplace.find(cwd, "git-guidance")  # git's own files: a git slower than its 2 s read as no checkout
+    if place:
+        top = place[0]
+    else:  # they don't settle it: ask git
+        try:
+            argv = [flags.program("git"), "-C", cwd, "rev-parse", "--show-toplevel"]
+            top = reads.run_process(
+                argv,
+                "git-guidance",
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
+        except subprocess.TimeoutExpired:  # too slow to say: not known, never "no checkout"
+            return {"busy": False, "dirty": None, "edited": None}
+        except (OSError, TypeError):  # no git, or no folder: not a checkout
+            return None
+        if not top:
+            return None
     top = os.path.realpath(top)
     key = f"co:{top}:{sid or ''}"
     c = _cache_load().get(key)
@@ -920,22 +937,32 @@ def checkout(
     kept = c.get("v") if isinstance(c, dict) and isinstance(at, (int, float)) and time.time() - at < 60 else None
     if isinstance(kept, dict):  # one cut short or of another shape is looked at again: the file is a cache
         top_, busy, dirty_, edited_ = kept.get("top"), kept.get("busy"), kept.get("dirty"), kept.get("edited")
-        if isinstance(top_, str) and isinstance(busy, bool) and isinstance(dirty_, int) and isinstance(edited_, int):
-            return {"top": top_, "busy": busy, "dirty": dirty_, "edited": edited_}
+        if isinstance(top_, str) and isinstance(busy, bool):
+            if isinstance(dirty_, int) and isinstance(edited_, int):
+                return {"top": top_, "busy": busy, "dirty": dirty_, "edited": edited_}
+            # not known is kept too: one hook asks more than once, and has 5 s in all
+            if "dirty" in kept and "edited" in kept and dirty_ is None and edited_ is None:
+                return {"top": top_, "busy": busy, "dirty": None, "edited": None}
     st = flags.ask_git(top, "status", "--porcelain", why="git-guidance", timeout=2)
-    # None: git status failed, none counted as uncommitted
-    changed = [] if st is None else [x for x in st.stdout.splitlines() if x.strip()]
-    edited = len([x for x in changed if not x.startswith("??")])  # `??` marks a file git doesn't track
+    # None: git status failed or was too slow, so what's uncommitted isn't known (it isn't nothing)
+    changed = None if st is None or st.returncode else [x for x in st.stdout.splitlines() if x.strip()]
     v: GitCheckout = {
         "top": top,
         "busy": folder_taken(top, sid, finished=finished),
-        "dirty": len(changed),
-        "edited": edited,
+        "dirty": None if changed is None else len(changed),
+        # `??` marks a file git doesn't track
+        "edited": None if changed is None else len([x for x in changed if not x.startswith("??")]),
     }
     d = _cache_load()
     d[key] = {"at": time.time(), "v": v}
     _cache_save(d)
     return v
+
+
+def unseen(co: GitCheckout | None) -> bool:
+    """Whether this is a checkout whose uncommitted changes git didn't list in time: there may be some, so a note has
+    the agent look (`git status`) before it switches branches."""
+    return co is not None and co.get("dirty", 0) is None
 
 
 def branch_from(default: str | None) -> str:
@@ -980,17 +1007,28 @@ def new_work(
             f"{lead}start the new work in a git worktree of its "
             f"own from {base} {cmd('git worktree add ../<folder> -b <branch>')}, since another session is working in this checkout."
         )
-    if first and co and co.get("edited"):
-        return (
-            f"This checkout has uncommitted changes. If any aren't yours from this chat, another chat or the person "
-            f"left them: leave them as they are and start this work in a git worktree of its own from {base} "
-            f"{cmd('git worktree add ../<folder> -b <branch>')}. If they're all yours, start it here instead "
-            f"{cmd('git switch -c <branch>')}."
+    look = unseen(co)
+    if first and co and (look or co.get("edited")):
+        has = (
+            "Run `git status` here first. If it shows uncommitted changes that"
+            if look
+            else "This checkout has uncommitted changes. If any"
         )
-    if co and co.get("dirty"):
-        finish = "" if merged or first else "finish this work first, or leave it uncommitted and say so. "
         return (
-            f"{finish}This checkout has uncommitted changes: if any aren't "
+            f"{has} aren't yours from this chat, another chat or the person "
+            f"left them: leave them as they are and start this work in a git worktree of its own from {base} "
+            f"{cmd('git worktree add ../<folder> -b <branch>')}. If {'there are none, or ' if look else ''}they're all "
+            f"yours, start it here instead {cmd('git switch -c <branch>')}."
+        )
+    if co and (look or co.get("dirty")):
+        finish = "" if merged or first else "finish this work first, or leave it uncommitted and say so. "
+        has = (
+            "Run `git status` here first: if it shows uncommitted changes that"
+            if look
+            else "This checkout has uncommitted changes: if any"
+        )
+        return (
+            f"{finish}{has} aren't "
             f"this work's, ask the person before switching branches. Then start the new work on its own branch from {base} "
             f"{cmd('git switch -c <branch>')}."
         )

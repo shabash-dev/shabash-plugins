@@ -96,6 +96,7 @@ PROFILE: dict[str, object] = dict(
     shows_line=False,
     says_compacted=False,  # SessionStart does not say when it compacted
     reader="grok",
+    checks_unread="Grok Build's isn't read yet",
     settings_files=("config.toml",),
     # its fields in camelCase: hookEventName, which no other agent sends, tells its events apart (its repo's guide
     # gives it Grok's own name, "pre_tool_use", beside Claude's as hook_event_name, "PreToolUse"; agentio.normalize

@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 import json, os, re, shlex, sqlite3
 from typing import Callable, List, Literal, Optional
 
-import agent_goose, agent_opencode, agentio, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
+import agent_goose, agent_opencode, agentio, agents, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
 import cmdwords, mergegate, repotop, tool_call  # a checkout's top and its choices, a command's words and folders
 from tool_call import EDIT_TOOLS as EDITS  # the tools that edit a file
 
@@ -54,8 +54,8 @@ WHY = "chat-tracking"
 _OPS = ("&&", "||", "|", ";", "&")  # what joins two parts of a command line
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]+")  # Claude Code's agent IDs: a file name, never a path
 # the agents whose record of a run says how it ended: Claude Code's transcript, Codex's rollout, Copilot CLI's events,
-# Goose's and OpenCode's databases
-READS = ("claude", "codex", "copilot", "goose", "opencode")
+# Goose's and OpenCode's databases (each profile's checks_unread, which Settings and Workflow say too)
+READS = tuple(a for a, p in agents.PROFILES.items() if p.checks_unread is None)
 
 # How a check's last run since the last change ended (2 Dec): "passed", or one of these, each with its words; "none"
 # for no run since. "waiting": sent to the background with no notice of its end yet, or no result written; "hidden":

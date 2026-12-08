@@ -1,5 +1,7 @@
 """The blocks a person adds for a repo, each one of Shabash's refusals of a commit, push, PR or merge (Robin, 3 Dec:
 every block is off for every repo until the person adds it there, in Repos → Workflow; there are no default blocks).
+A team's, in the repo's own .shabash/blocks.json, are off too until the person presses Use these there (Robin, 7 Dec);
+from then on they follow that file as the team changes it on the default branch (teamblocks.py, repochoices.py).
 
   on(folder, id)   whether the block is added for the repo folder is in (repotop.choices: its main checkout's
                    choices, whichever checkout of it the step runs in), read by the hook before a tool runs and each
@@ -8,12 +10,14 @@ every block is off for every repo until the person adds it there, in Repos → W
   git_who(folder)  how far the person lets their agent take git in the repo folder is in, once they added its
                    who-does-git block (who_of), else None: nothing is held for it
   LEVEL            the git level (kinds.GIT_LEVELS) each of that block's values lets the agent reach
+  both_allow(a, b) the who-does-git value that allows only the git steps both a and b do: the stricter
   merges_main(cs)  whether the notes tell the agent to merge into the default branch, from the repo's choices
 
 Kept as `blocks: [id, ...]`, and the who-does-git block's value as `git_who`, beside each repo's checks in ~/.shabash/repo-choices.json (repochoices.set_blocks), which
 only the person changes (before_tool refuses Claude's edit of it). Each refusal and the block it's under:
 
-  commit-checks        a commit before the repo's checks pass since the last edit (commitchecks.held; Claude Code)
+  commit-checks        a commit before the repo's checks pass since the last edit (commitchecks.held, for
+                       the agents in its READS)
   no-keys              a commit adding a line shaped like a key (keygate.py)
   no-shortcuts         a commit adding a known shortcut (qualitygate.py)
   own-branch           a commit outside its thread's one branch, an agent's on the default branch (threadgate.py)
@@ -32,8 +36,8 @@ only the person changes (before_tool refuses Claude's edit of it). Each refusal 
                        into the default branch before its threads (mergestage.py, sessiongate.py)
   teammate-approves    a team's PR into the default branch before a teammate approves its latest commit
                        (mergestage._person)
-  main-checks          a merge into the default branch before the repo's checks before one pass (commitchecks.merge_held;
-                       Claude Code)
+  main-checks          a merge into the default branch before the repo's checks before one pass (commitchecks.merge_held,
+                       for the same agents)
 
 Standard library only: the hooks and the engine each carry a copy (mac/build.sh)."""
 
@@ -75,6 +79,13 @@ def who_of(c: Mapping[str, object]) -> str | None:
         return None
     who = c.get("git_who")
     return who if isinstance(who, str) and who in LEVEL else GIT_WHO_DEFAULT
+
+
+def both_allow(a: "GitWhoChoice", b: "GitWhoChoice") -> "GitWhoChoice":
+    """The who-does-git value that allows the git steps both a and b allow, and no other: a person's and their team's,
+    or two clones' of one repo. LEVEL's order, where each allows what the ones before it do."""
+    order = list(LEVEL)
+    return a if order.index(a) <= order.index(b) else b
 
 
 def merges_main(each: Iterable[Mapping[str, object]]) -> bool:

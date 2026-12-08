@@ -143,6 +143,7 @@ PROFILE: dict[str, object] = dict(
     shows_line=False,
     says_compacted=False,
     reader="codex",
+    checks_unread=None,
     settings_files=("config.toml",),
     **agent_claude.HOOK_SHAPES,  # the same names and fields as Claude Code's, plus turn_id
     # no SessionStart or subagent events (hook_entries), and no reviewer agent

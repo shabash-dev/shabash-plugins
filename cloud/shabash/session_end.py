@@ -49,6 +49,16 @@ def main() -> None:
         check_runs.ended(home, agentio.session_id(event))
     except OSError:
         agentio.trace("session_end check starts")
+    try:  # a Tidy up chat: a step it was in the middle of isn't running any more (tidystate.turn)
+        import openedchats
+
+        tidy = openedchats.tidy_of(agentio.session_id(event))
+        if tidy:
+            import tidystate
+
+            tidystate.turn(tidy)
+    except Exception:
+        agentio.trace("tidystate.turn")
     path = event.get("transcript_path")
     if (
         path and reads.exists(path, "claude-history") and agentio.profile(event).archived_at_end

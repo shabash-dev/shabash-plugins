@@ -50,7 +50,8 @@ UNMARKED = "claude"
 
 
 def from_server(e: Event) -> bool:
-    """A server's chat the Mac hands on from its inbox (cloudinbox.hand_on), read there by Shabash's reader."""
+    """A server's chat the Mac hands on from its inbox (cloudinbox.hand_on), read there by Shabash's reader. Taken
+    whether or not that agent is ticked on this Mac: pasting the setup on that server is the person's yes to it."""
     return e.get("cloud") is True and e.get("agent") in agents.FROM_SERVERS
 
 
@@ -363,6 +364,16 @@ def may_carry_on(e: Event) -> bool:
     cap, n = profile(e).followups, e.get("loop_count")
     capped = cap is not None and own_entry(e) and isinstance(n, int) and n >= cap
     return not capped and (not cursor_format(e) or e.get("status") == "completed")
+
+
+def writes(e: Event) -> tuple[str, list[str] | None] | None:
+    """A step that can change files, by its ID, with the files it names (None: a shell step, which names none); None for
+    any other step."""
+    tool, step, inp = e.get("tool_name"), e.get("tool_use_id"), e.get("tool_input")
+    if tool != "Bash" and tool not in EDITS:
+        return None
+    paths = edited_paths(tool, inp) if tool != "Bash" and isinstance(inp, dict) else None
+    return (step if isinstance(step, str) else ""), paths
 
 
 def edited_paths(tool: str, inp: Mapping[str, object]) -> list[str]:

@@ -176,13 +176,19 @@ def terminal() -> str | None:
     return process()[0]
 
 
+def last_message(e: Event) -> object:
+    """The turn's last message: Claude Code and Codex hand it to the hook; Cursor and older Claude Codes only the
+    transcript."""
+    last = e.get("last_assistant_message")
+    if not isinstance(last, str) and not agentio.profile(e).stop_gives_last and e.get("transcript_path"):
+        return last_said(e["transcript_path"])
+    return last
+
+
 def _turn_end(e: Event) -> dict[str, str]:
     """How a turn ended, for its record: {"needs": the NEEDS YOU line} when Claude asked the person something, else
     {"said": its last line}, else {}."""
-    # Claude Code and Codex hand the turn's last message to the hook; Cursor and older Claude Codes only the transcript
-    last = e.get("last_assistant_message")
-    if not isinstance(last, str) and not agentio.profile(e).stop_gives_last and e.get("transcript_path"):
-        last = last_said(e["transcript_path"])
+    last = last_message(e)
     m = NEEDS.search(last) if isinstance(last, str) else None
     need = (
         m.group(1).strip()[:240]

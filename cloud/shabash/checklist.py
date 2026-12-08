@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from typing import Final
     from typing_extensions import TypeGuard  # typing's own from 3.10
     from typing_extensions import Unpack  # typing's own from 3.11
-    from records import ChatAsks, Checklist, ChecklistIds, DraftStep, ListNames
+    from records import ChatAsks, Checklist, ChecklistIds, ListNames
     from records import (
         ChatBranch,
         Choice,
@@ -1624,17 +1624,6 @@ def by_file(company: str, rel: object) -> ListFile | None:
     return read_file(p) if p else None
 
 
-def branch_of(company: str, c: ListFile | None) -> str | None:
-    """The branch this list is filed under in the company's index ("branch:<name>"), or None: where its work is."""
-    if not c:
-        return None
-    here = os.path.realpath(c["path"])
-    for k, v in _index(company).items():
-        if k.startswith("branch:") and os.path.realpath(os.path.join(folder(company), v)) == here:
-            return k[7:]
-    return None
-
-
 def rel(company: str, c: ListFile | None) -> str | None:
     return os.path.relpath(c["path"], folder(company)) if c else None
 
@@ -2341,7 +2330,7 @@ def seed(
 def _write_seeded(
     company: str, key: str, p: str, lines: list[str], ids: ChecklistIds, new: bool = False
 ) -> ListFile | None:
-    """Saves a list Shabash drafted (seed, write_draft; write_list's with new, a new file only) at p, files it under
+    """Saves a list Shabash drafted (seed; write_list's with new, a new file only) at p, files it under
     this work, and returns it as read back."""
     try:
         _write(p, "\n".join(lines) + "\n", new)  # makes its folder; new: two hooks at once never write it twice
@@ -2354,34 +2343,6 @@ def _write_seeded(
     except OSError:
         pass  # the index can't be written: the list is still found by its file name (find's fallback)
     return read_file(p)
-
-
-def write_draft(
-    company: str,
-    key: str,
-    title: object,
-    task: object,
-    items: list[DraftStep],
-    follow_up: Iterable[object] = (),
-    **ids: Unpack[ChecklistIds],
-) -> ListFile | None:
-    """A to-do list Shabash drafted from the work's record (plan.py): what it's for, its steps with the finished
-    ones ticked, and what comes after. Marked seeded, like seed()'s, until Claude checks it against the code.
-    Never overwrites a list that exists."""
-    have = find(company, key=key, **ids)
-    if have:
-        return have
-    p = path(company, key)
-    title, task = _plain(title), _plain(task)
-    steps = [(_plain(i["text"]), i.get("done", False)) for i in items]
-    after = [_plain(x) for x in follow_up]
-    lines = [f"# {title}", SEEDED, ""]
-    if task:
-        lines += [f"The task: {task}", ""]
-    lines += [item_line(text, done) for text, done in steps]
-    if after:
-        lines += ["", "## Follow-up"] + [f"- {x}" for x in after]
-    return _write_seeded(company, key, p, lines, ids)
 
 
 def write_list(

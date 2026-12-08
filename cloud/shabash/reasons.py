@@ -29,6 +29,14 @@ class Reason:
     def __init__(self, words: str, allowed: str, *, checked: str | None = None, standing: bool = False) -> None:
         self.words, self.allowed, self.checked, self.standing = words, allowed, checked, standing
 
+    def allowed_for(self, ticked: bool) -> str:
+        """What allowed it for one path, ticked: whether it's in a folder the person ticked. For a path that isn't, the
+        ticked folders are never named as what allowed it: only the rest of the reason's, or nothing."""
+        if ticked or not self.allowed.endswith(TICKED):
+            return self.allowed
+        rest = self.allowed[: -len(TICKED)]
+        return f"{rest.removesuffix(' and ')} in {ACCESS}" if rest else ""
+
 
 class Kind:
     """One kind of line the record keeps (look, read, folder, run, gate, list): one per function of reads.py's that
@@ -96,13 +104,14 @@ REASONS = {
     "chat-tracking": Reason("following what your chats do", HOOKS),
     "git-guidance": Reason("how far Claude takes git", f"the How your agent finishes its work rows in {OWN_SETTINGS}"),
     "cited-docs": Reason(
-        "whether docs you added changed since your agent formatted them, and whether each docs folder your team's "
+        "whether docs you added changed since your agent copied them, and whether each docs folder your team's "
         "repo lists is there",
         "the Add a doc button on Repos → Workflow, and your team's repo for the folders it lists",
     ),
-    "clash-check": Reason(
-        "whether an instruction file changed since Claude checked it against your settings",
-        "the Your agents' docs card on Threads, or Settings",
+    "tidy-copy": Reason(
+        "the private copy of your instruction files that Undo puts back and Show copy shows, whether one changed since, "
+        "and its changed lines when you click it",
+        f"{PRESSED} Tidy up",
     ),
     "rules-map": Reason("where your rules for Claude belong", "the Your agents' docs card on Threads, or Settings"),
     "pr-receipt": Reason("the receipt in your PR", f"the PR receipts setting in {OWN_SETTINGS}"),

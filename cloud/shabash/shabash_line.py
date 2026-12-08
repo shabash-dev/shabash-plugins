@@ -5,6 +5,7 @@ note to Claude (additionalContext, a Stop's reason) is written for Claude; this 
 hook's `systemMessage`, which Claude Code shows and Claude doesn't read. One line a moment, only where Shabash changed
 what happens (a thread started or asked about, Claude sent on or back, a step held, hidden text flagged) or did git
 work for a thread (a branch named, a commit or PR linked, a merge let through); ticks and reminders say nothing.
+One line is about neither: whose macOS popup may come, once a Mac (POPUP).
 Claude Code only: Codex and Cursor show a hook's message differently.
 
 Each part of a hook that steps in calls say(); the place that prints the hook's answer calls add(), or alone() when
@@ -48,6 +49,8 @@ HELD_PLAN = "Held an edit until its plan is saved"  # before_tool._plan_first
 HELD_STEP = "Held a commit until one of its steps is started"  # before_tool._step_first
 HELD_MERGE, HELD_READY = "Held the merge", "Held marking the PR ready"  # then ": " and what holds it
 SENT_NEXT = "Sent Claude on to its next step: "  # then the step
+# macOS's popup about Claude Code, which people take for Shabash's (prompt_note.say_popup)
+POPUP = "If macOS says a number like 2.1.337 wants to control Terminal, that's Claude Code. Don't Allow is fine."
 
 # words that keep their capital after " · ", where each later moment starts lowercase
 NAMES = ("Claude", "Shabash", "GitHub")

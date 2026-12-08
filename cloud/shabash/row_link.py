@@ -238,14 +238,20 @@ def chat_threads(sid: str, home: str = HOME) -> list[tuple[str, str]]:
     return [(t, tid) for t, tid in reversed(chat_marks.session_tasks(home, sid)) if tid]
 
 
+TIDY_LINK = "shabash://open?show=tidy"  # Tidy up on the Workflow page (keyboard.js openFromSession)
+
+
 def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
     """Opens this chat's threads in the Mac app, its current one's drawer open; returns what to show in the terminal:
     each thread of the chat and where it stands, the current one's steps under it. typed: the command as typed;
     agent: the chat's ("claude", "codex", "cursor")."""
-    import subprocess
+    import subprocess, openedchats
 
-    cur = target(sid, cwd)
-    argv = [opener(), link(sid, cur["thread"] if cur else None)]
+    tidying = openedchats.tidy_of(sid) is not None
+    if openedchats.chore_chat(sid) and not tidying:
+        return "Shabash opened this chat for one small job. It has no thread."
+    cur = None if tidying else target(sid, cwd)
+    argv = [opener(), TIDY_LINK if tidying else link(sid, cur["thread"] if cur else None)]
     try:
         r = reads.run_process(
             argv, "open-thread", capture_output=True, timeout=5
@@ -253,6 +259,10 @@ def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
         opened = r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         opened = False  # no opener, or it hung: said below as the app not being there
+    if tidying:
+        return "This chat is tidying your instruction files. It has no thread." + (
+            " Opened Tidy up in Shabash." if opened else ""
+        )
     if not opened:
         return "Shabash's Mac app isn't installed on this Mac, so there's nothing to open the thread in."
     ok = f"{typed} worked. " + (

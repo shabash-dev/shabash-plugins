@@ -130,7 +130,7 @@ def turn_facts(t: str | None) -> TurnFacts:
                     out["context"] = sent
             tools += sum(1 for b in content if isinstance(b, dict) and b.get("type") == "tool_use")
             edited |= bgjobs.edit_paths(d)
-        elif d.get("type") == "user" and isinstance(content, str) and not d.get("isMeta"):
+        elif d.get("type") == "user" and isinstance(content, str) and not asks.own_row(d):
             origin = d.get("origin")
             if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
                 continue  # Claude Code's own (a background task's notification, origin task-notification): not theirs

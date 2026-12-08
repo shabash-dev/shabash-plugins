@@ -255,9 +255,16 @@ def left_open(home: str, sid: str) -> tuple[str, str] | None:
 
 
 def all_ticked(e: Event, home: str, sid: str, cur: Now) -> tuple[str, str] | None:
-    """keep_going's send when every step and box of the thread is ticked: the ask to stop what the chat started
-    (clean_up), else None. The send back to add a turn's work to a ticked plan went on 14 Nov (Robin, from the audit
-    of 11 to 14 Nov: 14 of its 24 sends had nothing to add)."""
+    """keep_going's send when every step and box of the thread is ticked: its checks and the repo's, when no PR asked for
+    them (checks_note), then the ask to stop what the chat started (clean_up), else None. The send back to add a turn's work
+    to a ticked plan went on 14 Nov (Robin, from the audit of 11 to 14 Nov: 14 of its 24 sends had nothing to add)."""
+    import checks_note
+
+    checks = checks_note.at_end(home, sid, cur["where"])
+    if checks:
+        sent_by(home, sid, "checks")
+        shabash_line.say("Asked your agent to do this work's checks")
+        return ("send", checks)
     jobs = cleanup_ask.clean_up_due(e, home, sid, cur["task"])
     if jobs is None:
         return None
@@ -749,7 +756,9 @@ def _send_on(e: Event, home: str, sid: str, rec: dict[str, object]) -> Said | No
         import rulebook
 
         rec["going"] = True
-        return rulebook.named("R-keep-going", go[1] + fresh_agent(e, home, sid))
+        # words that name their own rule (the checks, the clean-up) go as they are: adding to one gives a plain string
+        said = go[1] if isinstance(go[1], rulebook.Said) else go[1] + fresh_agent(e, home, sid)
+        return rulebook.named("R-keep-going", said)
     # a note the agent went past (notes_left.py; Robin, 5 Nov): sent back to fix it, once per state; after keep going,
     # so it never holds the agent back from its next step
     try:

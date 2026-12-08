@@ -36,7 +36,13 @@ def typed_by_person(d: Mapping[str, object]) -> bool:
     origin = d.get("origin")
     if origin is not None:
         return obj(origin).get("kind") == "human"
-    return not d.get("isMeta") and not str(d.get("entrypoint") or "sdk").startswith("sdk")
+    return not own_row(d) and not str(d.get("entrypoint") or "sdk").startswith("sdk")
+
+
+def own_row(d: Mapping[str, object]) -> bool:
+    """A user entry Claude Code marks as its own: a meta line, or the summary it writes when it compacts a chat, which
+    has no origin and the chat's own entrypoint, as an older Claude Code's typed prompt does."""
+    return bool(d.get("isMeta") or d.get("isCompactSummary"))
 
 
 def said(line: object) -> str | None:
