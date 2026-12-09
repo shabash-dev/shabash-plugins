@@ -228,8 +228,10 @@ ASKS_EVER_MAX = 99
 # 650 since save_plan's answer asks Claude Code to start the plan reader (planread.ASK, 25 words; step 5, P4), which
 # took a whole thread with its PR, its merge and the PR review on to 614; 720 since the line on keeping the chat short
 # (prompt_note.lookups_part, rule R-lean-chat, 2 Dec: 36 words, said once a chat on its first prompt) joined every
-# chat's first thread: a whole three-ask change 660 and a fix of one ask 356, which must stay under half
-THREAD_WORDS_MAX = 720
+# chat's first thread: a whole three-ask change 660 and a fix of one ask 356, which must stay under half; 810 since
+# each block the person adds is told once a chat before it refuses a step (rulebook.HOLDS, 8 Dec): 791 with every block
+# on, and no more than before with none
+THREAD_WORDS_MAX = 810
 # the most characters a list's Owner, Company or Short line holds (checklist.OWNER, COMPANY and SHORT read no more,
 # each by its own pattern), so a name an agent sends longer is refused, not cut (threadrecord.missing)
 HEADER_CHARS = 60
@@ -253,7 +255,7 @@ PLAN_LINES = 150
 # The size is a soft rule (Robin, 14 Nov: "a soft rule. it doesn't have to be exact"; 24 Nov: "not hard stop from
 # merging"): a PR of any size opens on Claude's own reason, an `Over the size: <why>` line in its description at least
 # SIZE_REASON_CHARS long (sizegate.passes), and its merge is never held for its size. The prompt note warns from
-# SIZE_NEAR_BUDGET_MIN of the size, so the split is planned before the branch is over (work_level._over_budget).
+# SIZE_NEAR_BUDGET_MIN of the size, so the split is planned before the branch is over (work_level.over_budget).
 SIZE_REASON_CHARS, SIZE_NEAR_BUDGET_MIN = 20, 0.75
 # A PR this many times its size budget is far past reviewable: merging it isn't a real finish, so it's never "ready"
 # on Today (settle.rank_of; the page's bigPR files it last in its rank).
@@ -387,8 +389,6 @@ RENAME_FILES_PERCENT_MIN = 50
 # An MCP server you've used is described on Setup by at most this many of its tools, the most called first
 # (setupmap.py); every count stays for what it can do.
 SETUP_TOOLS_NAMED_MAX = 5
-# How a repo ships proposes at most this many reviewers, the people asked on most of your PRs (ship_read.py).
-SHIP_REVIEWERS_PROPOSED_MAX = 3
 
 # ---------- Where work lives (places.py) ----------
 
@@ -433,6 +433,11 @@ INDEX_LOCK_WAIT_SECONDS = 2
 # is a stopped process, and a hook must stay inside its budget (ENGINEERING.md §5, 150 ms) whatever holds the lock:
 # the event is still in the file that holds it today, and errors.log says the line is missing.
 THREAD_LOG_WAIT_SECONDS = 0.02
+# How long a hook waits for another to let go of the lock on what chats were told (fixcheck.change) before writing its
+# marks without it. A hook holds it for one small read and write; one held longer is a stopped hook's, and an agent
+# ends a hook after 5 seconds (plugin/hooks/hooks.json), its note or send lost with it. A hook waits this long at most
+# once for a stopped one: it holds one folder's lock, and base.lock_within doesn't wait for the same one twice.
+MARKS_LOCK_WAIT_SECONDS = 1
 # The most of a branch's own commits (those its default branch doesn't have) the prompt hook reads when it asks whether
 # the branch is another thread's work before linking it to the chat's task: a task's branch has a handful, and the
 # answer comes from the newest, so this only bounds the hook's time on a branch with an unrelated history.
@@ -536,6 +541,6 @@ RELAY_STATED_WAIT_MOST_SECONDS, RELAY_STATED_TRIES_AT_MOST = 90, 3
 
 # A chat's agent stops suggesting its issue once the person turns down too many (Robin, 3 Dec: suggested links,
 # confirmed by you): after at least this many suggestions across their chats, past this share turned down (Not this, or
-# a Change after linking one). Exact keys and Link one still work.
+# a Change after linking one). Exact keys and Link issue still work.
 ISSUE_SUGGESTIONS_MIN = 8
 ISSUE_TURNED_DOWN_AT_MOST = 0.25  # a share of them

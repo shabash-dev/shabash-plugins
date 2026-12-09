@@ -13,7 +13,7 @@ import re
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from rulebook import Said
+    from rulebook import Said, Yes
 
 SHOWN_MAX = 3  # the most lines a refusal names: the rest are counted, so the reason stays short
 KEPT = re.compile(r"(?:^|[\s=])Kept:\s*(\S+?):(\d+)\s+\S")  # `Kept: app/gh.py:12 <why>`, with a why; -m or --message=
@@ -25,10 +25,10 @@ def kept(words: list[str]) -> set[tuple[str, int]]:
     return {(m.group(1), int(m.group(2))) for m in KEPT.finditer(" ".join(words))}
 
 
-def held(got: tuple[list[str], str]) -> Said | None:
+def held(yes: Yes, got: tuple[list[str], str]) -> Said | None:
     """The refusal of a commit whose added lines take a known shortcut the message doesn't keep, or None. got: the
     command's words and the lines it adds (keygate.added)."""
-    import rulebook, shortcut_lines
+    import shortcut_lines
 
     words, diff = got
     ok = kept(words)
@@ -38,9 +38,8 @@ def held(got: tuple[list[str], str]) -> Said | None:
     named = "; ".join(f"`{f.path}` line {f.line}: {shortcut_lines.KINDS[f.kind]}" for f in found[:SHOWN_MAX])
     more = f" (and {len(found) - SHOWN_MAX} more)" if len(found) > SHOWN_MAX else ""
     first = found[0]
-    return rulebook.held(
-        "R-new-shortcuts",
+    return yes.refuse(
         f"this commit adds {len(found)} known shortcut{'s' if len(found) > 1 else ''}{more}: {named}. Fix each line, "
         "then commit again. If one truly can't change, add a line to the commit's message (with -m) saying why, like "
-        f"`Kept: {first.path}:{first.line} <why>`.",
+        f"`Kept: {first.path}:{first.line} <why>`."
     )

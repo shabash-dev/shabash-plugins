@@ -135,21 +135,14 @@ def to_fix(e: Event, home: str, w: Place | None, lv: str | None, tid: str | None
     next step (Robin, 16 Oct): [(a short label for the row, what Claude is told)]. Read from facts, never Claude's
     words: the open PR on Claude's branch, while GitHub's last answer about it is for the commit Claude is on (headRefOid is
     HEAD: a commit since may be the fix), with CI failing or merge conflicts, read by the row's own rules (cistate).
-    w: where(), the chat's place; lv: git_level there. Merge conflicts are Claude's to resolve only where it may fetch
+    w: where(), the chat's place; lv: told_level there. Merge conflicts are Claude's to resolve only where it may fetch
     and merge (not "hand", and may_pull), else the person is told (rule 5). And the thread's work open on more than
     one branch (split_branches; Robin, 16 Oct: "1 thread = 1 pr"): brought onto one, where Claude may merge."""
     out = []
     # only from a branch of the thread's own (never into the default branch), where the person lets Claude merge (rule
     # 5), and only while another of its branches isn't merged into this one yet: once it is, the next step goes on
     others = [b for b in split_branches(home, tid) if w and b != w[2]]
-    if (
-        others
-        and w
-        and w[2]
-        and not w[3]
-        and lv not in ("hand", "off")
-        and work_level.may_pull(w[0], w[1], lv) is not False
-    ):
+    if others and w and w[2] and not w[3] and lv != "hand" and work_level.may_pull(w[0], w[1], lv) is not False:
         others = [b for b in others if not _merged_into_head(e.get("cwd"), b)]
     else:
         others = []
@@ -161,7 +154,7 @@ def to_fix(e: Event, home: str, w: Place | None, lv: str | None, tid: str | None
             (
                 f"On {len(others) + 1} branches",
                 f"this thread's work is also open on {names}: bring it onto this branch. Merge each into it (`git "
-                "merge`, not a rebase, since a force-push is held; this merge is allowed even where another note says "
+                "merge`, not a rebase, so nothing is force-pushed; this merge is allowed even where another note says "
                 "not to merge, as it goes into this branch, not the default branch), carry on here, and name the other branches and their PRs for me to close",
             )
         )

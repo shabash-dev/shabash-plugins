@@ -21,6 +21,8 @@ TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook p
 if TYPE_CHECKING:
     from typing import Mapping
 
+    from kinds import RunsIn
+
     from typing_extensions import TypeGuard  # typing's own from 3.10
 
     from kinds import Agent
@@ -48,6 +50,9 @@ class Profile:
         "id",
         "name",
         "short",
+        "runs_in",
+        "cloud",
+        "logo",
         "home",
         "hooks_file",
         "commands_dir",
@@ -84,7 +89,6 @@ class Profile:
         "archived_at_end",
         "if_missing",
         "app_resumes",
-        "editor_panel",
         "reads_claude_skills",
         "held_to_tools",
         "repo_files",
@@ -105,7 +109,6 @@ class Profile:
         "hook_when",
         "hook_what",
         "hook_note",
-        "hook_shell_says",
         "row_link",
         "commands_copied",
         "commands_record",
@@ -120,6 +123,9 @@ class Profile:
     id: str
     name: str
     short: str
+    runs_in: tuple[RunsIn, ...]
+    cloud: str | None
+    logo: str
     home: str
     hooks_file: str
     commands_dir: str | None
@@ -156,7 +162,6 @@ class Profile:
     archived_at_end: bool
     if_missing: str | None
     app_resumes: bool
-    editor_panel: bool
     reads_claude_skills: bool
     held_to_tools: bool
     repo_files: tuple[str, ...]
@@ -175,9 +180,8 @@ class Profile:
     blocked_says: str | None
     hook_entries: dict[str, list[tuple[str | None, str]]]
     hook_when: dict[str, tuple[str, str]]
-    hook_what: dict[tuple[str, str], str]
-    hook_note: dict[str, str]
-    hook_shell_says: str | None
+    hook_what: dict[tuple[str, str], tuple[str, ...]]
+    hook_note: dict[str, tuple[str, ...]]
     row_link: bool
     commands_copied: bool
     commands_record: str
@@ -213,6 +217,11 @@ class Profile:
 #   id                kinds.AGENTS' word for it
 #   name              what the page calls it ("Open in Cursor")
 #   short             what a sentence calls it ("Answer Claude", "Cursor was turned away")
+#   runs_in           where Shabash follows its chats (kinds.RUNS_IN): its terminal program, its Mac app (mac_app),
+#                     an editor's panel that takes the prompt and the session it reopens (srv_terminal.open_terminal:
+#                     the Claude Code extension's), its cloud (cloud)
+#   cloud             what the page calls its cloud ("Open in Claude cloud"), None for an agent with none
+#   logo              its logo as one <svg>: tools/gen_agents.py makes it the page's #i-ag-<id> (state.agentIcon)
 #   home              its own folder (Claude Code's can be moved in Setup: flags.claude_dir)
 #   hooks_file        the file Shabash's hooks go in, as Setup and Settings show it
 #   commands_dir      where it reads the person's own commands; None for Claude Code's, next to its settings
@@ -274,13 +283,11 @@ class Profile:
 #   checks_unread     why its own record of a chat can't say whether a check passed, so the person's checks never hold its
 #                     commits and merges (Cursor's, Grok Build's), or None where commitchecks.py reads it
 #   archived_at_end   its transcript is copied into Shabash's archive as its session ends (session_end starts
-#                     archive_one); Codex's and Cursor's chats are kept by archive.py's own pass
+#                     archive_one); Cursor's are copied after a Refresh (archive.keep_cursor), and no other agent's are
 #   if_missing        who opens its work when its program isn't on this Mac (srv_launch.launch_one): itself (Claude
 #                     Code's: srv_launch.claude_missing turned the request away first), another agent, or None
 #                     (Continue says what's missing: srv_launch.MISSING_AGENT)
 #   app_resumes       its Mac app can be handed a session to resume, when that's where you work (the Claude app)
-#   editor_panel      its panel in Cursor's or VS Code's editor takes the prompt and the session it reopens
-#                     (srv_terminal.open_terminal): the Claude Code extension's
 #   reads_claude_skills  "/name" starts a repo's .claude skill or command in it (Codex doesn't look in .claude/, so a
 #                     run's prompt points it at the file: runs.agent_prompt)
 #   held_to_tools     a background run's declared tools (allowed_tools) bind it, as --allowedTools; the others' own
@@ -318,7 +325,6 @@ class Profile:
 #                     written (hooks.cursor_entries)
 #   hook_what         what its entry (its event, script) does, where Claude Code's words for it (hooks.WHAT) don't say
 #                     it; hook_note the same for the checklist note (hooks.NOTE), by its event
-#   hook_shell_says   what its own shell-command entry adds to the words for it, or None (hooks.cursor_entries)
 #   row_link          its settings carry Shabash's status line and /thread (hooks._row_link_install)
 #   commands_copied   its thread commands are the app's files copied as they are, not thread_cmd.text's copy
 #   commands_record   the key of its thread commands in the record of what Shabash added (hooks.ADDED)
@@ -340,6 +346,8 @@ PAGE_FIELDS = (
     "id",
     "name",
     "short",
+    "runs_in",
+    "cloud",
     "hooks_file",
     "commands_dir",
     "typed",

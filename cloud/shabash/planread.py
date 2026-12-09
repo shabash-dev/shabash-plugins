@@ -1,7 +1,7 @@
 """A typed thread's plan reader in its log (docs/THREAD-RECORD.md step 5, P3): Shabash's agent `shabash-plan-reader`, which
 reads a thread's spec and plan with nothing else to go on and says back what each step means.
 
-- SubagentStart (started): with Plan checks on, a reader that starts in a chat on a typed thread with a saved plan is
+- SubagentStart (started): with Plan before coding on, a reader that starts in a chat on a typed thread with a saved plan is
   told the two files to read, and a `reading` line keeps which plan (its `plan` line's n) and which reader (Claude
   Code's agent_id for it). A plan already read, or no plan, is said to it instead, and nothing is written.
 - SubagentStop (finished): the reader whose agent_id a `reading` line of one of its chat's threads holds ends, and a
@@ -20,7 +20,7 @@ fixes (plugin/agents/shabash-plan-reader.md):
   Word: "<the word>" (Design)
 
 - save_plan's answer (asked): ends with ASK, the one sentence that has the chat start the reader, while the plan just
-  saved is due a read (threadrecord.read_due), Plan checks is on and the agent runs the reader.
+  saved is due a read (threadrecord.read_due), Plan before coding is on and the agent runs the reader.
 
 Claude Code's only: Codex's, Cursor's and Grok Build's profiles say they run no reader (hook_fallback["reader"],
 read through rulebook's `plan_read` moment): the reader's file is in Claude Code's agents folder, and Codex and Cursor
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from session_types import Event
 
 NAME = "shabash-plan-reader"  # its frontmatter's name: Claude Code's agent_type for it
-SWITCH = "design_checks"  # Plan checks, in Settings → Git and checks
+SWITCH = "design_checks"  # Plan before coding, in Workflow → Plan
 NO_PLAN = 'Shabash: this chat\'s thread has no saved plan. Answer "No plan." and stop.'
 ALREADY = 'Shabash: this plan was read already. Answer "Read already." and stop.'
 # the end of save_plan's answer when the plan just saved is due a read (asked): the one place these words live
@@ -79,7 +79,7 @@ def is_reader(e: Event) -> bool:
 def asked(record: threadrecord.Record, agent: str, home: str) -> str:
     """What save_plan's answer ends with for the chat to start the reader (ASK, after a space), from the record as the
     log holds it once the plan is saved, so the plan just saved is its last: while that plan is due a read
-    (threadrecord.read_due: a plan saved in answer to an unclear read isn't), Plan checks is on and agent runs the
+    (threadrecord.read_due: a plan saved in answer to an unclear read isn't), Plan before coding is on and agent runs the
     reader. Else nothing."""
     due = runs_reader(agent) and flags.person_on(SWITCH, home) and threadrecord.read_due(record)
     return f" {ASK}" if due else ""
@@ -184,7 +184,7 @@ def _write(home: str, tid: str, make: Callable[[threadrecord.Record], Optional[t
 
 
 def started(e: Event, home: str) -> Optional[str]:
-    """SubagentStart, for the reader (is_reader): what it is told before its first step, or None with Plan checks off
+    """SubagentStart, for the reader (is_reader): what it is told before its first step, or None with Plan before coding off
     (no word, no line). On a typed thread with a saved plan the chat is on now, the two files' paths, and a `reading`
     line for that plan, the last saved, unless this reader has one for it (Claude Code starts a resumed reader
     again); a plan already read, or none, is said instead and nothing is written."""
@@ -214,7 +214,7 @@ def started(e: Event, home: str) -> Optional[str]:
 def finished(e: Event, home: str) -> None:
     """SubagentStop, for the reader (is_reader): the `read` line for the `reading` line that holds its agent_id, in
     whichever of this chat's threads has it (the chat may have moved on since it started), from its final answer
-    alone (said). None for a reader no `reading` line holds (started with Plan checks off, with no plan, or by an
+    alone (said). None for a reader no `reading` line holds (started with Plan before coding off, with no plan, or by an
     agent that sends no SubagentStart), and none again for one that already has its `read` line."""
     sid, agent = agentio.session_id(e), str(e.get("agent_id") or "")
     text = str(e.get("last_assistant_message") or "")

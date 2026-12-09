@@ -221,6 +221,11 @@ def take_note(
     if said.get("later"):
         return file_later(home, sid, said, cwd, place, typed)
     before = chat_marks.session_tasks(home, sid)
+    way = said.setdefault("way", "file")
+    if typed is None and not said.get("id"):
+        again = chat_marks.named_the_other_way(home, sid, said["task"], way)
+        if again:
+            said["id"] = again
     given = said.get("id")
     said = with_thread_id(home, sid, said, cwd, place)
     said = with_follows(said, cwd, home, place)

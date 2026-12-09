@@ -39,10 +39,12 @@ if TYPE_CHECKING:
         id: str
         nowhere: bool  # a folder with no place Shabash knows: its list and git can't be read
         chat: str  # the chat's own branch, which the thread's PR goes into
-        review: bool  # the person added the review-first block for its repo (blocks.on, as the hold reads it)
+        merge_yours: bool  # merging its PR is the person's (blocks.agent_merges, for the branch it goes into)
+        review: bool  # the person added the review-first block for its repo (R-pr-review's yes, as the hold reads it)
         pr_doc: Optional[PrGuide]  # the repo's PR template (prbody.find)
         jobs: List[str]  # background jobs still running (archive)
         helper: bool  # the chat saves with Shabash's helper (prompt_note.recorded_chat)
+        other_way: str  # how it names its thread if it has no tools after all (work_note.other_way)
         recorded: bool  # its thread is typed: its files are written from its record (threadfiles.recorded)
         ran: str  # how a check's run is marked for a recorded thread (check_runs.MARK)
         written: Optional[str]  # the PR description Shabash wrote from its record (threadfiles.write_pr)
@@ -76,18 +78,21 @@ ROW_MARK = "<!-- shabash:open-row -->"  # /thread's (and /thread's) mark: the ho
 # typed /<name> (cursor.com/changelog/1-6), Codex's skills typed $shabash-<name> (learn.chatgpt.com/docs/build-skills;
 # Robin, 21 Oct); Claude Code's, with none there, is in its own folder
 DIRS = {a: d for a in AGENTS if (d := agents.get(a).commands_dir)}
+# what's said first when no answer came: Shabash is silent in a folder the person didn't tick (whose_chat.ours)
+NOT_TICKED = "either this folder isn't ticked in Shabash (Settings → Access → Project folders) or "
 # Cursor's prompt hook can't add to what the agent reads (cursor.com/docs/agent/hooks): its copy says to take a first
 # step, and the hook's answer to that step carries the note (prompt_note.command_note)
 CURSOR_FIRST = (
     "Start by running `git status` in this folder. Shabash's hook answers that step with this chat's thread, its facts "
-    "and the steps for /{}: follow them. If no answer comes, the hook isn't running: say so in one line, and that "
-    "Setup in the Shabash app turns it on."
+    "and the steps for /{}: follow them. If no answer comes, " + NOT_TICKED + "the hook isn't running: say so in one "
+    "line, and that Setup in the Shabash app turns the hook on."
 )
 # what a skill says when Shabash's hook didn't answer: Codex skips new hooks until they're trusted
 # (learn.chatgpt.com/docs/hooks: "Non-managed hooks must be reviewed and trusted before they run"), the first pilot's
 # case on 18 Nov, so it names where they're trusted before Setup
 SKILL_NO_HOOK = (
-    "Shabash's hook isn't running: say so in one line, and how to turn it on. Codex runs Shabash's hooks only once "
+    NOT_TICKED
+    + "Shabash's hook isn't running: say so in one line, and how to turn it on. Codex runs Shabash's hooks only once "
     f"they're trusted. {agents.get('codex').trust_said()} If Shabash's hooks aren't listed there, Setup in the Shabash app adds them."
 )
 # a skill's text, for every agent that reads the skills folder: Codex's prompt hook hands the note over with the message;
@@ -193,15 +198,16 @@ def ours(agent: str, word: str, name: str, d: str | None = None) -> bool | None:
     """Whether `word` in this agent's commands folder (d, else commands_dir) is Shabash's /name: True; False for
     someone else's (a file without the mark, or a folder of that name without the command's marked file); None when
     the name is free. A skill's folder that is a link is the person's (their dotfiles), whatever is in it: Shabash never
-    makes one. Raises OSError for a file that's there and can't be read: the caller leaves it alone."""
+    makes one. Raises OSError for a file that's there and can't be read, or in a folder that can't be opened: the
+    caller leaves it alone."""
     top, main = entry(agent, word, d), paths(agent, word, d)[0]
     held, cmd = reads.at(top, "hooks"), reads.at(main, "hooks")
     if top != main and held.islink():
         return False  # a skill's folder that's a link: the person's own, never written into or emptied
-    if not held.exists(top):
+    if not held.there(top):
         held.looked()
         return None
-    if not cmd.isfile():
+    if not (cmd.there() and cmd.isfile()):
         return False  # a folder of the person's own of that name
     with cmd.open_text(encoding="utf-8") as fh:  # whether it carries Shabash's mark
         return mark(name) in fh.read()
@@ -383,8 +389,8 @@ def bring_in_words(short: bool = False) -> str:
             "in once it has, so nothing is force-pushed"
         )
     if short:  # a recorded thread's /pr (the facts' `written`): the same step in fewer words
-        return "merge the default branch in (never rebase: a force-push is held)"
-    return "merge the default branch into this branch (merge rather than rebase, since a force-push is held)"
+        return "merge the default branch in (never rebase, so nothing is force-pushed)"
+    return "merge the default branch into this branch (merge rather than rebase, so nothing is force-pushed)"
 
 
 # the branch still checked out in a folder that isn't a work copy (the repo's own folder): git won't delete a branch
@@ -412,6 +418,16 @@ def after_merge(copies: list[tuple[str, str | None]] | None, branch: str | None)
 # there: its PR closed, and its branches deleted there as well as here
 ARCHIVE_PR = "Close the thread's open PR with a comment that it was archived (`gh pr close{pr} --comment`). "
 ARCHIVE_ON_GITHUB = " on GitHub (`git push origin --delete <branch>`) and"
+# /merge's steps up to its merge, whoever merges
+TO_MERGE = (
+    "With no PR yet, or one that's still a draft, do everything /pr does first.{review} Then `git fetch`, merge the default branch in again, fix "
+    "conflicts and run the tests {tests}: it may have moved. Wait for the PR's checks (`gh pr checks{pr} --watch`)"
+)
+# /merge where that merge is the person's (the facts' merge_yours): mergestage holds one of Claude's
+MERGE_YOURS = (
+    TO_MERGE + ". Merging this PR is the person's, so don't merge it: once its checks pass, "
+    "tell them it's ready, with its link and the command to run (`gh pr merge{pr}`), and stop there."
+)
 # each command's steps, as docs/THREAD-COMMANDS.md gives them; the words Claude acts on. {create} and {pr} follow `gh pr
 # create` and the other `gh pr` verbs: "" where gh's own pick of a repo is the one Shabash reads, else the words that name
 # it (ghrepo.gh_pr_words), filled in by gh_words()
@@ -437,8 +453,7 @@ STEPS = {
         "ready{pr}`): a draft Done opened has these parts, or the template's headings, to fill."
     ),
     "merge": (
-        "With no PR yet, or one that's still a draft, do everything /pr does first.{review} Then `git fetch`, merge the default branch in again, fix "
-        "conflicts and run the tests {tests}: it may have moved. Wait for the PR's checks (`gh pr checks{pr} --watch`): a "
+        TO_MERGE + ": a "
         "merge with one failing or running is held. Merge with `gh pr merge{pr} --match-head-commit <the commit they passed on>` "
         "(`gh pr view{pr} --json headRefOid -q .headRefOid`) using the method the repo allows, pull the "
         "default branch. " + AFTER + "Then delete the branch on GitHub, and stop what this chat "
@@ -559,7 +574,7 @@ def docs_read(lst: str | None, step: str) -> str:
 def review_step(name: str, agent: str = "claude", lst: str | None = None, held: bool = False) -> str:
     """The review in /pr's and /merge's steps, held: the person added the review-first block for the thread's repo
     (Robin, 3 Dec, in place of the review the finish menu turned on; prompt_note reads it as the hold does, by
-    blocks.on in the chat's folder): a fresh agent cleans the branch to the team's guidelines and the review page, and
+    R-pr-review's yes in the chat's folder): a fresh agent cleans the branch to the team's guidelines and the review page, and
     the PR's description carries what it did. mergegate holds `gh pr ready` and `gh pr merge` while that part is
     missing under that same block, so a draft PR opened by Done is reviewed too. Only Claude Code has the agent (Setup
     writes it into its agents folder)."""
@@ -581,7 +596,7 @@ def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") ->
         how = "with save_task (its `work` and `asks`)" if f.get("helper") else "(the chat's task file)"
         return (
             f"Shabash: {cmd} works on this chat's thread, and this chat hasn't named one. Name its task first {how}, "
-            "then run it again. Don't mention this note."
+            f"then run it again.{f.get('other_way', '')} Don't mention this note."
         )
     if f.get("nowhere"):
         return (
@@ -644,6 +659,8 @@ def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") ->
     # failed, a recorded thread's /pr keeps its folds and its open PR's update, as before
     short = f.get("recorded") and (name != "pr" or f.get("written"))
     steps = (RECORDED_STEPS.get(name) if short else None) or STEPS[name]
+    if name == "merge" and f.get("merge_yours"):
+        steps = MERGE_YOURS
     if f.get("on_github") is False:  # /archive in a repo with no GitHub: nothing of the thread's is there
         steps = steps.replace(ARCHIVE_PR, "").replace(ARCHIVE_ON_GITHUB, "")
     steps = (
@@ -653,7 +670,7 @@ def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") ->
         .replace(LAYOUT, prbody.ask(f.get("pr_doc"), f.get("written"), reviewed=bool(review)))
         .replace(TESTS, tests_way())
         .replace("{bring_in}", bring_in_words(bool(f.get("written"))))
-        .replace(AFTER, after_merge(f.get("copies"), f.get("branch")) if AFTER in STEPS[name] else "")
+        .replace(AFTER, after_merge(f.get("copies"), f.get("branch")) if AFTER in steps else "")
         .replace(BASE, f" into this chat's branch (`--base {f['chat']}`)" if f.get("chat") else "")
         .replace(RAN, f.get("ran") or MARK_RUN)
     )

@@ -38,15 +38,24 @@ def _ssh_hostname(alias: str | None) -> str:
     return "github.com" if "." not in a and re.match(r"github[-_]", a) else a
 
 
+def _host_path(url: str) -> tuple[str, str] | None:
+    """(host, path) of an address on another machine, as git reads it: https://, ssh://, git://, or scp-style
+    (git@host:o/r, where git@host:/o/r is the same as ssh://git@host/o/r). None for a path on this one."""
+    if "://" in url:
+        hit = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.+)$", url, re.I)
+    else:
+        hit = re.match(r"^(?:[^@/]+@)?([^/:]+):(.+)$", url)
+    return (hit.group(1).lower(), hit.group(2)) if hit else None
+
+
 def parse_github(url: str | None) -> str | None:
     """'owner/repo' when a remote URL points at github.com, else None. Takes HTTPS, ssh://, scp-style (git@host:o/r),
     an ssh alias for github.com, and repo names with dots (vercel/next.js)."""
     url = (url or "").strip()
-    m = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.+)$", url, re.I)  # https://, ssh://, git://
-    hit = m or re.match(r"^(?:[^@/]+@)?([^/:]+):(?!/)(.+)$", url)  # else scp-style
-    if not hit:
+    at = _host_path(url)
+    if not at:
         return None
-    host, path = hit.group(1).lower(), hit.group(2)
+    host, path = at
     if host not in ("github.com", "ssh.github.com", "www.github.com"):
         if url.startswith(("http://", "https://")) or not re.fullmatch(r"[\w.-]+", host):
             return None
@@ -62,6 +71,21 @@ def parse_github(url: str | None) -> str | None:
 def same(a: str | None, b: str | None) -> bool:
     """Two owner/name the same repo: GitHub's names are the same whatever their case."""
     return bool(a and b) and str(a).lower() == str(b).lower()
+
+
+def same_address(a: str, b: str) -> bool:
+    """Two addresses of one repo, whichever way each is reached (https, ssh, a path or file://): the same host and path,
+    the login, the port and a .git ending aside. Another host that stands for the first (an ssh alias, a server's own name
+    for ssh) isn't the same: only ~/.ssh/config or the server could say so."""
+    x, y = parse_github(a), parse_github(b)
+    return same(x, y) if x or y else _place(a) == _place(b)
+
+
+def _place(url: str) -> tuple[str, str]:
+    """An address as same_address compares it: (host, path), the host "" for a path on this machine."""
+    at = _host_path(url)
+    host, path = (at[0], at[1].strip("/")) if at else ("", url.removeprefix("file://").rstrip("/"))
+    return host, path.removesuffix(".git").rstrip("/")
 
 
 def told(repos: object, folder: str) -> str | None:

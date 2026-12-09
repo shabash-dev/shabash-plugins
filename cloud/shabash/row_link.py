@@ -183,14 +183,16 @@ def git_said(cwd: str | None, w: Place | None) -> str:
 
 def statusline(e: Mapping[str, object]) -> str:
     sid = agentio.session_id(e)
-    import chat_place  # the prompt hook's part (session_event.py)
+    import chat_place, whose_chat  # the prompt hook's part (session_event.py)
 
-    # what chat_cwd keeps for the chat is yours alone, as when this loaded the whole prompt hook, whose loading set it
+    # what this writes in ~/.shabash (reads.jsonl) is yours alone, as when this loaded the whole prompt hook
     os.umask(0o077)
     room = e.get("workspace") or {}  # Claude Code's status line input: never normalized, so each field is checked here
     here = room.get("current_dir") if isinstance(room, dict) else None
     given = e.get("cwd") or here
-    cwd = chat_place.chat_cwd(given if isinstance(given, str) else None, HOME, sid)
+    if not whose_chat.ours({"cwd": given, "session_id": sid}):
+        return ""
+    cwd = chat_place.chat_cwd(given if isinstance(given, str) else None, HOME, sid, keep=False)
     cur = current(sid, cwd) if sid else None
     if not cur:
         return ""
@@ -309,6 +311,8 @@ if __name__ == "__main__" and "--statusline" in sys.argv[1:]:
     try:
         import flags
 
-        print(statusline(json.load(sys.stdin)) if not flags.app_gone() else "")
+        # Claude Code's settings alone have this line: off, it's empty, and nothing is kept (agentio.answered)
+        on = not flags.app_gone() and flags.hooks_on("claude")
+        print(statusline(json.load(sys.stdin)) if on else "")
     except Exception:  # a status line never shows a traceback: it goes to hook-errors.log
         agentio.trace("row_link statusline")

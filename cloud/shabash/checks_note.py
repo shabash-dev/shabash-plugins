@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime, json, os
 
-import base, flags, own, rulebook
+import base, own, rulebook
 
 TYPE_CHECKING = False  # never true when it runs
 if TYPE_CHECKING:
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from records import Project
     from rulebook import Said
     from session_types import Event, Place
-    from typing_extensions import TypeGuard  # typing's own from 3.10
 
 ASKED = "checks-asked"  # ~/.shabash/checks-asked/<session>: the threads and tags already asked about (fixcheck.once)
 DONE_FILE = "checks-done.jsonl"  # which build.py counts as runs
@@ -153,37 +152,30 @@ def _own_part(home: str, sid: str, w: Place, thread: str) -> list[str]:
 
 def _testing_rules(w: Place) -> list[str]:
     """The repo's own testing rules, fenced, when its answers say any (repo_rules) and the person has them on."""
-    if not flags.chosen("repo_rules", flags.settings()):
+    if not rulebook.due().rule("R-repo-ships"):
         return []
     import fences, repo_rules
 
     rules = repo_rules.testing_rules(repo_rules.merged(w[1])["answers"])
     if not rules:
         return []
-    said = fences.fence("; ".join(rules), "the team's testing rules in .shabash/repo.json", "untrusted", True)
+    said = fences.fence("; ".join(rules), "the testing rules set for this repo", "untrusted", True)
     return [f"Follow this repo's testing rules in each check and fix: {said}"]
 
 
-def _told(which: str, parts: list[str]) -> Said | None:
+def _told(yes: rulebook.Yes, parts: list[str]) -> Said | None:
     """The note of these parts under the ground rules, None with nothing to ask."""
-    if not parts:
-        return None
-    words = "\n".join([*parts, RULES])
-    return rulebook.told("R-checks-release", words) if which == "release" else rulebook.told("R-checks-change", words)
-
-
-def _asks(w: Place | None, sid: str) -> TypeGuard[Place]:
-    """Whether a chat here is asked for checks: in a folder the person ticked, with their checklist notes on."""
-    return bool(w and sid and flags.person_on("checklist_notes"))
+    return yes.tell("\n".join([*parts, RULES])) if parts else None
 
 
 def _on_change(home: str, sid: str, w: Place | None, changed: bool = True) -> Said | None:
     """The thread's own checks, and the repo's when there's changed work for them."""
-    if not _asks(w, sid):
+    yes = rulebook.always("R-checks-change") if w and sid else None
+    if not w or not yes:
         return None
     thread = _thread(home, sid)
     repo = _repo_part(home, sid, w, "required", thread) if changed else []
-    return _told("required", _own_part(home, sid, w, thread) + repo)
+    return _told(yes, _own_part(home, sid, w, thread) + repo)
 
 
 def _thread(home: str, sid: str) -> str:
@@ -208,7 +200,8 @@ def after_step(e: Event, home: str, sid: str, opened_pr: bool) -> Said | None:
         return _on_change(home, sid, chat_place.where(tool_call.commit_folder(e), home))
     made = tag_made(tool_call.shell(cmd), str(tool_call.commit_folder(e) or ""))
     w = chat_place.where(made[1], home) if made else None
-    return _told("release", _repo_part(home, sid, w, "release", "tag " + made[0])) if made and _asks(w, sid) else None
+    yes = rulebook.always("R-checks-release") if w and sid else None
+    return _told(yes, _repo_part(home, sid, w, "release", "tag " + made[0])) if made and w and yes else None
 
 
 def tag_made(shell: str, cwd: str) -> tuple[str, str] | None:

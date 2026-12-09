@@ -13,22 +13,24 @@ if TYPE_CHECKING:
     from typing import Sequence
 
 
-WRAPPERS = {
-    "env",
-    "command",
-    "builtin",
-    "exec",
-    "time",
-    "nohup",
-    "nice",
-    "sudo",
-    "doas",
-    "caffeinate",
-    "stdbuf",
-    "xargs",
-    "npx",
-    "pnpx",
-    "bunx",
+# what runs the command after it, with each one's options that take the next word (env -i takes none, stdbuf's -i does)
+WRAPPERS: dict[str, tuple[str, ...]] = {
+    "env": ("-u", "-C", "-P"),
+    "command": (),
+    "builtin": (),
+    "exec": ("-a",),
+    "time": ("-f", "-o"),
+    "timeout": ("-k", "-s", "--kill-after", "--signal"),
+    "nohup": (),
+    "nice": ("-n",),
+    "sudo": ("-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"),
+    "doas": ("-u", "-C"),
+    "caffeinate": ("-t", "-w"),
+    "stdbuf": ("-i", "-o", "-e"),
+    "xargs": ("-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-E", "-d", "-a"),
+    "npx": (),
+    "pnpx": (),
+    "bunx": (),
 }
 
 
@@ -248,20 +250,18 @@ def strip(w: Sequence[str]) -> list[str]:
     """Take wrappers off a command: VAR=x, env -u X, timeout 60, command, sudo, npx... so git is git."""
     w = list(w)
     while w:
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w[0]):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\+?=.*", w[0]):
             w = w[1:]
             continue
         b = os.path.basename(w[0])
         if b == "env" and len(w) == 1:
             break  # env on its own prints everything
-        if b == "timeout":
-            w = w[1:]
-            w = w[1:] if w and re.fullmatch(r"[\d.]+[smhd]?", w[0]) else w
-            continue
         if b in WRAPPERS:
             w = w[1:]
             while w and w[0].startswith("-"):
-                w = w[2:] if w[0] in ("-u", "-n", "-o", "-e", "-i", "-I", "-L") and len(w) > 1 and b != "npx" else w[1:]
+                w = w[2:] if w[0] in WRAPPERS[b] and len(w) > 1 else w[1:]
+            if b == "timeout" and w and re.fullmatch(r"[\d.]+[smhd]?", w[0]):
+                w = w[1:]
             continue
         break
     return w
@@ -380,7 +380,34 @@ def shell_c(w: list[str]) -> str | None:
     return None
 
 
-HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][\w-]*)\2")
+WITH_C = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # a shell's short flags with -c among them: -c, -lc, -ec
+
+
+def handed(words: list[str]) -> str | None:
+    """The command line handed to a shell (`bash -c`, `bash -lc`, `bash -e -c`) or to `eval`, else None."""
+    if words[:1] == ["eval"]:
+        return " ".join(words[1:])
+    if not words or words[0].rsplit("/", 1)[-1] not in SHELLS:
+        return None
+    at = next((i for i, w in enumerate(words) if i and WITH_C.fullmatch(w)), None)
+    return None if at is None else next((w for w in words[at + 1 :] if not w.startswith("-")), None)
+
+
+# a shell's own words before the command they run
+BEFORE = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "("}
+
+
+def led(words: list[str]) -> list[str]:
+    """A command's words without the shell's own before it: `then gh pr merge 5`, `case x in x) gh pr merge 5`."""
+    if words[:1] == ["case"] and "in" in words:
+        words = words[words.index("in") + 1 :]
+    while words and (words[0] in BEFORE or words[0].endswith(")")):  # x) starts a case's command
+        words = strip(words[1:])
+    return words
+
+
+# <<E, <<-E or <<'E', never the <<< before a word given as input
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][\w-]*)\2")
 
 
 def without_heredocs(cmd: str) -> str:

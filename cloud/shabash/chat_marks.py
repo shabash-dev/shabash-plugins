@@ -31,6 +31,18 @@ def current_task(home: str, sid: str | None) -> tuple[str, str | None] | None:
     return tasks[-1] if tasks else None
 
 
+def named_the_other_way(home: str, sid: str, task: str, way: str) -> str | None:
+    """The thread this chat is on, when a task named with no ID is that one again, by the other of the two ways a chat
+    is told of (chat_tools.without): "tool" after its file, or "file" after the tool, as its marks keep it. Only under
+    the name just given, and never two by one way, which are two tasks (Robin, 15 Oct: "forget name matching"). A thread
+    with no way kept (a mark from before they were) is never joined."""
+    now = current_task(home, sid)
+    if not now or not now[1] or now[0] != task:
+        return None
+    ways = {m["way"] for m in session_marks(home, sid) if m.get("way") and thread_of(m.get("id")) == now[1]}
+    return now[1] if ways and way not in ways else None
+
+
 def thread_list(company: str, tid: str | None) -> ListFile | None:
     """A thread's own to-do list in the company (checklist.find by its ID), or None with no thread or no list.
     checklist loads only here, once a thread is asked about: it's slow to load on every prompt."""
@@ -150,10 +162,13 @@ def session_marks(home: str, sid: str) -> list[TookMark]:
 def waiting_here(home: str, sid: str) -> list[tuple[str, str]]:
     """[(name, thread id)] of work this chat filed for later and hasn't marked as its task since, by its thread's ID,
     oldest first; not work whose latest filing waits for a day still to come (`after:`; Robin, 8 Oct: a task for
-    around Nov 8 was started on Oct 8), and not work whose list is finished or put away (Robin, 9 Oct: a task another
-    one's commit finished was still offered). Filed work with no thread ID (made where Shabash knew no project) is left
-    out: nothing but its name would say when it was started."""
+    around Nov 8 was started on Oct 8), not work whose list is finished or put away (Robin, 9 Oct: a task another
+    one's commit finished was still offered), and not work closed since this chat filed it (sessiongate.let_go: filed
+    again from another chat, it's that chat's to start; 8 Dec: keep going sent Claude to start work closed on Robin's
+    word). Filed work with no thread ID (made where Shabash knew no project) is left out: nothing but its name would say
+    when it was started."""
     import datetime
+    import parks, sessiongate  # parks imports this module
 
     today = datetime.date.today().isoformat()
     last: dict[str, TookMark] = {}  # thread id -> its latest mark in this chat
@@ -172,7 +187,9 @@ def waiting_here(home: str, sid: str) -> list[tuple[str, str]]:
     for i, m in enumerate(session_marks(home, sid)):
         first.setdefault(thread_of(m.get("id")), i)
     out.sort(key=lambda x: first.get(x[1], 0))
-    return [x for x in out if not finished_here(x[1])]
+    filed = {tid: float(last[tid].get("t") or 0) / 1000 for _, tid in out}
+    over = sessiongate.let_go(home, filed) | {r.get("id") for r in parks.pending_closes(home, sid)}
+    return [x for x in out if x[1] not in over and not finished_here(x[1])]
 
 
 def finished_here(mid: str | None) -> bool:

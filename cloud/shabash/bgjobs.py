@@ -1,7 +1,8 @@
 """Background work a Claude Code session started and hasn't heard back from, read from its transcript. Shared by the
-engine (live.background_jobs, which caches the read per file) and the Stop hook (open_jobs, which asks Claude to stop
-what it left running when its list is done). Imports nothing outside the standard library but reads.py (what it reads,
-recorded), own.py (its own keep file) and base.py (its JSON readers): the hook carries a copy of each (mac/build.sh)."""
+engine (live.background_jobs, which caches the read per file) and the Stop hook (open_jobs: nothing is sent while a job
+runs; detached: the commands it asks Claude to stop once its list is done). Imports nothing outside the standard
+library but reads.py (what it reads, recorded), own.py (its own keep file), base.py (its JSON readers) and flags.py
+(whether Claude Code's history is on): the hook carries a copy of each (mac/build.sh)."""
 
 from __future__ import annotations
 import base, json, re, reads
@@ -38,8 +39,8 @@ QUEUED_NOTICE = ("queue-operation", "enqueue", "<task-notification>")
 # every line of them naming an agentId)
 RESULT_KEYS = (b'"backgroundTaskId"', b'"isAsync"', b'"resumedAgentId"', b'"task_id"', b'"taskId"')
 # the name each transcript's read is kept under in a chat's keep file: a new one when what's kept changes shape, so an
-# old file's events, read before agents were told from commands (14 Nov), are read again
-KEPT = "chat-agents"
+# old file's events, where an agent's start was a kind of its own (until 8 Dec), are read again
+KEPT = "chat-jobs"
 
 
 def lines_with(raw: bytes, marks: Sequence[bytes], whole: bool = False) -> list[bytes]:
@@ -93,9 +94,9 @@ def notices(r: Mapping[str, object]) -> str:
 
 
 def job_change(r: Mapping[str, object]) -> tuple[str, str] | None:
-    """("start", id), ("agent", id) for an agent or workflow, or ("stop", id) when this record is a tool's result
-    that started or stopped a background job, from the fields Claude Code writes beside it: a Bash command's backgroundTaskId (run in the background, or moved there at
-    its timeout), an agent started in the background (agentId, isAsync), one resumed by a message (resumedAgentId), a
+    """("start", id) or ("stop", id) when this record is a tool's result that started or stopped a background job,
+    from the fields Claude Code writes beside it: a Bash command's backgroundTaskId (run in the background, or moved
+    there at its timeout), an agent started in the background (agentId, isAsync), one resumed by a message (resumedAgentId), a
     workflow or a Monitor watch (taskId), or TaskStop's task_id. Each only with the fields Claude Code's own tool writes
     beside it (Bash's stdout and interrupted, the agent's and workflow's status "async_launched" and the workflow's
     taskType, the Monitor's persistent and timeoutMs, the resume's success, TaskStop's task_type), so another tool's
@@ -114,14 +115,14 @@ def job_change(r: Mapping[str, object]) -> tuple[str, str] | None:
     if (b := text("backgroundTaskId")) and "stdout" in tr and "interrupted" in tr:
         return "start", b
     if (a := text("agentId")) and tr.get("isAsync") is True and tr.get("status") == "async_launched":
-        return "agent", a
+        return "start", a
     t = text("taskId")
     if t and isinstance(tr.get("taskType"), str) and tr.get("status") == "async_launched":
-        return "agent", t  # a workflow (Robin, 9 Oct: a row didn't pulse while its Claude ran one)
+        return "start", t  # a workflow (Robin, 9 Oct: a row didn't pulse while its Claude ran one)
     if t and isinstance(tr.get("persistent"), bool) and "timeoutMs" in tr:
         return "start", t  # a Monitor watch
     if (ra := text("resumedAgentId")) and tr.get("success") is True:
-        return "agent", ra
+        return "start", ra
     if (s := text("task_id")) and "task_type" in tr:
         return "stop", s
     return None
@@ -134,8 +135,8 @@ def records(lines: Iterable[str | bytes]) -> Iterator[dict[str, object]]:
 
 
 def events_of(r: Mapping[str, object]) -> list[JobEvent]:
-    """What one record says of jobs, as [kind, job id, its time]: "start", "agent" (an agent or workflow started),
-    "stop" (TaskStop), or "ended" (a notice saying it's over). [] for the rest: small enough to keep per file (keep_events), never the record itself."""
+    """What one record says of jobs, as [kind, job id, its time]: "start", "stop" (TaskStop), or "ended" (a notice saying
+    it's over). [] for the rest: small enough to keep per file (keep_events), never the record itself."""
     at = base.maybe_text(r.get("timestamp"))
     ch = job_change(r)
     out: list[JobEvent] = [[ch[0], ch[1], at]] if ch else []
@@ -152,11 +153,9 @@ def apply_events(evs: Iterable[Sequence[str | None]], st: JobsState) -> None:
     for kind, jid, at in evs:
         if jid is None:
             continue
-        if kind in ("start", "agent"):
+        if kind == "start":
             st["started"][jid] = at
             st["over"].discard(jid)
-            if kind == "agent":
-                st["agents"].add(jid)
         else:
             st["over"].add(jid)
             if kind == "ended":
@@ -172,10 +171,10 @@ def _chat(path: str, why: str) -> reads.at:
 
 def new_state() -> JobsState:
     """What a transcript says of its jobs before any of it is read."""
-    return {"started": {}, "over": set(), "agents": set(), "noticed": None}
+    return {"started": {}, "over": set(), "noticed": None}
 
 
-def open_jobs(path: str, keep: str | None = None, agents: bool = True) -> list[str]:
+def open_jobs(path: str, keep: str | None = None, since: str = "") -> list[str]:
     """The ids of the background jobs a chat started and hasn't seen end, oldest first; [] when its transcript can't be
     read. The chat's agents count as the chat: Claude Code keeps each agent's transcript in <chat>/subagents/, and a
     command an agent ran past its time limit is moved to the background there, never named in the chat's own file
@@ -184,12 +183,12 @@ def open_jobs(path: str, keep: str | None = None, agents: bool = True) -> list[s
     can end in another (TaskStop in the chat, or its notice reaching it). keep: a file of Shabash's where each
     transcript's events are kept by its version (time, size, inode), so a Stop reads only the files that changed (26
     Oct: one chat's 137 agents held 626 MB; a finished agent's file never changes, and can still name a job that runs).
-    agents: False leaves out agents and workflows, which end on their own and tell Claude when they do."""
+    since: a transcript's stamp (UTC); a job started before it ended with the process that ran it."""
     files = per_file(path, keep, KEPT, _what_started)
     if files is None:
         return []  # no transcript there: nothing known to be running
     st = in_order(f["jobs"] for _, f in files)
-    return [j for j in st["started"] if j not in st["over"] and (agents or j not in st["agents"])]
+    return [j for j, at in st["started"].items() if j not in st["over"] and (at or "") >= since]
 
 
 def per_file(
@@ -235,10 +234,13 @@ def subagents(path: str) -> str:
 
 
 def agent_files(chat: reads.at, path: str) -> list[str]:
-    """The transcripts of a chat's agents, which Claude Code keeps in <chat>/subagents/, by name; [] when it has none.
+    """The transcripts of a chat's agents, which Claude Code keeps in <chat>/subagents/, by name; [] when it has none,
+    or with Claude Code's history off: the yes to its hooks covers the chat's own transcript, not these.
     chat: the chat's transcript's folder (_chat), which these are below."""
-    import os
+    import flags, os
 
+    if not flags.claude_on():
+        return []
     agents = subagents(path)
     try:
         names = sorted(n for n in chat.listdir(agents) if n.endswith(".jsonl") and not n.startswith("."))

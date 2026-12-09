@@ -33,7 +33,7 @@ from __future__ import annotations
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from session_types import Event, Place
-    from rulebook import Said
+    from rulebook import Said, Yes
 
 FORCE = ("--force", "-f", "--force-with-lease", "--force-if-includes")
 GOES_ON = {"--abort", "--continue", "--skip", "--quit", "--edit-todo", "--show-current-patch"}
@@ -43,9 +43,9 @@ PUSH_REFUSED = (
 )
 # the person's Merge or Rebase (gitwho.bring_in), by what they chose: what a step going the other way is told
 CHOSEN = {
-    "merge": "Don't rebase `{branch}` onto `{ref}`: the person chose Merge in Shabash's Settings → Git. Merge it in "
+    "merge": "Don't rebase `{branch}` onto `{ref}`: the person chose Merge in Shabash's Workflow → Push. Merge it in "
     "instead: `git merge {ref}` (or `git pull --no-rebase`).",
-    "rebase": "Don't merge `{ref}` into `{branch}`: the person chose Rebase in Shabash's Settings → Git, and this branch "
+    "rebase": "Don't merge `{ref}` into `{branch}`: the person chose Rebase in Shabash's Workflow → Push, and this branch "
     "isn't on GitHub yet. Rebase onto it instead: `git rebase {ref}` (or `git pull --rebase`). Once the branch is on "
     "GitHub, it merges.",
 }
@@ -71,7 +71,7 @@ REBASE_REFUSED = (
 def held(e: Event, home: str) -> Said | None:
     """Why this command's push, rebase or pull would write over a branch's history on GitHub, or why its way of
     bringing the default branch (or the chat's branch) in goes against the person's Merge or Rebase; else None."""
-    import blocks, chat_place, gitcmd, rulebook, tool_call, whogate
+    import chat_place, gitcmd, rulebook, tool_call, whogate
 
     cmd, cwd = tool_call.command(e), e.get("cwd")
     if not cmd or not cwd:
@@ -84,10 +84,11 @@ def held(e: Event, home: str) -> Said | None:
         w = chat_place.repo_at(where, home)
         if not w:
             continue  # a folder Shabash doesn't know
-        forces, choice = blocks.on(w[1], "no-force-push"), blocks.on(w[1], "merge-or-rebase")
+        due = rulebook.due(w[1])
+        force = due.rule("R-force-push")
         if sub == "push":
-            if forces and any(_forces(a) for a in args):
-                return rulebook.held("R-force-push", PUSH_REFUSED)
+            if force and any(_forces(a) for a in args):
+                return force.refuse(PUSH_REFUSED)
             continue
         step = _bringing(sub, args, words, where)
         if not step:
@@ -96,10 +97,11 @@ def held(e: Event, home: str) -> Said | None:
         branch = branch or _git(where, "rev-parse", "--abbrev-ref", "HEAD")
         if not branch:
             continue  # a detached checkout: no branch whose history or choice is at stake
-        if forces and kind == "rebase" and _rewrites_pushed(where, upstream, branch):
+        pushed, choice = due.rule("R-rebase-pushed"), due.rule("R-bring-in-choice")
+        if pushed and kind == "rebase" and _rewrites_pushed(where, upstream, branch):
             onto = f"`{as_merge}`" if upstream != "@{upstream}" else "a merge of the branch it's behind"
-            return rulebook.held("R-rebase-pushed", REBASE_REFUSED.format(branch=branch, onto=onto))
-        said = _against_choice(kind, upstream, branch, w, where) if choice else None
+            return pushed.refuse(REBASE_REFUSED.format(branch=branch, onto=onto))
+        said = _against_choice(choice, kind, upstream, branch, w, where) if choice else None
         if said:
             return said
     return None
@@ -130,12 +132,12 @@ def _bringing(sub: str, args: list[str], words: list[str], where: str) -> tuple[
     return "merge", plain[0], None, f"git merge {plain[0]}"
 
 
-def _against_choice(kind: str, upstream: str, branch: str, w: Place, where: str) -> Said | None:
+def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: Place, where: str) -> Said | None:
     """The refusal when a step bringing the default branch or the chat's branch into another branch goes against the
-    person's Merge or Rebase in Settings → Git (gitwho.bring_in; Robin, 20 Nov: "they can't ignore the setting"):
+    person's Merge or Rebase in Workflow → Push (gitwho.bring_in; Robin, 20 Nov: "they can't ignore the setting"):
     a rebase where they chose Merge; a merge into a branch not yet on GitHub where they chose Rebase. A branch on
     GitHub always merges (R-rebase-pushed), so a merge into one goes on either way."""
-    import checklist, chat_place, choices, rulebook
+    import checklist, chat_place, choices
 
     default = chat_place.default_of(w[0])
     if not default or branch == default:
@@ -149,10 +151,10 @@ def _against_choice(kind: str, upstream: str, branch: str, w: Place, where: str)
         return None  # not bringing either in: its own copy on GitHub, another thread's branch, an agent's
     choice = choices.value("bring_in")
     if kind == "rebase" and choice == "merge":
-        return rulebook.held("R-bring-in-choice", CHOSEN["merge"].format(branch=branch, ref=upstream))
+        return yes.refuse(CHOSEN["merge"].format(branch=branch, ref=upstream))
     pushed = _git(where, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")
     if kind == "merge" and choice == "rebase" and not pushed:
-        return rulebook.held("R-bring-in-choice", CHOSEN["rebase"].format(branch=branch, ref=upstream))
+        return yes.refuse(CHOSEN["rebase"].format(branch=branch, ref=upstream))
     return None
 
 
@@ -205,18 +207,22 @@ PULL_VALUED = {
 REBASE_ON = {"true", "yes", "on", "1", "merges", "interactive", "i", "m", "preserve", "p"}
 
 
-def _settings_given(words: list[str]) -> dict[str, str]:
-    """{key: value} of git's own -c options before its subcommand (git -c pull.rebase=true pull), keys lower-cased
-    as git reads them."""
+def _options_given(words: list[str]) -> list[str]:
+    """git's own -c options before its subcommand, each as it was typed (git -c pull.rebase=true pull)."""
     import gitcmd
 
-    out, i = {}, 1
+    out, i = [], 1
     while i < len(words) and words[i].startswith("-"):
         if words[i] == "-c" and i + 1 < len(words):
-            key, _, value = words[i + 1].partition("=")
-            out[key.lower()] = value or "true"
+            out.append(words[i + 1])
         i += 2 if words[i] in gitcmd.GIT_VALUED else 1
     return out
+
+
+def _settings_given(words: list[str]) -> dict[str, str]:
+    """{key: value} of those options, keys lower-cased as git reads them."""
+    given = (x.partition("=") for x in _options_given(words))
+    return {key.lower(): value or "true" for key, _, value in given}
 
 
 def _pull_rebases(args: list[str], given: dict[str, str], where: str) -> bool:

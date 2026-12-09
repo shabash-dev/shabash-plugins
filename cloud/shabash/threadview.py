@@ -150,7 +150,8 @@ def plan_boxes(record: threadrecord.Record) -> Optional[list[str]]:
     """What of its plan is still open, each ending with its part's id (checklist.doc_open): for a moved thread with
     no plan saved since, its old plan's open boxes as the move read them; for a saved plan, none, since it has a part
     for every ask and no box; none for a thread that needs no plan (a question's, whose asks are answered by
-    decisions, stop_sends.next_move; a fix's; a change's not grown past levers.PLAN_LINES, Record.plan_needed); None
+    decisions, stop_sends.next_move; a fix's; a change's not grown past levers.PLAN_LINES, or with
+    Plan before coding off, Record.plan_needed); None
     for a plan needed and not saved yet, where the plan itself is what's open until every step is ticked."""
     if record["moved"] is not None and not record["plan"]:
         if (record["doc"] or {}).get("plan_due"):

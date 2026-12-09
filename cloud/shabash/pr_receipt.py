@@ -3,9 +3,10 @@
 (.shabash/checks.json), write the Shabash receipt into the PR description, in the background. On a push with no PR,
 receipt.py finds none and does nothing. Repos without a standard are
 left alone: committing the standard file is the team's opt-in. The repo's .shabash/rules.json decides for everyone
-working in it ("work": {"receipts": true} or false); where it says nothing, the person's own Settings → Git and checks →
+working in it ("work": {"receipts": true} or false); where it says nothing, the person's own Workflow → PR →
 PR receipts does ("pr_receipts" in ~/.shabash/shabash.config.json), by gates.receipts_written. Nobody who hasn't said
-yes to GitHub in Setup ("consent": {"github": true}) gets one, since the receipt goes through their own gh."""
+yes to GitHub in Setup ("consent": {"github": true}) gets one, since the receipt goes through their own gh. The receipt
+is told this chat's transcript, the only one it reads while Claude Code history is off in Settings."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, promp
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agentio  # Codex and Cursor run this hook too
 import own, reads  # what this looks at and runs in the repo, and why (a copy of the engine's)
+import whose_chat  # whether this chat is one Shabash is in
 
 
 def main() -> None:
@@ -23,8 +25,10 @@ def main() -> None:
     if flags.app_gone():
         return  # Shabash was deleted or is in the Trash: do nothing
     event = agentio.normalize(json.load(sys.stdin))
-    if agentio.twin(event, "pr_receipt") or not agentio.answered(event):
-        return  # Cursor's copy from Claude Code's settings (its own entry writes it), or a Codex or Cursor not ticked
+    if not agentio.answered(event) or not whose_chat.ours(event) or agentio.twin(event, "pr_receipt"):
+        # an agent that's off, a chat Shabash isn't in, or Cursor's copy from Claude Code's settings (its own entry
+        # writes it)
+        return
     given = agentio.tool_input(event).get("command")
     cmd = given if isinstance(given, str) else ""
     # a PR opened (gh or the GitHub MCP tool), or new commits pushed to one: the receipt must vouch for the latest code
@@ -51,6 +55,8 @@ def main() -> None:
         there = os.path.join(cwd, os.path.expanduser(m.group(1).strip("\"'")))
         # a shell variable read literally (`cd $W`) or a worktree path joined to itself names no folder here: the
         # session's own folder is the best guess left, as with no `cd` at all
+        if not flags.ticked(there, "pr-receipt"):
+            return  # a repo the person didn't tick in Setup: not even looked for by name
         if reads.isdir(there, "pr-receipt"):
             cwd = there
     if not flags.ticked(cwd, "pr-receipt"):
@@ -93,7 +99,8 @@ def main() -> None:
     # the receipt's run, recorded by its own name in the repo; started as Shabash's own program, which records what it
     # reads itself
     reads.run(run, "pr-receipt", top)
-    own.detached(bg + run + ["--repo", top, "--pr"])
+    chat = flags.own_transcript(event.get("transcript_path"))
+    own.detached(bg + run + ["--repo", top, "--pr"] + (["--chat", chat] if chat else []))
 
 
 if __name__ == "__main__":

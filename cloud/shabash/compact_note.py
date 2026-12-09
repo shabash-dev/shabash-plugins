@@ -4,7 +4,6 @@ list, spec and plan by path, and the person's decisions and open asks.
 Claude Code uses a PreCompact hook's plain output as instructions for the summary (code.claude.com/docs/en/hooks,
 PreCompact output), so every chat with Shabash's hooks keeps its threads' files and decisions with no file of the
 person's changed. After the summary, SessionStart says the current thread's note again (session_event.given_again).
-It runs under the person's checklist notes switch (rulebook R-compact-keeps), as notes_left does.
 Robin, 2 Dec: chats compact at 200k, and a compaction mustn't lose the thread's files or what was decided.
 """
 
@@ -15,6 +14,7 @@ from base import tilde
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from rulebook import Yes
     from session_types import Event
 
 ALWAYS = (
@@ -44,17 +44,17 @@ def _thread(task: str, tid: str | None) -> str:
     return f' "{task}" ({tid}): ' + ", ".join(f"`{tilde(p)}`" for p in files) + "."
 
 
-def instructions(home: str, sid: str, asked: str = "") -> str:
+def instructions(yes: Yes, home: str, sid: str, asked: str = "") -> str:
     """The summary's instructions for this chat: the person's own words for this compaction first (asked, what they
     typed after /compact), then ALWAYS, then its threads, most recent last; the oldest are left out when all of them
     would pass levers.COMPACT_NOTE_CHARS (Claude Code cuts a hook's output at 10,000 characters). Claude Code's docs
     don't say whether this output is added to the person's /compact words or takes their place, so it carries them
     itself, first, and they reach the summary either way."""
-    import chat_marks, rulebook
+    import chat_marks
 
     tasks = chat_marks.session_tasks(home, sid) if sid else []
     head = asked.strip() + "\n\n" if asked.strip() else ""
-    always = head + rulebook.told("R-compact-keeps", ALWAYS)
+    always = head + yes.tell(ALWAYS)
     lines: list[str] = []
     room = levers.COMPACT_NOTE_CHARS - len(always) - len(THREADS)
     for task, tid in reversed(tasks):
@@ -67,12 +67,11 @@ def instructions(home: str, sid: str, asked: str = "") -> str:
 
 
 def answer(e: Event) -> None:
-    """PreCompact: the summary's instructions on stdout, for an agent whose compaction Shabash speaks to (Claude Code),
-    while the person's checklist notes are on (nothing printed with them off: Claude Code's own summary, with their
-    /compact words, as without Shabash)."""
-    import agentio, flags
+    """PreCompact: the summary's instructions on stdout, for an agent whose compaction Shabash speaks to (Claude Code)."""
+    import agentio, flags, rulebook
 
-    if not agentio.profile(e).says_compacted or not flags.person_on("checklist_notes"):
+    yes = rulebook.always("R-compact-keeps") if agentio.profile(e).says_compacted else None
+    if not yes:
         return
     asked = e.get("custom_instructions")
-    print(instructions(flags.home(), agentio.session_id(e), asked if isinstance(asked, str) else ""))
+    print(instructions(yes, flags.home(), agentio.session_id(e), asked if isinstance(asked, str) else ""))

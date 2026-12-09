@@ -42,6 +42,7 @@ HELD_OPENED = "Held a PR opened around gh pr create"  # a PR opened through the 
 HELD_MARKED_READY = "Held a PR marked ready around gh pr ready"  # a mark-ready through the API (mergeroutes)
 HELD_HISTORY = "Held a step that would write over GitHub's history"
 HELD_CHOICE = "Held a git step that goes against your Merge or Rebase"  # historygate's R-bring-in-choice
+HELD_PUSH = "Held the push: you merge PRs into that branch"  # pushgate
 HELD_SIZE = "Held the PR: it's over the team's size"
 HELD_YOURS = "Held a git step that's yours"  # past the person's Who does git (whogate)
 HELD_SHORTCUT = "Held a commit that adds a known shortcut"  # qualitygate

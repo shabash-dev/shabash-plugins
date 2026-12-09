@@ -11,68 +11,121 @@ TYPE_CHECKING = False  # never true when it runs: the hook starts on every promp
 if TYPE_CHECKING:
     from records import TurnFacts
     from session_types import Callable, Event
-
-
-def prompted_path(home: str, sid: str) -> str:
-    """When the person last typed in this chat, stamped by its prompt hook (stamp_prompt)."""
-    return os.path.join(home, "prompted", sid)
-
-
-def stamp_prompt(home: str, sid: str) -> None:
-    """The person typed in this Claude Code chat: its prompt hook fires only for what they send, never for a background
-    task's notification or a Stop's send-on. Not Codex's or Cursor's: their docs don't say a send-on skips it (keep_said)."""
-    import datetime
-
-    try:
-        os.makedirs(os.path.dirname(prompted_path(home, sid)), exist_ok=True)
-        with open(prompted_path(home, sid), "w") as fh:
-            fh.write(datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"))
-    except OSError:
-        agentio.trace("session_event prompt stamp")  # unstamped: the count runs on from the last message it knew
+    from typing import Iterable, Iterator
 
 
 def person_said(e: Event, home: str, sid: str) -> str:
-    """When the person last sent a message in this chat, by a sure sign of theirs: Claude Code's record of a message
-    whose origin is the person's (turn_facts; never a background task's notification), Codex's and Cursor's prompt kept
-    at the Stop of a turn no send-on started (keep_said, read by turn_of), else Claude Code's prompt hook's stamp (a
-    chat with no record to read). "" when none knows: the count runs on, never starts again."""
-    said = turn_of(e, home, sid).get("said_at")
-    if said:
-        return str(said)
+    """When the person last sent a message in this chat, one sent while Claude worked included: Claude Code's record of
+    it, however far back it is (turn_facts), Codex's and Cursor's prompt kept at the Stop of a turn no send-on started
+    (keep_said, read by turn_of). Never by the prompt hook having run: Claude Code runs it for a background task's
+    notice, another session's message and a scheduled wake-up too, and its input doesn't say who sent the prompt (8 Dec:
+    each of those started the count of sends again). "" when none knows."""
+    return _last_said(turn_of(e, home, sid))
+
+
+def _last_said(turn: TurnFacts) -> str:
+    """When the person's last message in a chat was sent, by its turn's facts, or ""."""
+    return turn.get("queued_at") or turn.get("said_at") or ""
+
+
+SAID = "said"  # the folder of note_said's records, one a chat
+
+
+def note_said(e: Event, kind: str, home: str, sid: str) -> None:
+    """When the person last wrote in this chat, kept in said/<chat> for the app, which sorts and closes chats by it
+    (live._typed): {"at", "words": how the message starts, "due": a prompt came and whose it is isn't known yet}.
+    Claude Code runs the prompt hook for other sessions' messages, job notices and wake-ups too, and writes the prompt
+    in its transcript after the hook, so a prompt is only marked due here and read at the next tool step (before it
+    runs, where the step hook sees it), and at every Stop (person_said). With no transcript to read (Codex, Cursor and
+    the others, a cloud session) it's known at the prompt: any but one an agent hands on (fixcheck.typed) or a send of
+    Shabash's. "at" is "" once a transcript had no message of the person's."""
+    if not sid or os.path.basename(sid) != sid or e.get("agent_id"):
+        return
     try:
-        with own.open_text(prompted_path(home, sid)) as fh:
-            return fh.read().strip()
-    except OSError:  # no prompt stamped yet
-        return ""
+        _keep_last(e, kind, home, sid)
+    except Exception:  # unkept: the app goes by the last one kept, or by the chat's latest prompt
+        agentio.trace("session_event said at")
+
+
+def _keep_last(e: Event, kind: str, home: str, sid: str) -> None:
+    p = os.path.join(home, SAID, sid)
+    had = own.read_dict(p) or {}
+    now = had
+    if kind == "UserPromptSubmit":
+        now = {**had, "due": True} if own_transcript(e) else {**had, **_said_at_prompt(e)}
+    elif own_transcript(e) and (kind == "Stop" or had.get("due")):
+        turn = turn_of(e, home, sid)
+        at = _last_said(turn)
+        if at:
+            now = {"at": at, "words": turn.get("words") or ""}
+        elif "tools" in turn:  # else it couldn't be read: still due
+            # an app running Claude Code through its SDK never marks whose a message is: the latest prompt stands there
+            now = {**({} if turn.get("scripted") else {"at": ""}), **had}
+            now.pop("due", None)
+    if now != had:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        own.write_json(p, now)
+
+
+def _said_at_prompt(e: Event) -> dict[str, object]:
+    """The prompt this event brings, when it's the person's by its words alone, else {}."""
+    import asks, datetime, fixcheck, rulebook
+
+    said = str(e.get("prompt") or "")
+    if not fixcheck.typed(said) or said.lstrip().startswith(rulebook.TAGS + asks.CODEX_INJECTED):
+        return {}
+    at = e.get("at") if e.get("cloud") is True else None  # when the cloud said, as its line in the log has it
+    return {"at": at or datetime.datetime.now(datetime.timezone.utc).isoformat(), "words": _start(said)}
+
+
+def _start(said: str) -> str:
+    """How a message starts, cut as the event log cuts a prompt (event_log._record)."""
+    return said.strip()[:120]
 
 
 def sent_turn_path(home: str, sid: str) -> str:
-    """Kept from a Stop send of Shabash's until the person's next prompt: while it's there, the chat's turn is one a
-    send started, not the person's message (sent_turn)."""
+    """Kept from a Stop send of Shabash's: the person's last message then and the chat's transcript, tab-separated
+    (both empty where nothing knew: Codex and Cursor have no transcript of Claude Code's). sent_turn reads it."""
     return os.path.join(home, "going", sid + ".turn")
 
 
-def send_started(home: str, sid: str) -> None:
-    """A Stop send went: the turn it starts, and each one after it until the person types, is Shabash's."""
+def send_started(e: Event, home: str, sid: str) -> None:
+    """A Stop send went: the turn it starts, and each one after it until the person types, is Shabash's. Not kept for a
+    Claude Code chat whose transcript can't be read: nothing would show the person's next message, so it would never
+    end."""
+    if not agentio.profile(e).turn_from_hooks and not own_transcript(e):
+        return
     try:
         os.makedirs(os.path.dirname(sent_turn_path(home, sid)), exist_ok=True)
-        open(sent_turn_path(home, sid), "w").close()
+        with open(sent_turn_path(home, sid), "w") as fh:
+            fh.write(f"{person_said(e, home, sid)}\t{own_transcript(e) or ''}")
     except OSError:  # unkept: work filed in that turn starts as the person's would (status_note.parked)
         agentio.trace("session_event sent turn")
 
 
 def sent_turn(home: str, sid: str) -> bool:
-    """Whether the chat's turn now was started by a Stop send of Shabash's, not by the person's own message."""
-    return bool(sid) and own.exists(sent_turn_path(home, sid))
+    """Whether the chat's turn now goes back to a Stop send of Shabash's, not to the person's own message: a send's mark
+    is kept, and Claude Code's record holds no message of theirs but the one the send followed. Codex's and Cursor's
+    mark goes at the person's prompt (person_turn)."""
+    if not sid:
+        return False
+    try:
+        with own.open_text(sent_turn_path(home, sid)) as fh:
+            said, tab, transcript = fh.read().partition("\t")
+    except OSError:  # no send in this chat: the usual case
+        return False
+    if not tab:  # a mark from before 8 Dec, empty: it doesn't say which message the send followed
+        return False
+    return _last_said(turn_facts(flags.own_transcript(transcript))) in ("", said)
 
 
 def person_turn(e: Event, home: str, sid: str) -> None:
-    """At a prompt: the person's message starts their own turn (send_started's mark goes). Claude Code's prompt hook
-    fires only for what they send; Codex's and Cursor's may fire for a send-on too, whose prompt is the send itself
-    (keep going's status, opening with its rule's tag: rulebook.TAGS), which leaves the mark."""
+    """At a Codex or Cursor prompt: the person's message starts their own turn (send_started's mark goes). Their hook may
+    fire for a send-on too, whose prompt is the send itself (keep going's status, opening with its rule's tag:
+    rulebook.TAGS), which leaves the mark. Claude Code's record says whose its turn is (sent_turn)."""
     import rulebook
 
-    if agentio.profile(e).turn_from_hooks and str(e.get("prompt") or "").lstrip().startswith(rulebook.TAGS):
+    if str(e.get("prompt") or "").lstrip().startswith(rulebook.TAGS):
         return
     try:
         os.remove(sent_turn_path(home, sid))
@@ -85,7 +138,19 @@ def own_transcript(e: Event) -> str | None:
     return flags.own_transcript(e.get("transcript_path"))
 
 
-TAIL_BYTES = 256 * 1024  # how much of a transcript's end a Stop reads for the turn that just ended
+def _lines_back(chats: reads.at, t: str) -> Iterator[bytes]:
+    """The transcript's lines from its last to its first, read from the end only as far as they're taken: a turn can be
+    any length, so its start is looked for, never assumed within some size."""
+    with chats.open_bytes(t) as fh:
+        at_byte, step, cut = chats.getsize(t), 256 * 1024, b""
+        while at_byte:
+            step = min(step, at_byte)
+            at_byte -= step
+            fh.seek(at_byte)
+            cut, *lines = (fh.read(step) + cut).split(b"\n")  # the first may start before this read: kept for the next
+            yield from reversed(lines)
+            step *= 2
+        yield cut
 
 
 def turn_facts(t: str | None) -> TurnFacts:
@@ -93,28 +158,31 @@ def turn_facts(t: str | None) -> TurnFacts:
     (`claude -p`, the SDK: its entries say entrypoint "sdk-..."), "tools": how many tools Claude used since the
     person's last message, "edited": the files its edit tools wrote since then, "said_at": when that message was sent,
     when its record says, "queued_at": when the person's last message sent while Claude worked since then was,
-    "context": the tokens the chat's last call sent}. {} when there's no record to read."""
+    "words": how the last of those messages starts, "context": the tokens the chat's last call sent}. {} when there's no record to read."""
     if not t:
         return {}
     chats = reads.at(os.path.dirname(t), "chat-tracking")  # the chat, named on its folder's line
     try:
-        with chats.open_bytes(t) as fh:
-            fh.seek(max(0, chats.getsize(t) - TAIL_BYTES))
-            lines = fh.read().splitlines()[1:] if chats.getsize(t) > TAIL_BYTES else fh.read().splitlines()
+        return _facts(_lines_back(chats, t))
     except OSError:  # gone or unreadable: nothing known
         return {}
+
+
+def _facts(back: Iterable[bytes]) -> TurnFacts:
+    """turn_facts from the transcript's lines, last first, taken only as far back as the message the turn began with."""
     import asks, bgjobs
 
     out: TurnFacts = {"tools": 0}
     tools, edited = 0, set[str]()
-    for d in bgjobs.records(reversed(lines)):
+    for d in bgjobs.records(back):
         entry = d.get("entrypoint")
         if "scripted" not in out and isinstance(entry, str):
             out["scripted"] = entry.startswith("sdk")
         content = at(d, "message", "content")
-        if d.get("type") == "attachment" and "queued_at" not in out and asks.said(d):
-            stamp = d.get("timestamp")  # the record's order: the first seen going back is the last one sent
-            out["queued_at"] = stamp if isinstance(stamp, str) else ""
+        if said := asks.from_person(d):
+            _said_in(out, *said, d.get("timestamp"))
+            if said[0] == "typed":
+                break  # the person's last message: the turn started here
         elif d.get("type") == "assistant" and isinstance(content, list):
             if "context" not in out:  # the last call's, read first going back
                 used = at(d, "message", "usage")
@@ -130,16 +198,23 @@ def turn_facts(t: str | None) -> TurnFacts:
                     out["context"] = sent
             tools += sum(1 for b in content if isinstance(b, dict) and b.get("type") == "tool_use")
             edited |= bgjobs.edit_paths(d)
-        elif d.get("type") == "user" and isinstance(content, str) and not asks.own_row(d):
-            origin = d.get("origin")
-            if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
-                continue  # Claude Code's own (a background task's notification, origin task-notification): not theirs
-            stamp = d.get("timestamp")
-            if isinstance(stamp, str):
-                out["said_at"] = stamp  # when the person sent it, as Claude Code wrote it (UTC)
-            break  # the person's last message: the turn started here
     out["tools"], out["edited"] = tools, edited
     return out
+
+
+def _said_in(out: TurnFacts, how: str, content: object, stamp: object) -> None:
+    """A message of the person's (asks.from_person's kind and content), its time kept in out as Claude Code wrote it
+    (UTC), and how it starts. Read going back, so the first queued one seen is the last one sent."""
+    if not isinstance(stamp, str):
+        return
+    if "words" not in out:  # the last one sent, read first going back
+        import asks
+
+        out["words"] = _start(content if isinstance(content, str) else asks.words(content))
+    if how == "typed":
+        out["said_at"] = stamp
+    else:
+        out.setdefault("queued_at", stamp)
 
 
 def cut_before(t: str | None, prompt_id: str) -> bool:
@@ -300,6 +375,28 @@ def _is_prompt(d: dict[str, object], prompt_id: str) -> bool:
     return "promptSource" in d or not (d.get("isMeta") or "rowSource" in d)
 
 
+def persons_turn(e: Event) -> bool:
+    """Whether the person's message started the turn this event is in, by Claude Code's record of the prompt it names
+    (prompt_id, _is_prompt). False when the record doesn't show one of theirs. True where nothing can say: an agent
+    whose transcript isn't Claude Code's, or a Claude Code from before its events named their prompt."""
+    import asks
+    from base import json_object
+
+    t, prompt_id = own_transcript(e), e.get("prompt_id")
+    if not t or not isinstance(prompt_id, str) or not prompt_id:
+        return True
+    mark = prompt_id.encode()
+
+    def find(lines: list[bytes], _whole: bool) -> bool | None:
+        for raw in lines:
+            d = json_object(raw) if mark in raw else None
+            if d and _is_prompt(d, prompt_id):
+                return asks.from_person(d) is not None
+        return None
+
+    return read_back(t, find)[0] is True
+
+
 def turn_path(home: str, sid: str) -> str:
     """Codex and Cursor: a line per tool call since the person's last message (the files it wrote, tab-separated)."""
     return os.path.join(home, "turn", sid)
@@ -307,19 +404,16 @@ def turn_path(home: str, sid: str) -> str:
 
 def note_turn(e: Event, kind: str, home: str, sid: str) -> None:
     """Codex's and Cursor's turn, as Shabash's own hooks see it: their records aren't Claude Code's, so turn_facts can't
-    read them. Started again at each prompt, whose time is kept (prompt_path); a line for each tool call. And for
-    Claude Code, the prompt's stamp: its prompt hook fires only for what the person sends, never for a Stop's send-on,
-    so the Stop hook's sends in a row start again (stamp_prompt, sends_in_a_row). Codex's and Cursor's person's message
-    is the one keep_said keeps."""
-    if kind == "UserPromptSubmit" and sid:
-        person_turn(e, home, sid)
+    read them. Started again at each prompt, whose time is kept (prompt_path); a line for each tool call. The person's
+    message is the one keep_said keeps. For Claude Code, the prompt's line in its thread's log and the issue keys it
+    names."""
     if kind == "UserPromptSubmit" and sid and not agentio.profile(e).turn_from_hooks:
-        stamp_prompt(home, sid)
         log_said(e, home, sid)
         said_keys(e, home, sid)
     if not sid or not agentio.profile(e).turn_from_hooks or kind not in ("UserPromptSubmit", "PostToolUse"):
         return
     if kind == "UserPromptSubmit":
+        person_turn(e, home, sid)
         _note_prompt(e, home, sid)
     try:
         if kind == "UserPromptSubmit":
@@ -348,14 +442,15 @@ def said_keys(e: Event, home: str, sid: str) -> None:
 
 
 def log_said(e: Event, home: str, sid: str) -> None:
-    """Claude Code's prompt, which its hook hears only for what is sent to the chat (stamp_prompt), as a `prompt` line
-    in the log of the thread the chat is on at this moment (chat_marks.current_task), by that thread's ID. The line
-    says where the prompt is, never what it says: the chat (sid) and when it was sent, in ms (t), the address a mark
-    has in its chat (marks.prompt_of: the last of the chat's prompts sent by then), so its words are read from Claude
-    Code's own history, which Shabash already reads. Claude Code's hook input carries no ID for a prompt (its session,
-    transcript, folder and words only). By the person, or by Shabash when it sent the prompt (the one it opens a chat
+    """Claude Code's prompt, as a `prompt` line in the log of the thread the chat is on at this moment
+    (chat_marks.current_task), by that thread's ID. The line says where the prompt is, never what it says: the chat
+    (sid) and when it was sent, in ms (t), the address a mark has in its chat (marks.prompt_of: the last of the chat's
+    prompts sent by then), so its words are read from Claude Code's own history, which Shabash already reads. By the
+    person, or by Shabash when it sent the prompt (the one it opens a chat
     with or types into one: openedchats.sent, by the mark it carries). One that is Claude Code's own entry
-    (asks.own_entry, the rule asks.said reads the transcript by) and a chat on no thread write none. Codex's and
+    (asks.own_entry, the rule asks.said reads the transcript by: a background task's notice, another session's message)
+    and a chat on no thread write none. A wake-up Claude scheduled and an idle chat's notice come as plain words, and
+    nothing at the prompt tells them from the person's, so theirs is a line too: an address, like any other. Codex's and
     Cursor's prompt isn't known to be the person's until its turn's Stop (keep_said), when the chat may be on another
     thread, so theirs has no line yet: the thread is never guessed."""
     import asks
@@ -502,11 +597,19 @@ def turn_of(e: Event, home: str, sid: str) -> TurnFacts:
     return out
 
 
+def run_steps(home: str, sid: str | None) -> str | None:
+    """Where a background playbook run's tool steps are counted: there only while Shabash runs that session
+    (runs._background makes it and removes it). None for an ID that isn't a name, never a path."""
+    if not sid or os.path.basename(sid) != sid or sid.startswith("."):
+        return None
+    return os.path.join(home, "run-steps", sid)
+
+
 def codex_session(e: Event) -> str | None:
-    """The Codex session file the event names, only when Codex's history is ticked in Setup and the file is in Codex's
-    folder (CLAUDE.md rule 1), else None."""
+    """The Codex session file the event names, only with a yes to Codex's history (flags.history_yes) and the file in
+    Codex's folder (CLAUDE.md rule 1), else None."""
     t = os.path.realpath(str(e.get("transcript_path") or ""))
-    if "codex" not in flags.picked_agents() or not t.startswith(
+    if not flags.history_yes("codex") or not t.startswith(
         os.path.realpath(os.path.expanduser(agents.get("codex").home)) + os.sep
     ):
         return None
@@ -515,26 +618,27 @@ def codex_session(e: Event) -> str | None:
 
 def codex_untyped(e: Event) -> bool:
     """A Codex session no one types in (`codex exec`, an MCP or subagent run): its session file's first line says its
-    source, as codex.py reads it. Read only when Codex's history is ticked in Setup (CLAUDE.md rule 1); otherwise
-    nothing says so, and it counts as typed in."""
+    source, as codex.py reads it. Read only when Codex's history is ticked in Setup (CLAUDE.md rule 1). Where
+    nothing says who types (its history is off; the file is missing, another chat's or doesn't read; it names no
+    source), it counts as one no one types in, so a script is never sent on to turns the person pays for."""
     import kinds
 
     t = codex_session(e)
-    if not t:
-        return False
-    sessions = reads.at(os.path.dirname(t), "chat-tracking")  # the Codex session, named on its folder's line
+    if not t or not t.endswith(f"-{e.get('session_id')}.jsonl"):
+        return True
+    sessions = reads.at(os.path.dirname(t), "codex-history")  # the Codex session, named on its folder's line
     try:
         with sessions.open_text(t) as fh:
             d = json.loads(fh.readline())
     except (OSError, ValueError):
-        return False  # no session file there, or a first line that doesn't read: nothing says it's a run
+        return True  # no session file there, or a first line that doesn't read
     if not isinstance(d, dict):
-        return False
+        return True
     payload = d.get("payload")
     meta = payload if isinstance(payload, dict) else d  # the old layout has no payload
     src = meta.get("source")
     src = next(iter(src), "") if isinstance(src, dict) else src  # {"subagent": {...}}: its first key
-    return str(src or "").lower() in kinds.CODEX_UNTYPED
+    return not src or str(src).lower() in kinds.CODEX_UNTYPED
 
 
 # A run no one types in, as each agent's own record says it, for turn_of: Codex's session file (codex_untyped); Cursor's,

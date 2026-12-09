@@ -48,8 +48,7 @@ def moving_on_note(box: str) -> Said:
     gets its own row."""
     import rulebook
 
-    return rulebook.told(
-        "R-day-chat",
+    return rulebook.always("R-day-chat").tell(
         (
             "Shabash: this chat answers Shabash's setup questions, and isn't tracked as work. If this message asks for "
             f"other work, first write that work's name, in a few words on what it gets done, as the first line of `{box}`, "

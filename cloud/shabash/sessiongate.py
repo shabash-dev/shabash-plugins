@@ -47,6 +47,18 @@ CHAT_DECISIONS = (
 PRS_PER_TIP = 20
 
 
+def kind(base: str, head: str, default: str | None, chat_branches: set[str]) -> str:
+    """Which merge this is (mergestage.py's table; a Merge press's job asks it too: srv_job.merges_of), from the PR's base and head branches; "unknown" when the base isn't a
+    chat's branch and the default branch isn't known."""
+    if base in chat_branches:
+        return "thread"
+    if not default:
+        return "unknown"
+    if base != default:
+        return "other"
+    return "session" if head in chat_branches else "main"
+
+
 def _query(n: int) -> str:
     """The one GraphQL read: for each of n thread branches ($b0...), by its ref (refs/heads/<name>), its tip commit and
     the PRs GitHub links that commit to, with each one's state and base; the ref null when the branch is gone from
@@ -272,7 +284,7 @@ def _held_after(
         return (
             "a thread of this chat has no PR merged into its branch",
             f"{named} brings this chat's branch into `{default}`, and these of its threads have no PR merged into "
-            f"`{head}`: {', '.join(out)}. Open and merge each one's PR into `{head}` first.",
+            f"`{head}`: {', '.join(out)}. Each one's PR has to be merged into `{head}` first.",
         )
     # behind only by what the default branch took in the last few hours: let it through
     # (levers.MERGE_BEHIND_DEFAULT_HOURS_MAX; Robin, 21 Nov)
@@ -280,7 +292,7 @@ def _held_after(
         return (
             f"this chat's branch is behind {default}",
             f"`{head}` is {commits} commit{'s' if commits != 1 else ''} behind `{default}`: merge `origin/{default}` into "
-            f"it (it's on GitHub, so merge rather than rebase, since a force-push is held), run the tests {tests_way()}, push, then try again.",
+            f"it (it's on GitHub: merge rather than rebase, so nothing is force-pushed), run the tests {tests_way()}, push, then try again.",
         )
     return None
 
@@ -356,7 +368,7 @@ def _on_default(
 
 def parked(home: str, tid: str) -> bool:
     """Whether the person parked the thread tid: of every mark naming it, by its ID, in every chat the hooks' store
-    says took it up or filed it (threadstore.json's sessions), the latest says parked, as a park writes it
+    says took it up or filed it (threadstore's sessions), the latest says parked, as a park writes it
     (parks.park_later). Named again, or started from Not started in any chat, a later mark says nothing of
     the park, the comparison Not started makes (backlog.filed_items). Robin, 1 Nov: a parked thread held #403, its
     chat's branch, from main."""
@@ -370,16 +382,10 @@ def parked_of(home: str, tids: list[str]) -> set[str]:
     threads resolved 364,586 IDs, each a look at a file, and took 4.6s of the merge hook's 4 (1 Dec: #1965 held five
     times as "GitHub didn't answer within 4 seconds")."""
     want = {threadid.resolve(t) or t for t in tids}
-    try:
-        with own.open_text(os.path.join(home, "threadstore.json")) as fh:
-            chats = json.load(fh).get("sessions") or {}
-    except (OSError, ValueError, AttributeError):  # no store yet: no chat took it up, so none parked it
-        return set()
     # each chat's wanted threads it took up or filed: only those of its marks count, as parked reads them
     named_by = {
         sid: want & {threadid.resolve(x) for x in (c.get("threads") or []) + (c.get("filed") or [])}
-        for sid, c in chats.items()
-        if isinstance(c, dict)
+        for sid, c in threadstore.read(home)["sessions"].items()
     }
     last: dict[str, tuple[int, bool]] = {}  # each thread's latest mark naming it: (when, whether it parked)
     for sid, its in named_by.items():
@@ -399,28 +405,125 @@ def parked_of(home: str, tids: list[str]) -> set[str]:
 
 def closed(home: str, tid: str) -> bool:
     """Whether the person closed the thread tid: its row dropped, as a chat's close hands it to the app (still waiting
-    in CHAT_DECISIONS) or as the app decided it (decisions.json). A close asked this turn and not yet handed over isn't
-    here: pending_closes has it, for its own chat."""
+    in CHAT_DECISIONS) or as the app decided it (decisions.json), and the thread not opened again since. A close asked
+    this turn and not yet handed over isn't here: pending_closes has it, for its own chat."""
     key = f"|thread:{tid}"
+    if any(k.endswith(key) for k, _ in _handed(home)):
+        return True
+    work, threads = _decided(home)
+    return _state(threads.get(tid)) != "open" and any(k.endswith(key) and _away(v) for k, v in work.items())
 
-    def away(c: object) -> bool:
-        return isinstance(c, dict) and c.get("state") in ("dropped", "archived")
 
+def let_go(home: str, since: Mapping[str, float]) -> set[str]:
+    """Which of these threads, waiting to start or be carried on, the person closed (its row, its item in Not started,
+    or the thread itself) or started from Not started, unless it was opened again since. since: {thread id: when it last
+    got new work, in seconds}, its filing or what its caller counts; a close from before that is over. A close a chat
+    handed over and the app hasn't taken yet goes by the same times. Only for offering work: a thread let go in Not
+    started and taken up by a chat all the same is under way, so the merge gate, which reads closed, still waits for it.
+    Not started goes by the same rule (web/app/notstarted.js, letGo)."""
+    work, threads = _decided(home)
+    rows: dict[str, list[object]] = {}  # thread:<id> or not-started:thread:<id> -> its decisions, one a company
+    for k, v in (*work.items(), *_handed(home)):
+        rows.setdefault(k.partition("|")[2], []).append(v)
+
+    def over(t: str) -> bool:
+        said = threads.get(t)
+        opened = _seconds(said) if _state(said) == "open" else -1
+        closes = [said, *rows.get(f"thread:{t}", []), *rows.get(f"not-started:thread:{t}", [])]
+        gone = [_seconds(d) for d in closes if _away(d) or _state(d) == "started"]
+        return any(at >= int(since[t]) and at > opened for at in gone)
+
+    return {t for t in since if over(t)}
+
+
+_COMMITTED: tuple[tuple[str, int, int], dict[str, float]] | None = None
+
+
+def committed(home: str) -> dict[str, float]:
+    """{thread id: when its newest commit was made, in seconds}, by the hook's stamps on any branch, as
+    marks.thread_commits reads them: a commit's time is its first stamp's, and its last stamp says whose it is, so one
+    stamped again, claimed later, given to another thread or taken back is no new work of the thread's. Nor is a
+    rebase's copy. Read again only when the file changes: a folder of repos asks once for each."""
+    global _COMMITTED
+    try:
+        st = own.stat(os.path.join(home, "commit-marks.jsonl"))
+    except OSError:  # nothing stamped yet
+        return {}
+    key = (home, st.st_mtime_ns, st.st_size)
+    if _COMMITTED is None or _COMMITTED[0] != key:
+        _COMMITTED = (key, _newest_commits(_stamps(home)))
+    return _COMMITTED[1]
+
+
+def _newest_commits(stamps: list[dict[str, object]]) -> dict[str, float]:
+    """committed, from the stamps in the order they were written."""
+    made: dict[str, float] = {}  # each commit's first stamp's time
+    whose: dict[str, object] = {}  # and the thread its last stamp names; none once taken back
+    copies: set[str] = set()  # a rebase's copies, however often and in whatever order one is stamped
+    for m in stamps:
+        sha, at = m.get("sha"), _moment(m.get("at"))
+        if not isinstance(sha, str):
+            continue
+        if m.get("copy_of"):
+            copies.add(sha)
+        if at is not None:
+            made.setdefault(sha, at)
+        if m.get("id") or m.get("unfiled"):
+            whose[sha] = None if m.get("unfiled") else m.get("id")
+    out: dict[str, float] = {}
+    for sha, named in whose.items():
+        tid = threadid.resolve(named)
+        if tid and sha in made and sha not in copies:
+            out[tid] = max(out.get(tid, 0), made[sha])
+    return out
+
+
+def _moment(ts: object) -> float | None:
+    """An ISO time in seconds as the engine's common.instant reads one (the hooks have no common): local when it names
+    no zone, a date alone its noon; None when it doesn't read."""
+    text = str(ts or "").replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(text + "T12:00:00" if len(text) == 10 else text).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _seconds(d: object) -> float:
+    """When a decision was made, in seconds; one with no time that reads holds whatever came after it."""
+    at = _moment(d.get("at")) if isinstance(d, dict) else None
+    return float("inf") if at is None else at
+
+
+def _state(d: object) -> object:
+    return d.get("state") if isinstance(d, dict) else None
+
+
+def _away(d: object) -> bool:
+    return _state(d) in ("dropped", "archived")
+
+
+def _handed(home: str) -> list[tuple[str, object]]:
+    """The closes chats handed over that the app hasn't taken yet (CHAT_DECISIONS), each with its row's key."""
     d = os.path.join(home, CHAT_DECISIONS)
     try:
         waiting = [f for f in own.listdir(d) if f.endswith(".json")]
     except OSError:  # none waiting
-        waiting = []
+        return []
+    out: list[tuple[str, object]] = []
     for f in waiting:
         try:
             with own.open_text(os.path.join(d, f)) as fh:
-                if any(str(c.get("id")).endswith(key) and away(c) for c in json.load(fh).get("changes") or []):
-                    return True
+                out += [(str(c.get("id")), c) for c in json.load(fh).get("changes") or [] if _away(c)]
         except (OSError, ValueError, AttributeError):  # taken by the app meanwhile, or not one: skipped
             continue
+    return out
+
+
+def _decided(home: str) -> tuple[dict[str, object], dict[str, object]]:
+    """The person's decisions on rows and on threads (decisions.json), by key; none when there's no file yet."""
     try:
         with own.open_text(os.path.join(home, "decisions.json")) as fh:
-            work = json.load(fh).get("work") or {}
+            kept = json.load(fh)
+        return kept.get("work") or {}, kept.get("threads") or {}
     except (OSError, ValueError, AttributeError):  # no decisions yet
-        return False
-    return any(k.endswith(key) and away(v) for k, v in work.items())
+        return {}, {}

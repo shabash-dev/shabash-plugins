@@ -5,8 +5,8 @@ the prompt hook (session_event.py)."""
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, flags, own, reads, threadid, gitplace  # the hooks' shared modules, most of them copies of the engine's
-import chat_marks, tool_call  # the prompt hook's other parts (session_event.py)
+import agentio, chatfolders, flags, own, reads, threadid, gitplace  # the hooks' shared modules, most of them copies of the engine's
+import chat_marks, tool_call, whose_chat  # the prompt hook's other parts (session_event.py)
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -25,13 +25,14 @@ def default_of(p: Project) -> str | None:
     return (p.get("git") or {}).get("default") or None
 
 
-def where(cwd: str | None, home: str, projects: list[Project] | None = None) -> Place | None:
+def where(cwd: str | None, home: str, projects: list[Project] | None = None, copies: bool = False) -> Place | None:
     """(project from data.json, its folder, branch or None, on the default branch) for a folder Shabash knows, else
     None. A repo is found from any of its worktrees; a folder with no git (research, writing) by the project it's in.
-    projects: data.json's, when the caller has read them (repo_at); else read here."""
+    projects: data.json's, when the caller has read them (repo_at); else read here. copies: a work copy of a ticked repo
+    outside the folders the person ticked is in that repo too (whose_chat.takes), for the blocks."""
     if not cwd:
         return None
-    if not flags.ticked(cwd, "chat-tracking"):
+    if not (whose_chat.takes if copies else flags.ticked)(cwd, "chat-tracking"):
         return None  # a folder the person didn't tick in Setup: no git run in it, nothing read
     got = _root_branch(cwd)
     if got is None:
@@ -99,7 +100,7 @@ def has_changes(w: Place) -> bool:
 
 
 def _root_branch(cwd: str) -> tuple[str | None, str | None] | None:
-    """(the repo a ticked folder is in, even from a worktree, or None outside every repo; its branch, None when
+    """(the repo a ticked repo's folder is in, even from a worktree, or None outside every repo; its branch, None when
     detached), or None when git can't say now (too slow, or missing)."""
     import subprocess
 
@@ -135,15 +136,16 @@ def repo_at(folder: str | None, home: str) -> Place | None:
     """The place whose rules hold a git step run in folder: where(folder, home), else the ticked repo folder is in as
     places.json lists it, before any chat was filed under it (docs/SETTINGS.md §2: a chat started in a folder of repos
     runs `cd web && ...`, and web's own rules hold it). Matched by the repo's own path, never by where the chat was
-    filed. None for a folder not ticked, outside every repo, or one neither file knows, and while data.json can't be
-    read: places.json names a repo by its folder, which data.json may have merged into another name (an alias), so a
-    hold acts on nothing for that call rather than on a guessed place (PR #1392's review)."""
+    filed, and from any of its work copies (whose_chat.takes). None for a folder not a ticked repo's, outside every
+    repo, or one neither file knows, and while data.json can't be read: places.json names a repo by its folder, which
+    data.json may have merged into another name (an alias), so a hold acts on nothing for that call rather than on a
+    guessed place (PR #1392's review)."""
     try:
         projects: list[Project] | None = _projects(home)  # read once: where() and the fallback go by the same read
     except (OSError, ValueError):  # no data.json yet, or mid-write: where() alone, and no fallback for this call
         projects = None
-    w = where(folder, home, projects)
-    if w or projects is None or not folder or not flags.ticked(folder, "chat-tracking"):
+    w = where(folder, home, projects, copies=True)
+    if w or projects is None or not folder or not whose_chat.takes(folder, "chat-tracking"):
         return w
     got = _root_branch(folder)
     if not got or not got[0]:
@@ -151,6 +153,62 @@ def repo_at(folder: str | None, home: str) -> Place | None:
     root, branch = got
     r = next((r for r in _places_repos(home) if os.path.realpath(r["path"]) == root), None)
     return _ticked_place(r, branch) if r else None
+
+
+REMOTE_SECONDS = 2  # for every ticked folder git is asked about, of the 5 Claude Code gives the hook
+
+
+class OnGitHub:
+    """Which GitHub repo each ticked folder's PRs go to, for the merges in one step. By the address the last build kept
+    for it; git is asked only in a ticked folder with none kept (another folder of a project with several, or a repo
+    whose remote was added since), once each, every answer in by REMOTE_SECONDS from began."""
+
+    def __init__(self, home: str, began: float) -> None:
+        self.home, self.until = home, began + REMOTE_SECONDS
+        self._origins: dict[str, str | None] = {}
+
+    def folders(self, repo: str) -> list[str]:
+        """The ticked folders, of those data.json and places.json name, whose PRs go to this repo (owner/name, in any
+        letter case): a merge that names it is held by their blocks wherever it's run (mergegate.named_in)."""
+        import ghrepo
+
+        return [f for f, at in self._kept().items() if ghrepo.same(at or self._origin(f), repo)]
+
+    def _kept(self) -> dict[str, str | None]:
+        """Each ticked folder, with the address kept for it."""
+        kept = {os.path.realpath(r["path"]): r.get("github") for r in _places_repos(self.home)}
+        try:
+            projects = _projects(self.home)
+        except (OSError, ValueError):  # no data.json yet, or mid-write: the repos places.json has
+            projects = []
+        for p in projects:
+            paths = [os.path.realpath(x) for x in p.get("paths") or [] if flags.ticked(x, "chat-tracking")]
+            alone = (p.get("git") or {}).get("github") if len(paths) == 1 else None
+            kept.update({x: kept.get(x) or alone for x in paths})
+        return {f: at for f, at in kept.items() if flags.ticked(f, "chat-tracking")}
+
+    def judged_there(self, folder: str | None, repo: str) -> bool:
+        """Whether a merge run in folder that names repo is judged by another ticked folder's blocks (mergegate.named_in)
+        and not by folder's: folder's own repo on GitHub is known and isn't repo, and the address kept for a ticked folder
+        is. Everything else is folder's to hold: a repo that isn't ticked may be its own under a new name, or its
+        upstream."""
+        import ghrepo
+
+        kept = self._kept()
+        w = repo_at(folder, self.home) if any(ghrepo.same(at, repo) for at in kept.values()) else None
+        root = os.path.realpath(w[1]) if w else ""
+        own = kept.get(root) or (self._origin(root) if root else None)
+        return own is not None and not ghrepo.same(own, repo)
+
+    def _origin(self, folder: str) -> str | None:
+        import ghrepo, time
+
+        if folder not in self._origins:
+            left = self.until - time.monotonic()
+            ask = ("remote", "get-url", "origin")
+            r = flags.ask_git(folder, *ask, why="chat-tracking", timeout=left) if left > 0 else None
+            self._origins[folder] = ghrepo.parse_github(r.stdout) if r is not None and r.returncode == 0 else None
+        return self._origins[folder]
 
 
 def _git_place(g: Callable[..., subprocess.CompletedProcess[str]]) -> tuple[str | None, str | None]:
@@ -461,30 +519,28 @@ def list_place(
     return w or known_place(place, cwd, home), start
 
 
-CHAT_FOLDERS = "chat-folders"  # <session>: the last folder the chat worked in outside Shabash's own data folder
-
-
 def kept_folder(home: str, sid: str) -> str | None:
-    """The folder chat_cwd last kept for a chat: where it last worked outside Shabash's own data folder. None with
-    none kept."""
-    try:
-        with own.open_text(os.path.join(home, CHAT_FOLDERS, sid)) as fh:
-            return fh.read().strip()
-    except OSError:  # never worked anywhere a hook saw
-        return None
+    """The folder chat_cwd last kept for a chat: where it last worked outside Shabash's own data folder, and in a ticked
+    repo once it has. None with none kept."""
+    k = chatfolders.kept(home, sid)
+    return k[0] if k else None
 
 
-def chat_cwd(cwd: str | None, home: str, sid: str | None) -> str | None:
+def chat_cwd(cwd: str | None, home: str, sid: str | None, keep: bool = True) -> str | None:
     """The folder a chat's work is in: its own folder, kept per session, unless that's Shabash's data folder or its to-do
     lists (~/.shabash/checklists), where no work lives: then the last folder it worked in before, or the nearest folder
     above it still there once it's removed. Robin, 13 Oct: a chat that ticked a list there was read as in no repo, so it
     was offered a finished task, and /thread opened an old thread with no row. 17 Nov: a chat that named its next task
-    there right after removing its work copy had the task kept with no thread, and named it again as a second one."""
+    there right after removing its work copy had the task kept with no thread, and named it again as a second one.
+    A chat that steps out of a ticked repo into a folder that isn't keeps the repo, which is what makes the chat
+    Shabash's (whose_chat.ours): the folder it's in is still what this gives. A work copy of a ticked repo outside the
+    ticked folders is kept with that repo. keep: False only says it: the status line runs in a chat with no event, and a
+    folder kept means the hooks heard one (live.hooks_heard)."""
     if not cwd or not sid or not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
         return cwd  # a session id that can't be a file name: its own folder, as before
     real, top = os.path.realpath(cwd), os.path.realpath(home)
     lists = os.path.join(top, "checklists")
-    p = os.path.join(home, CHAT_FOLDERS, sid)
+    p = os.path.join(home, chatfolders.KEPT, sid)
     if real in (top, lists) or real.startswith(lists + os.sep):
         kept = kept_folder(home, sid)
         if kept is None:  # never worked anywhere else: its own folder, as before
@@ -493,13 +549,17 @@ def chat_cwd(cwd: str | None, home: str, sid: str | None) -> str | None:
         while kept and not _is_folder(kept) and os.path.dirname(kept) != kept:
             kept = os.path.dirname(kept)
         return kept if kept and _is_folder(kept) else cwd
-    if kept_folder(home, sid) == cwd:
+    if not keep or kept_folder(home, sid) == cwd:
+        return cwd
+    allowed = flags.allowed_folders()
+    repo = cwd if flags.in_folders(cwd, allowed) else whose_chat.copy_of(cwd)
+    if not repo and chatfolders.still_kept(home, sid, allowed):
         return cwd
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = f"{p}.{os.getpid()}"
         with open(tmp, "w") as fh:
-            fh.write(cwd)
+            fh.write(cwd if repo in (cwd, None) else f"{cwd}\n{repo}")
         os.replace(tmp, p)  # whole, never half-written for a hook running at once
     except OSError:
         agentio.trace("chat_cwd: keep folder")

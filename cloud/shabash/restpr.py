@@ -51,6 +51,7 @@ RUN = re.compile(r"\$\{shabash_run_(\d+)\}")  # stands for a $(...), by its plac
 # gh api's short flags as one word: -i, which takes no value, then one that does, its value joined to it or after an =
 SHORT = re.compile(r"-i*([XfFHqtp])(?:=?(.+))?", re.S)
 CD = re.compile(r"\bcd\b")
+ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
 # where mergegate cuts a line, in quotes too: no `cd` to a folder named with one is followed
 CUT = re.compile(r"[;|\n]")
 QUOTES = ("'", '"')
@@ -74,9 +75,16 @@ def _written(whole: str, here: str, depth: int) -> str | None:
     found, joins = cmdwords.split_joined(text)
     out, changed = [], False
     for words in found:
-        gh = _call(cmdwords.strip(words))
+        call = cmdwords.strip(words)
+        gh = _call(call)
         if gh is _UNREAD:
             return None
+        if gh is not None:
+            # with the GH_REPO its own {owner}/{repo} stands for, and what a merge is run by, which may take it out (env -u)
+            before = words[: len(words) - len(call)]
+            sets = ("GH_REPO=", "GH_REPO+=")
+            kept = [w for w in before if w.startswith(sets) or gh[2] != "create" and not ASSIGN.match(w)]
+            gh = [*kept, *gh]
         ran = _runs_in(words, inner)
         if gh is None and (ran or any(cmdwords.SUBSTITUTED.search(w) for w in words)):
             return None  # $(...) beside the call: its words aren't what runs
@@ -191,26 +199,32 @@ def _call(words: list[str]) -> list[str] | None:
     method, path, fields, typed, unread = call_parts(words[2:])
     pulls, one = PULLS.match(path), ONE.match(path)
     if pulls and (may_be(method, "POST") or not method and fields or unread):
-        return _UNREAD if unread else _create(f"{pulls[1]}/{pulls[2]}", fields, typed)
+        return _UNREAD if unread else _create(_repo(pulls), fields, typed)
     if not one:
         return None  # another call, or a PR's number gh can't be given ({n}, :number): mergeroutes reads it
-    repo, n, route = f"{one[1]}/{one[2]}", one[3] if PLAIN.fullmatch(one[3]) else NUMBER, one[4]
+    repo, n, route = _repo(one), one[3] if PLAIN.fullmatch(one[3]) else NUMBER, one[4]
     how = HOW.get(fields.get("merge_method", "").lower(), "--merge")
     if route == "merge" and may_be(method, "PUT"):
-        return ["gh", "pr", "merge", n, "-R", repo, how, *_pairs(fields, (("sha", "--match-head-commit"),
+        return ["gh", "pr", "merge", n, *repo, how, *_pairs(fields, (("sha", "--match-head-commit"),
                 ("commit_title", "--subject"), ("commit_message", "--body")))]  # fmt: skip
     if route == "ccr/ready_for_review":
-        return ["gh", "pr", "ready", n, "-R", repo]
+        return ["gh", "pr", "ready", n, *repo]
     if route == "ccr/auto_merge" and may_be(method, "PUT"):
-        return ["gh", "pr", "merge", n, "-R", repo, "--auto", how]
+        return ["gh", "pr", "merge", n, *repo, "--auto", how]
     return None  # a read of a merge (GET …/merge) or an auto-merge turned off (DELETE): no step gh's checks hold
 
 
-def _create(repo: str, fields: dict[str, str], typed: set[str]) -> list[str]:
+def _repo(at: re.Match[str]) -> list[str]:
+    """The flag that names an endpoint's repo; none for gh's own {owner}/{repo} or :owner/:repo, which is the repo
+    GH_REPO names or the folder's, as it is for a `gh pr` command with no -R."""
+    return [] if (at[1], at[2]) in (("{owner}", "{repo}"), (":owner", ":repo")) else ["-R", f"{at[1]}/{at[2]}"]
+
+
+def _create(repo: list[str], fields: dict[str, str], typed: set[str]) -> list[str]:
     """gh pr create's words for a PR opened through the REST API with these fields."""
     body = fields.get("body")
     file = body[1:] if body is not None and body.startswith("@") and "body" in typed else None
-    words = ["gh", "pr", "create", "-R", repo, *_pairs(fields, (("head", "--head"), ("base", "--base"), ("title", "--title")))]  # fmt: skip
+    words = ["gh", "pr", "create", *repo, *_pairs(fields, (("head", "--head"), ("base", "--base"), ("title", "--title")))]  # fmt: skip
     words += ["--body-file", file] if file is not None else ["--body", body] if body is not None else []
     return words + (["--draft"] if fields.get("draft", "").lower() == "true" else [])
 

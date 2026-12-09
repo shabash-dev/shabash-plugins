@@ -2,7 +2,8 @@
 threads and sessions or at least 1 session = array of multiple threads and each thread : 1 session"). A row, /thread
 and Open session find a thread's chat here in one lookup, never by waiting for a refresh to read every transcript.
 
-  ~/.shabash/threadstore.json
+  ~/.shabash/threadstore.jsonl  each change the hooks saw, a line each, in order (_apply)
+  ~/.shabash/threadstore.json   what the changes are added to: the store as it was before there were any
     {"sessions": {chat id: {"threads": [thread ids, in the order the chat took them up to work on],
                             "filed": [thread ids it filed for later, never worked on here],
                             "branches": [the git branches its turns ran on, first seen first]}},
@@ -20,34 +21,42 @@ and Open session find a thread's chat here in one lookup, never by waiting for a
   pr_opened(home, tid, number)    the thread's PR
   has_work(home, tid, made, repo) a commit or a PR of the thread's is recorded, or a branch of its is made: something a
                                   merge in that repo can wait on
-  read(home)                      the store; made first from what the hooks kept before it (_filled), once
+  thread(home, tid)               the thread's entry, {} when it has none
+  on_branch(home, branch)         the threads whose commits are on a branch, by ID
+  read(home)                      the store; made first from what the hooks kept before it (_replay), once
 
-It lives in Shabash's own folder, beside marks/, where Claude can't edit it. Written whole (a temp file moved over
-it) under a lock on .threadstore.lock, so two hooks at once never lose each other's write.
+It lives in Shabash's own folder, beside marks/, where Claude can't edit it. A change is one line added
+(base.append_lines), so two hooks at once never lose each other's and neither waits for the other: the store's lock
+had no limit, and one hook hung with it held up every other chat's (9 Dec). A change the lines already say isn't
+written again, so they hold no more than the store itself does, and are never cut. This build never changes
+threadstore.json, only makes it when there's none, so making it needs no lock either: every change since is in the
+lines. A build from before 9 Dec changes that file and never reads the lines, and the helper a chat started with it
+(shabash_mcp) stays open as long as the chat does: a thread the two have in different chats is settled by its marks
+(_settle).
 
 Every thread ID is kept as it is now (threadid.resolve): a mark from before 15 Oct carries a name-made ID, which the
 store files under the random one that replaced it.
 
-Standalone (the standard library, own, prmarks and threadid), so the hooks carry a copy (plugin/hooks/threadstore.py,
+Standalone (the standard library, own, base, prmarks and threadid), so the hooks carry a copy (plugin/hooks/threadstore.py,
 made by mac/build.sh)."""
 
 from __future__ import annotations
 
-import contextlib, fcntl, json, os
+import json, os
 
 import own  # Shabash's own files, never recorded as a read of the person's
-from base import texts  # a list's text items, as a JSON file has them
+from base import append_lines, texts  # one line at a file's end; a list's text items, as a JSON file has them
 import prmarks  # which thread each PR is the work of, by its number
 import threadid  # a thread's ID as it is now
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from typing import Iterable, Iterator
+    from typing import Iterable, Iterator, Mapping
 
     from records import StoreChat, StoreThread, ThreadStore  # the engine's: the hooks' copy has none, read only here
 
 FILE = "threadstore.json"
-LOCK = ".threadstore.lock"
+LOG = "threadstore.jsonl"
 
 
 def _path(home: str) -> str:
@@ -55,8 +64,8 @@ def _path(home: str) -> str:
 
 
 def _load(home: str) -> ThreadStore | None:
-    """The store as kept, or None when there's none yet. A file that doesn't parse (cut off by a full disk) is None too:
-    _filled makes it again from the hooks' own records. Each chat and thread is taken in its shape (_chat, _thread): an
+    """threadstore.json as kept, or None when there's none yet. A file that doesn't parse (cut off by a full disk) is None too:
+    _replay makes it again from the hooks' own records. Each chat and thread is taken in its shape (_chat, _thread): an
     entry of another shape is left out, so the hook reading it on every prompt never stops on one."""
     try:
         with own.open_text(_path(home)) as fh:
@@ -99,27 +108,16 @@ def _thread(v: dict[str, object]) -> StoreThread:
 
 
 def _save(home: str, d: ThreadStore) -> None:
-    tmp = os.path.join(home, f".{FILE}.{os.getpid()}.tmp")
-    with own.open(tmp, "w") as fh:
-        json.dump(d, fh, sort_keys=True)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, _path(home))
-
-
-@contextlib.contextmanager
-def _changing(home: str) -> Iterator[ThreadStore]:
-    """The store, for one change, under the lock: saved once the block ends, only when the block changed it (every
-    prompt says its chat's branch, which is new only when the chat moves) or when it was just made from the records."""
-    os.makedirs(home, exist_ok=True)
-    with own.open(os.path.join(home, LOCK), "a") as lk:
-        fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
-        d = _load(home)
-        was = None if d is None else json.dumps(d, sort_keys=True)
-        if d is None:
-            d = _filled(home)
-        yield d
-        if json.dumps(d, sort_keys=True) != was:
-            _save(home, d)
+    tmp = os.path.join(home, f".{FILE}.{os.urandom(6).hex()}.tmp")  # each write's own: two threads never share one
+    try:
+        with own.open(tmp, "w") as fh:
+            json.dump(d, fh, sort_keys=True)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, _path(home))
+    except OSError:
+        if own.exists(tmp):  # a full disk: no later write has this name, so nothing else would take it away
+            os.unlink(tmp)
+        raise
 
 
 def _session(d: ThreadStore, sid: str) -> StoreChat:
@@ -131,7 +129,6 @@ def _session(d: ThreadStore, sid: str) -> StoreChat:
 
 
 def _took(d: ThreadStore, sid: str, tid: str) -> None:
-    tid = threadid.resolve(tid) or tid
     s = _session(d, sid)
     if tid not in s["threads"]:
         s["threads"].append(tid)
@@ -139,34 +136,175 @@ def _took(d: ThreadStore, sid: str, tid: str) -> None:
 
 
 def _filed(d: ThreadStore, sid: str, tid: str) -> None:
-    tid = threadid.resolve(tid) or tid
     fs = _session(d, sid)["filed"]
     if tid not in fs:
         fs.append(tid)
     d["threads"].setdefault(tid, {}).setdefault("session", sid)  # a chat that takes it up later has it then
 
 
+def _ran_on(d: ThreadStore, sid: str, branch: str) -> None:
+    bs = _session(d, sid)["branches"]
+    if branch not in bs:
+        bs.append(branch)
+
+
+def _apply(d: ThreadStore, x: Mapping[str, object]) -> None:
+    """One change in d, as its function below wrote it, its thread's ID already as it is now. A line of another shape
+    changes nothing."""
+    did, sid, tid = x.get("did"), x.get("sid"), x.get("id")
+    if isinstance(sid, str):  # what a chat did
+        branch = x.get("branch")
+        if did == "ran_on" and isinstance(branch, str):
+            _ran_on(d, sid, branch)
+        elif isinstance(tid, str) and did in ("took", "filed"):
+            (_took if did == "took" else _filed)(d, sid, tid)
+        elif isinstance(tid, str) and did == "settled":  # the chat its marks said it's in (_settle)
+            d["threads"].setdefault(tid, {})["session"] = sid
+    elif isinstance(tid, str):  # what a thread got
+        branch, repo, pr = x.get("branch"), x.get("repo"), x.get("pr")
+        if did == "committed" and isinstance(branch, str) and isinstance(repo, str):
+            _set_branch(d["threads"].setdefault(tid, {}), branch, repo)
+        elif did == "pr_opened" and isinstance(pr, int):
+            d["threads"].setdefault(tid, {})["pr"] = pr
+
+
+def _changed(home: str, d: ThreadStore, ids: tuple[str, ...] = ()) -> ThreadStore:
+    """d with every change in the lines, in order. No file is no change yet; one that can't be read raises. ids: only
+    the changes naming one of them, which are all there are to the entries of those chats and threads. Where d and the
+    lines each have a thread in another chat, its chat is the one its marks say (_settle)."""
+    was = {t: v["session"] for t, v in d["threads"].items() if "session" in v}
+    # what the chats' own lines say of the threads d has in a chat: a settling says what the marks did, not a chat, and
+    # leaves the two disagreeing, so each read still checks whether either chat has marked more since (_settle)
+    said: ThreadStore = {"sessions": {}, "threads": {}}
+    seen: dict[str, tuple[object, object]] = {}  # each thread's settling since a chat last took it up or filed it
+    try:
+        for x in _whole(os.path.join(home, LOG), ids):
+            _apply(d, x)
+            tid = str(x.get("id"))
+            if tid in was:
+                if x.get("did") == "settled":
+                    seen[tid] = (x.get("over"), x.get("at"))
+                    continue
+                _apply(said, x)
+                if x.get("did") in ("took", "filed"):
+                    seen.pop(tid, None)
+    except FileNotFoundError:  # not a shortcut: no change was ever written
+        pass
+    _settle(
+        home,
+        d,
+        {t: (was[t], v["session"]) for t, v in said["threads"].items() if v.get("session", was[t]) != was[t]},
+        seen,
+    )
+    return d
+
+
+def _settle(
+    home: str, d: ThreadStore, two: dict[str, tuple[str, str]], seen: Mapping[str, tuple[object, object]]
+) -> None:
+    """Each of these threads (its chat in threadstore.json, then in the lines) in the one of its two chats that its
+    marks say (_take), not by which file says it: the helper a chat started before this build stays open as long as
+    the chat does, and keeps what it takes up in threadstore.json alone (9 Dec). The last chat to take a thread up in
+    both files is one of the two, and each was marked, with the time, before its file was written
+    (chat_marks.keep_mark). With a chat's marks gone, the lines stand.
+
+    What they said is a line (`settled`: the chat, the file's chat it was settled over, and how long each of the two
+    chats' marks were), so a read after it opens no marks: every thread continued in a new chat since the file was
+    made disagrees with the file for good. It's settled again only when something it was settled on has changed: a
+    chat took the thread up or filed it in the lines (which clears it, in _changed), the file has it in another chat,
+    or either chat has marked more since. That last is the one change a chat can make without changing what the read
+    compares: an older build's helper taking up again a thread the file has in its chat already, or this build's
+    taking up again one the lines have in its chat (a mark, and no line: _keep), even while this read settles. A
+    marks file is only ever added to (keep_mark), so its length, taken before its marks are read, says whether it has
+    since. Each chat's marks are read once a call, and only to settle."""
+    lengths = iter(_lengths(home, [sid for sids in two.values() for sid in sids]))
+    stale = {t: (sids, [next(lengths), next(lengths)]) for t, sids in two.items()}
+    stale = {t: (sids, at) for t, (sids, at) in stale.items() if seen.get(t) != (sids[0], at)}
+    marks = {sid: list(_marks(home, sid)) for sid in {s for sids, _ in stale.values() for s in sids}}
+    settled: list[dict[str, object]] = []
+    for tid, (sids, at) in stale.items():
+        its = [m for sid in sids for m in marks[sid] if m[2] == tid]
+        if {m[1] for m in its} == set(sids):
+            alone: ThreadStore = {"sessions": {}, "threads": {}}
+            _take(alone, its)
+            d["threads"][tid]["session"] = alone["threads"][tid]["session"]
+        settled.append({"did": "settled", "sid": d["threads"][tid]["session"], "id": tid, "over": sids[0], "at": at})
+    try:
+        if settled:
+            append_lines(os.path.join(home, LOG), settled)
+    except OSError:  # not a shortcut: the answer is whole without it, and the next read settles them again
+        pass
+
+
+def _lengths(home: str, sids: list[str]) -> list[int]:
+    """How long each chat's marks file is, -1 with none: one is only ever added to, so a longer one has a mark more.
+    The marks folder is found once (own.folder_fd), and each file in it by name: checked one by one, 300 took 20 ms."""
+    if not sids:
+        return []
+    try:
+        fd = own.folder_fd(home, ["marks"])
+    except OSError:  # not a shortcut: no marks folder is no chat's marks
+        return [-1] * len(sids)
+    try:
+        return [_length(fd, sid) for sid in sids]
+    finally:
+        os.close(fd)
+
+
+def _length(fd: int, sid: str) -> int:
+    try:
+        return own.stat(sid + ".jsonl", dir_fd=fd, follow_symlinks=False).st_size
+    except OSError:  # not a shortcut: no marks file is no marks
+        return -1
+
+
+def _marks(home: str, sid: str) -> Iterator[tuple[int, str, str, bool]]:
+    """(when, the chat, the thread's ID as it is now, whether it was only filed) of each of a chat's marks naming a
+    thread, from marks/<chat>.jsonl: named by the chat's ID (chat_marks.keep_mark)."""
+    for m in _lines(os.path.join(home, "marks", sid + ".jsonl")):
+        tid, t = m.get("id"), m.get("t")
+        if isinstance(tid, str):  # a mark's time, in ms, as keep_mark writes it: a number
+            yield int(t) if isinstance(t, (int, float)) else 0, sid, threadid.resolve(tid) or tid, bool(m.get("asked"))
+
+
+def _take(d: ThreadStore, marks: list[tuple[int, str, str, bool]]) -> None:
+    """These marks (_marks) in d, in time order across chats: a thread is in the last chat to take it up, else in the
+    first to file it."""
+    for _, sid, tid, asked in sorted(marks):
+        (_filed if asked else _took)(d, sid, tid)
+
+
+def _keep(home: str, x: dict[str, object]) -> None:
+    """The change x as a line, unless the lines already say it (every prompt says its chat's branch, which is new only
+    when the chat moves). threadstore.json isn't asked: a hook making it again could leave out what only it said."""
+    ids = tuple(str(x[k]) for k in ("sid", "id") if k in x)
+    d = _changed(home, {"sessions": {}, "threads": {}}, ids)
+
+    def said() -> str:
+        return json.dumps([(d["sessions"].get(i), d["threads"].get(i)) for i in ids])
+
+    was = said()
+    _apply(d, x)
+    if said() != was:
+        append_lines(os.path.join(home, LOG), [x])
+
+
 def filed(home: str, sid: str, tid: str) -> None:
     """A chat filed a thread for later: it's that chat's until a chat takes it up, and not one it worked on."""
     if sid and tid:
-        with _changing(home) as d:
-            _filed(d, sid, tid)
+        _keep(home, {"did": "filed", "sid": sid, "id": threadid.resolve(tid) or tid})
 
 
 def took(home: str, sid: str, tid: str) -> None:
     """A chat took up a thread: it's in the chat's threads, and the thread is in that chat now."""
     if sid and tid:
-        with _changing(home) as d:
-            _took(d, sid, tid)
+        _keep(home, {"did": "took", "sid": sid, "id": threadid.resolve(tid) or tid})
 
 
 def ran_on(home: str, sid: str, branch: str | None) -> None:
     """A chat's turn ran on this branch."""
     if sid and branch:
-        with _changing(home) as d:
-            bs = _session(d, sid)["branches"]
-            if branch not in bs:
-                bs.append(branch)
+        _keep(home, {"did": "ran_on", "sid": sid, "branch": branch})
 
 
 def committed(home: str, tid: str, branch: str | None, repo: str | None) -> None:
@@ -174,8 +312,7 @@ def committed(home: str, tid: str, branch: str | None, repo: str | None) -> None
     (repo None: a folder not ticked) is no branch any merge can wait on, so it stores nothing (26 Nov: a commit in
     shabash-growth's master, not ticked, held shabash's chat branch out of main)."""
     if tid and branch and repo:
-        with _changing(home) as d:
-            _set_branch(d["threads"].setdefault(threadid.resolve(tid) or tid, {}), branch, repo)
+        _keep(home, {"did": "committed", "id": threadid.resolve(tid) or tid, "branch": branch, "repo": repo})
 
 
 def _set_branch(t: StoreThread, branch: str, repo: str) -> None:
@@ -186,8 +323,7 @@ def _set_branch(t: StoreThread, branch: str, repo: str) -> None:
 def pr_opened(home: str, tid: str, number: int | None) -> None:
     """The thread's PR, by its number."""
     if tid and isinstance(number, int) and not isinstance(number, bool):  # as _thread reads it back
-        with _changing(home) as d:
-            d["threads"].setdefault(threadid.resolve(tid) or tid, {})["pr"] = number
+        _keep(home, {"did": "pr_opened", "id": threadid.resolve(tid) or tid, "pr": number})
 
 
 def has_work(home: str, tid: str, made: Iterable[str] | None = None, repo: str | None = None) -> bool:
@@ -199,65 +335,99 @@ def has_work(home: str, tid: str, made: Iterable[str] | None = None, repo: str |
     stored in another repo is no work here (26 Nov: a commit in shabash-growth's master held shabash's chat branch). One
     stored with no repo, by a build before repos were kept (which drops the key when it writes the store), counts in
     every repo: the merge waits, the safe answer."""
-    t = read(home)["threads"].get(threadid.resolve(tid) or tid) or {}
+    t = thread(home, tid)
     here = bool(t.get("branch")) and (repo is None or t.get("repo") in (None, repo))
     return bool(here or t.get("pr") or any(True for _ in made or ()))
 
 
-def read(home: str) -> ThreadStore:
-    """The store. The first read on a Mac makes it from the hooks' own records (_filled) and keeps it."""
+def thread(home: str, tid: str) -> StoreThread:
+    """The thread's entry, or {} when it has none. Only the changes naming it are read: a merge asks this of each of its
+    chat's threads, within the hook's few seconds."""
+    tid = threadid.resolve(tid) or tid
+    return read(home, (tid,))["threads"].get(tid) or {}
+
+
+def read(home: str, ids: tuple[str, ...] = ()) -> ThreadStore:
+    """The store: threadstore.json with the changes since, in the order of their IDs. ids: the entries of these chats
+    and threads are up to date, the rest may not be (_changed)."""
+    d = _since(home, _before(home), ids)
+    return {"sessions": dict(sorted(d["sessions"].items())), "threads": dict(sorted(d["threads"].items()))}
+
+
+def on_branch(home: str, branch: str) -> dict[str, StoreThread]:
+    """The threads whose commits are on this branch now, by ID, without reading the whole store (a prompt's hook asks
+    it): those the file or a change ever put there, then only the changes naming those, as one may have moved since."""
+    d = _since(home, _before(home), (branch,))
+    put = tuple(t for t, v in d["threads"].items() if v.get("branch") == branch)
+    if put:
+        d = _since(home, d, put)
+    return {t: d["threads"][t] for t in put if d["threads"][t].get("branch") == branch}
+
+
+def _before(home: str) -> ThreadStore:
+    """threadstore.json. The first read on a Mac makes it from the hooks' own records (_replay) and keeps it."""
     d = _load(home)
-    if d is not None:
-        return d
-    with _changing(home) as d:
-        return d
+    if d is None:
+        d = _replay(home, {"sessions": {}, "threads": {}})
+        try:
+            _save(home, d)
+        except OSError:  # not a shortcut: a full disk. The answer is whole, and the next read makes the file
+            pass
+    return d
+
+
+def _since(home: str, d: ThreadStore, ids: tuple[str, ...]) -> ThreadStore:
+    """d with the changes since (_changed). Changes that can't be read: d with what the hooks' own records say on top,
+    which every commit and PR is in too, so a merge that waits on one still waits, and so does one waiting on what only
+    the file has (a branch stored before repos were kept)."""
+    try:
+        return _changed(home, d, ids)
+    except OSError:
+        return _replay(home, d)
+
+
+def _whole(p: str, ids: tuple[str, ...] = ()) -> Iterator[dict[str, object]]:
+    """Each whole JSON line of a file: a line cut off mid-write is skipped. ids: only the lines naming one of these
+    (and perhaps a few more), the others not parsed. In 50,000 lines one is found in 2 ms, and several in 26
+    however many, by each line's own names: looked for one by one, 80 took 178 (9 Dec)."""
+    one = json.dumps(ids[0]) if len(ids) == 1 else ""  # "" is in every line
+    many = {json.dumps(i).split('"')[1] for i in ids if not one}  # up to a quote in the name, as a line's is split too
+    with own.open_text(p, errors="replace") as fh:
+        for line in fh:
+            if one not in line or (many and many.isdisjoint(line.split('"'))):
+                continue
+            try:
+                x = json.loads(line)
+            except ValueError:  # not a shortcut: a line cut off mid-write holds no record; the whole ones do
+                continue
+            if isinstance(x, dict):
+                yield x
 
 
 def _lines(p: str) -> Iterator[dict[str, object]]:
-    """Each whole JSON line of a file (a line cut off mid-write is skipped); none when there's no file."""
+    """Each whole JSON line of a file of the hooks' records; none when there's no file."""
     try:
-        with own.open_text(p, errors="replace") as fh:
-            for line in fh:
-                try:
-                    x = json.loads(line)
-                except ValueError:  # not a shortcut: a line cut off mid-write holds no record; the whole ones do
-                    continue
-                if isinstance(x, dict):
-                    yield x
+        yield from _whole(p)
     except OSError:  # not a shortcut: no such file is no records of that kind yet
         return
 
 
-def _filled(home: str) -> ThreadStore:
-    """The store as the hooks' records before it say: each chat's marks with a thread ID (marks/<chat>.jsonl), taken up
-    (or filed, a mark that asked it) in time order across chats, so a thread is in the last chat to take it up; each stamped commit's branch
+def _replay(home: str, d: ThreadStore) -> ThreadStore:
+    """d with what the hooks' own records say: each chat's marks with a thread ID (_take); each stamped commit's branch
     (commit-marks.jsonl) and each stamped PR (pr-marks.jsonl), in the order they were written."""
-    d: ThreadStore = {"sessions": {}, "threads": {}}
-    took_at = []  # (when, chat, thread, whether it was only filed)
-    md = os.path.join(home, "marks")
     try:
-        names = sorted(own.listdir(md))
+        names = own.listdir(os.path.join(home, "marks"))
     except OSError:  # not a shortcut: no marks folder is no chat that named a task yet
         names = []
-    for name in names:  # no ID: each file is named by its chat's ID (chat_marks.keep_mark), read as that ID
-        if not name.endswith(".jsonl"):
-            continue
-        sid = name[: -len(".jsonl")]
-        for m in _lines(os.path.join(md, name)):
-            tid, t = m.get("id"), m.get("t")
-            if isinstance(tid, str):  # a mark's time, in ms, as keep_mark writes it: a number
-                took_at.append((int(t) if isinstance(t, (int, float)) else 0, sid, tid, bool(m.get("asked"))))
-    for _, sid, tid, asked in sorted(took_at):
-        (_filed if asked else _took)(d, sid, tid)
+    chats = [n[: -len(".jsonl")] for n in names if n.endswith(".jsonl")]  # each file is named by its chat's ID
+    _take(d, [m for sid in chats for m in _marks(home, sid)])
     for c in _lines(os.path.join(home, "commit-marks.jsonl")):
         cid, branch, csid = c.get("id"), c.get("branch"), c.get("sid")
         repo = c.get("repo")  # none: made in no repo Shabash knows (committed)
         if isinstance(cid, str) and isinstance(branch, str) and isinstance(repo, str):
             _set_branch(d["threads"].setdefault(threadid.resolve(cid) or cid, {}), branch, repo)
             if isinstance(csid, str):
-                bs = _session(d, csid)["branches"]
-                if branch not in bs:
-                    bs.append(branch)
+                _ran_on(d, csid, branch)
     for tid, number in prmarks.by_thread(home).items():  # the one reader of pr-marks.jsonl, `unfiled` lines applied
         d["threads"].setdefault(tid, {})["pr"] = number
     return d

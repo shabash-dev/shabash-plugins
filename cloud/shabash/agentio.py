@@ -38,7 +38,7 @@ TYPE_CHECKING = False  # every hook imports this module: typing is read by the t
 if TYPE_CHECKING:
     from records import HookAnswer
     from session_types import Event
-    from typing import Mapping
+    from typing import Callable, Mapping
 
     from typing_extensions import TypeGuard  # typing's own from 3.10
 
@@ -158,15 +158,20 @@ def tool_input(e: Event) -> dict[str, object]:
     return given if isinstance(given, dict) else {}
 
 
+OUTSIDE: list[bool] = []  # not empty from an event's arrival (normalize) until whose_chat.ours says it's Shabash's
+
+
 def trace(hook: str) -> None:
     """A hook never gets in the way, but a failure is written down: ~/.shabash/hook-errors.log, kept small, and a crash
     report waiting for the engine to send, when the person said yes to them (crashes.py writes it on this Mac only).
     Called from the hook's except block, so the traceback is the one being handled, or for a failure that raised
-    nothing (GitHub didn't answer in time: commit_stamps.pr_head, row_link) with why in hook, its traceback then empty."""
+    nothing (GitHub didn't answer in time: commit_stamps.pr_head, row_link) with why in hook, its traceback then empty.
+    In a chat Shabash isn't in, the log has where its own code failed and the error's type, never its words, which can
+    hold the chat's folder, files or commands (OUTSIDE)."""
     try:
         import base, flags
 
-        base.append_error(flags.home(), hook, base.HOOK_LOG)  # the one writer of both logs, in the hooks' own
+        base.append_error(flags.home(), hook, base.HOOK_LOG, words=not OUTSIDE)  # the one writer of both logs
     except Exception:  # not a shortcut: this is where failures are written down, and that must never fail its caller
         pass  # the log is a courtesy: a hook that can't write it still mustn't fail the session
     try:
@@ -221,6 +226,7 @@ def pascal(name: str) -> str:
 def normalize(raw: object) -> Event:
     """The event in Claude Code's shape, with "agent", each field a hook reads in its type (a field of another type
     is left out). Never raises: a hook must never get in a session's way."""
+    OUTSIDE[:] = [True]
     if not isinstance(raw, dict):
         return {}
     sent = {k: v for k, v in raw.items() if isinstance(k, str) and _fits(k, v)}
@@ -237,6 +243,8 @@ def normalize(raw: object) -> Event:
     e["agent"] = agent_of(e)
     _CALLER[:] = [agents.of(e)]
     if not cursor_format(e):
+        if cwd := e.get("cwd"):
+            e["cwd"] = _spelled(cwd)
         t = e.get("tool_name")
         if t and profile(e).hook_tools:  # Grok's own tool names; an MCP tool is server__tool (its docs, matcher)
             mcp = t if t.startswith("mcp__") or "__" not in t else "mcp__" + t
@@ -259,13 +267,31 @@ def normalize(raw: object) -> Event:
         e["tool_response"] = e["tool_output"]
     roots = [r for r in e.get("workspace_roots") or [] if isinstance(r, str) and r]
     there = inp.get("cwd")
-    e["cwd"] = e.get("cwd") or (there if isinstance(there, str) else None) or (roots[0] if roots else None) or None
+    cwd = e.get("cwd") or (there if isinstance(there, str) else None) or _root(roots)
+    e["cwd"] = _spelled(cwd) if cwd else None
     sid = e.get("session_id") or e.get("conversation_id")
     if sid:
         e["session_id"] = sid
     else:
         e.pop("session_id", None)  # none, or empty: no session, as e.get says
     return _as_gh(e)
+
+
+def _spelled(cwd: str) -> str:
+    """The chat's folder under the name the person ticked it by (flags.as_ticked)."""
+    import flags
+
+    return flags.as_ticked(cwd)
+
+
+def _root(roots: list[str]) -> str | None:
+    """The folder a Cursor chat is in, of the ones its window has open: the first that makes it Shabash's, else the
+    first (whose_chat.first)."""
+    if len(roots) < 2:
+        return roots[0] if roots else None
+    import whose_chat
+
+    return whose_chat.first(roots) or roots[0]
 
 
 def _as_gh(e: Event) -> Event:
@@ -294,17 +320,31 @@ def context(e: Event, text: str) -> HookAnswer:
 
 
 def answered(e: Event) -> bool:
-    """Shabash answers this agent's hooks: Claude Code always (its hooks go in only with Add these); Codex and Cursor
-    only when ticked in Setup. Cursor runs the hooks in ~/.claude/settings.json too,
-    ticked or not, so a Cursor nobody ticked is told nothing and nothing it does is kept (rule 1)."""
+    """Shabash answers this agent's hooks: every agent only while it's on (flags.hooks_on), whoever put the hooks in.
+    IT's managed settings run them for a Claude Code turned off here, and Cursor runs the ones in
+    ~/.claude/settings.json ticked or not: each is told nothing, and nothing it does is kept (rule 1)."""
     import flags
 
-    if from_server(e):
-        return True  # a server's chat: the person agreed by pasting the server setup there, not by a tick on this Mac
-    if not agents.known(e.get("agent")):
-        return False  # no agent's event ({} for input that isn't an object)
-    p = profile(e)
-    return not p.own_switch or p.id in flags.picked_agents()
+    return _on(e, flags.hooks_on)
+
+
+def refused(e: Event) -> bool:
+    """Shabash refuses this agent's steps: wherever it answers its hooks, and while the settings file can't be read
+    (flags.refusals_on)."""
+    import flags
+
+    return _on(e, flags.refusals_on)
+
+
+def _on(e: Event, on: Callable[[str], bool]) -> bool:
+    """on's answer for the event's agent; yes for a chat off this Mac, no for an agent Shabash doesn't know."""
+    agent = e.get("agent")
+    if from_server(e) or (e.get("cloud") is True and agent == "claude"):
+        # a server's or a cloud session's chat (cloudinbox.hand_on): the person agreed by setting it up there, not by a
+        # tick on this Mac
+        return True
+    # no known agent: input that isn't an object ({})
+    return agents.known(agent) and on(profile(e).id)
 
 
 def block_prompt(e: Event, reason: str) -> HookAnswer:
@@ -531,3 +571,8 @@ def helper_ready(agent: str, call: str | None = None) -> bool:
             return "[mcp_servers.shabash]" in fh.read()  # Codex's config.toml
     except (OSError, ValueError, AttributeError):
         return False  # no config, or one that doesn't read: the helper isn't set up
+
+
+def helper_here(e: Event, call: str | None = None) -> bool:
+    """helper_ready for this event's agent. This one chat may still have been given no tools (chat_tools.may_lack)."""
+    return helper_ready(profile(e).id, call)

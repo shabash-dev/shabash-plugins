@@ -32,6 +32,9 @@ def root_of(code: str) -> str:
 
 COMPILED = "__compiled__" in globals()
 
+# IT's Claude Code settings on this Mac (pushed by MDM), which a person's own settings can't override
+CLAUDE_MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json"
+
 
 class Misuse(BaseException):
     """A read made against the record's rules (a file read as a folder's that isn't in it, a person's file read as
@@ -114,17 +117,23 @@ def stamp(t: float | None = None) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() if t is None else t))
 
 
-def append_error(folder: str, where: str, log: ErrorLog = ENGINE_LOG) -> None:
+def append_error(folder: str, where: str, log: ErrorLog = ENGINE_LOG, words: bool = True) -> None:
     """The exception being handled, appended to folder's log (errors.log, else the hooks' hook-errors.log) headed by the
     time and where it happened, and the log rolled over to its old file once it's past its cap: the one writer of both
     logs, so every line has one format (common.log_error, server.py, reads, agentio.trace). A failure that raised
     nothing (a hook's step GitHub didn't answer in time) is written with Python's "NoneType: None" for its traceback.
+    words False: the error's own words (a path, a command) are left out, and only its type and Shabash's lines stay.
     Raises OSError when it can't be written: the caller says what that means."""
     import traceback
 
+    if words:
+        said = traceback.format_exc()
+    else:
+        kind, _, tb = sys.exc_info()
+        said = "".join(traceback.format_tb(tb)) + (kind.__name__ if kind else "NoneType") + "\n"
     p = os.path.join(folder, log.name)
     with open(p, "a") as fh:
-        fh.write(f"--- {stamp()} {where}\n{traceback.format_exc()}")
+        fh.write(f"--- {stamp()} {where}\n{said}")
     if os.path.getsize(p) > log.cap:
         os.replace(p, os.path.join(folder, log.old))
 
@@ -296,18 +305,79 @@ def json_records(lines: Iterable[str], has: str | None = None) -> Iterator[dict[
             yield d
 
 
-def append_lines(path: str, recs: Iterable[Mapping[str, object]], then: Callable[[str], None] | None = None) -> None:
-    """Each record as one line at the end of path, all at once and one writer at a time (several hooks and the app
-    write the same file), and then(path) while it's still theirs (events.jsonl's trim)."""
-    import fcntl, json
+TRIM_AT, TRIM_TO = (
+    900_000,
+    300_000,
+)  # a log cut back as it's written: past the first many bytes, to about its last second
+
+
+def append_lines(
+    path: str, recs: Iterable[Mapping[str, object]], older: Callable[[bytes, bytes], bytes] | None = None
+) -> None:
+    """Each record as one line at the end of path, all in one write, which macOS puts whole at the file's end, after
+    whatever another process wrote: nobody waits for a lock, so a hook that hangs holds up no other chat's.
+    older: path is a log cut back as it's written (_trim), and older(the lines a cut drops, those it keeps) gives the
+    dropped lines to keep all the same. Each of its records carries an ID of its own, which tells its line from every
+    other: a line the cut left behind is written again in the file that took its place (_left_behind)."""
+    import json
 
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        with open(path, "a") as fh:
-            fh.write("".join(json.dumps(dict(r)) + "\n" for r in recs))
-        if then:
-            then(path)
+    lines = [json.dumps(dict(r)).encode() + b"\n" for r in recs]
+    while lines:
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            size = os.fstat(fd).st_size
+            cut_short = size and os.pread(fd, 1, size - 1) != b"\n"  # by a full disk: these start a line of their own
+            text = (b"\n" if cut_short else b"") + b"".join(lines)
+            wrote = os.write(fd, text)
+            if wrote != len(text):
+                raise OSError(f"{wrote} of {len(text)} bytes written to {path}")
+            lines = _left_behind(path, fd, lines) if older else []
+        finally:
+            os.close(fd)
+    if older:
+        _trim(path, older)
+
+
+def _left_behind(path: str, fd: int, lines: list[bytes]) -> list[bytes]:
+    """The lines just written to fd that a cut left out of the log now at path. A cut still being made may have read
+    the log before they were there: taking away its new file stops it (_trim). Then either the log is still the file
+    they're in, or a cut had already replaced it, and they're in the new one or they aren't."""
+    try:
+        os.unlink(path + ".tmp")
+    except FileNotFoundError:  # not a shortcut: no cut is being made, the usual case
+        pass
+    try:
+        now = os.stat(path)
+    except FileNotFoundError:  # not a shortcut: the log isn't there any more (nothing of Shabash's removes one:
+        # the person, or another program, did), so neither are these lines
+        return []
+    if os.path.samestat(now, os.fstat(fd)):
+        return []
+    with open(path, "rb") as fh:
+        kept = fh.read()
+    return [x for x in lines if x not in kept]
+
+
+def _trim(path: str, older: Callable[[bytes, bytes], bytes]) -> None:
+    """The log at path past TRIM_AT bytes cut to about its last TRIM_TO, with what older keeps of the rest first. One
+    cut at a time: while another process is making one, or hangs making one, this leaves it to a later line's. The new
+    file is there before the log is read, so any line written after the read finds it and takes it away
+    (_left_behind), and the cut is left to a later line's."""
+    import fcntl
+
+    try:
+        if os.path.getsize(path) <= TRIM_AT:
+            return
+        with open(path + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with open(path + ".tmp", "wb") as out, open(path, "rb") as fh:
+                raw = fh.read()
+                cut = raw.rfind(b"\n", 0, max(0, len(raw) - TRIM_TO)) + 1
+                out.write(older(raw[:cut], raw[cut:]) + raw[cut:])
+            os.replace(path + ".tmp", path)
+    except OSError:  # not a shortcut: the line is written. Another's cut is being made, a line stopped this one, or the
+        return  # disk is full: the log is whole as it is, and a later line's cut comes
 
 
 # the files (device, inode) a wait past its limit is still parked on, in this process: at most one each

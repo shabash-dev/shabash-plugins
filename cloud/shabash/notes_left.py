@@ -19,7 +19,7 @@ state is never sent for again. A fix changes the state and clears the note; a fi
 conflicts) leaves the state as it was, so nothing is sent again until the default branch moves on. Only after a turn
 of the agent's own work (_agents_turn: not one that answered the person, ends on a NEEDS YOU line, or left a job
 running), never in a parked thread or a finished list put away. stop_sends._send_on asks this after the thread's doc
-and after keep going, so it never holds the agent back from its next step.
+and after keep going, so it never holds the agent back from its next step, and only with Auto-continue on (Robin, 8 Dec).
 """
 
 from __future__ import annotations
@@ -45,37 +45,37 @@ LINES = {
 }
 
 
-def at_stop(e: Event, home: str, sid: str) -> tuple[Said, str] | None:
+def at_stop(e: Event, home: str, sid: str, asked: bool) -> tuple[Said, str] | None:
     """(what the agent is told, the ◆ Shabash line that says which) for the first note it went past whose state hasn't
     been sent for yet, else None."""
-    import flags, row_link
+    import row_link, rulebook
 
-    if not sid or not flags.person_on("checklist_notes"):
+    due = rulebook.due()
+    if not sid:
         return None
     c = row_link.open_list(sid, e.get("cwd"), home)
-    if not c or not _agents_turn(e, home, sid):
+    if not c or asked or not _agents_turn(e, home, sid):
         return None
     sent = _sent(home, sid)
     for rule, state, why in _left(e.get("cwd"), home, sid):
-        if sent.get(rule) == state:
-            continue  # sent for this very state already: the agent fixed nothing it could, so nothing more is said
+        yes = due.rule(RULE[rule])
+        if not yes or sent.get(rule) == state:
+            continue  # the person has its setting off, or it was sent for this very state already: the agent fixed nothing it could, so nothing more is said
         sent[rule] = state
         _keep(home, sid, sent)
-        import rulebook
-
-        return rulebook.told(RULE[rule], why), LINES[rule]
+        return yes.tell(why), LINES[rule]
     return None
 
 
 def _agents_turn(e: Event, home: str, sid: str) -> bool:
     """Whether the turn that ended was the agent working, as keep going reads it (stop_sends.keep_going; Robin, 8 Oct:
-    sends after his questions, or while a background job did the step, changed nothing): not a run with no one typing,
-    not a turn that only answered the person (no tool since their message) or ends on a NEEDS YOU line, and nothing it
-    started still running."""
-    import cleanup_ask, event_log, turns
+    sends after his questions, or while a background job did the step, changed nothing): not a turn that only answered the
+    person (no tool since their message), and nothing it started still running. One that ends on a NEEDS YOU line is the
+    person's too (at_stop's asked), and a run with no one typing never gets here (stop_sends._send_capped)."""
+    import cleanup_ask, turns
 
     turn = turns.turn_of(e, home, sid)
-    if turn.get("scripted") or turn.get("tools") == 0 or event_log._turn_end(e).get("needs"):
+    if turn.get("tools") == 0:
         return False
     return not cleanup_ask.bgjobs_running(turns.own_transcript(e), home, sid)
 

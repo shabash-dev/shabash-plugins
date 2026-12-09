@@ -40,19 +40,22 @@ curl to GraphQL with a {graphql,x} list or with GitHub's host only in a header, 
 (wget, xh, python3 -c).
 before_tool.held runs this for every such step where the person added a block for the repo that holds it (blocks.py;
 Robin, 3 Dec: none until added): checks-before-merge for each route above, and for a merge every other block that
-holds a `gh pr merge` (before_tool._routes_held; Robin, 7 Dec).
+holds a `gh pr merge`, and wherever the person merges one kind of PR themselves (before_tool._routes_held; Robin, 7 Dec). A merge that
+names another ticked repo is held by that repo's blocks, not the folder's (held's own).
 """
 
 from __future__ import annotations
 
-import re
+import functools, re
 
-import rulebook  # each refusal's rule
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from typing import Mapping
-    from rulebook import Said
+    from typing import Callable, Iterator, Mapping
+    from rulebook import Said, Yes
+
+    # a call that's refused: why, the line the person sees, and the repos it names, "" for one that names none
+    Route = tuple[str, str, tuple[str, ...]]
 
 # the endpoint of one PR's merge, or of a Claude cloud session's auto-merge or mark-ready, its number written any way
 # (4, {n}, :number, $N, and ${URL##*/}, whose / is its own), a redirection joined to its end or not (merge>/dev/null)
@@ -99,54 +102,110 @@ T3_TOOLS = ("pull_request_create", "pull_request_update", "pull_request_merge")
 T3_PREFIXES = ("mcp__t3-code__", "mcp__")
 
 
-def _t3(tool: str, inp: Mapping[str, object]) -> tuple[str, str] | None:
-    """(the refusal, its line) for T3 Code's tool that opens, marks ready or merges a PR around `gh`, else None: an
+def _t3(tool: str, inp: Mapping[str, object]) -> Route | None:
+    """The refusal of T3 Code's tool that opens, marks ready or merges a PR around `gh`, else None: an
     update that doesn't mark it ready (a title, a label) goes on."""
     name = next((tool[len(p) :] for p in T3_PREFIXES if tool.startswith(p) and tool[len(p) :] in T3_TOOLS), "")
     n = inp.get("number") or "<number>"
-    repo = f" -R {inp['repository']}" if inp.get("repository") else ""
+    named = str(inp.get("repository") or "")
+    repo = f" -R {named}" if named else ""
     if name == "pull_request_merge":
         how = _how(str(inp.get("method") or "")) + (
             " --auto" if inp.get("auto") is True else ""
         )  # GitHub waits, as asked
-        return REFUSED.format(
-            verb="merge", route="merge through T3 Code's tool", instead=f"gh pr merge {n}{repo} {how}"
-        ), MERGED_LINE
+        return (
+            REFUSED.format(verb="merge", route="merge through T3 Code's tool", instead=f"gh pr merge {n}{repo} {how}"),
+            MERGED_LINE,
+            (_owner_name(named),),
+        )
     if name == "pull_request_update" and inp.get("ready") is True:
-        return REFUSED.format(
-            verb="ready", route="mark-ready through T3 Code's tool", instead=f"gh pr ready {n}{repo}"
-        ), READY_LINE
+        return (
+            REFUSED.format(verb="ready", route="mark-ready through T3 Code's tool", instead=f"gh pr ready {n}{repo}"),
+            READY_LINE,
+            (_owner_name(named),),
+        )
     if name == "pull_request_create":
         route = "PR opened through T3 Code's tool"
-        return OPEN_REFUSED.format(
-            route=route
-        ) + " Then link it to this thread with T3 Code's `link_pull_request`.", OPENED_LINE
+        return (
+            OPEN_REFUSED.format(route=route) + " Then link it to this thread with T3 Code's `link_pull_request`.",
+            OPENED_LINE,
+            (_owner_name(named),),
+        )
     return None
 
 
 EVERY = (MERGED_LINE, READY_LINE, OPENED_LINE)
 
 
-def held(tool: str, inp: Mapping[str, object], routes: tuple[str, ...] = EVERY) -> tuple[Said, str] | None:
+# the repo in a REST endpoint, whatever the endpoint starts with: a host, its port, curl's --url=
+IN_REPO = re.compile(r"(?:^|/)repos/([^/\s]+/[^/\s]+)/")
+GIVEN = ("{owner}/{repo}", ":owner/:repo")  # gh's own words for the repo GH_REPO names, else the folder's
+
+
+def _owner_name(said: str) -> str:
+    """A repo as Route has it: owner/name from any way gh takes one, "" for one that isn't written out."""
+    import mergegate
+
+    return mergegate.repo_named(["--repo=" + said]) or ""
+
+
+def named(tool: str, inp: Mapping[str, object]) -> list[str]:
+    """The repos on GitHub, owner/name, a step merges in around `gh`, those written out in it. GraphQL gives a PR by
+    GitHub's own ID for it, which names no repo."""
+    merged = [repo for _, line, repos in _refused(tool, inp) if line == MERGED_LINE for repo in repos]
+    return [repo for repo in dict.fromkeys(merged) if repo]
+
+
+def held(
+    yes: Yes,
+    tool: str,
+    inp: Mapping[str, object],
+    routes: tuple[str, ...] = EVERY,
+    own: Callable[[str], bool] | None = None,
+) -> tuple[Said, str] | None:
     """(why this step is refused as a merge, mark-ready or PR opened around `gh`, the line the person sees), or None.
-    routes: the lines of those refused here; a step that does another goes on."""
+    routes: the lines of those refused here; a step that does another goes on. own: whether a repo a
+    merge names (Route: "" where it can't be told) is this repo's to hold; a merge that may be of one that is, is refused."""
+    for why, line, repos in _refused(tool, inp):
+        if line in routes and (not own or line != MERGED_LINE or any(map(own, repos or ("",)))):
+            return yes.refuse(why + REST_TOO[line]), line
+    return None
+
+
+def _refused(tool: str, inp: Mapping[str, object]) -> tuple[Route, ...]:
+    """Each call in a step that merges a PR, marks one ready or opens one around `gh`, in the order they're refused."""
+    cmd = inp.get("command")
+    if tool == "Bash":
+        return _in_line(cmd) if isinstance(cmd, str) and ("api" in cmd or "curl" in cmd) else ()
     t3 = _t3(tool, inp) if tool.startswith("mcp__") else None
-    if t3:
-        got: tuple[str, str] | None = t3
-    elif tool.startswith("mcp__") and tool.endswith("merge_pull_request"):
-        n = inp.get("pullNumber") or inp.get("pull_number") or "<number>"
-        repo = f" -R {inp['owner']}/{inp['repo']}" if inp.get("owner") and inp.get("repo") else ""
-        how = _how(str(inp.get("merge_method") or ""))
-        got = (
-            REFUSED.format(
-                verb="merge", route="merge through GitHub's MCP tool", instead=f"gh pr merge {n}{repo} {how}"
-            ),
-            MERGED_LINE,
-        )
-    else:
-        cmd = inp.get("command") if tool == "Bash" else None
-        got = _in(cmd, 0, routes) if isinstance(cmd, str) and ("api" in cmd or "curl" in cmd) else None
-    return (rulebook.held("R-merge-routes", got[0] + REST_TOO[got[1]]), got[1]) if got and got[1] in routes else None
+    if t3 or not (tool.startswith("mcp__") and tool.endswith("merge_pull_request")):
+        return (t3,) if t3 else ()
+    n = inp.get("pullNumber") or inp.get("pull_number") or "<number>"
+    repo = f"{inp['owner']}/{inp['repo']}" if inp.get("owner") and inp.get("repo") else ""
+    how = (f"-R {repo} " if repo else "") + _how(str(inp.get("merge_method") or ""))
+    why = REFUSED.format(verb="merge", route="merge through GitHub's MCP tool", instead=f"gh pr merge {n} {how}")
+    return ((why, MERGED_LINE, (_owner_name(repo),)),)
+
+
+@functools.lru_cache(maxsize=2)  # each repo's blocks ask about the same command
+def _in_line(cmd: str) -> tuple[Route, ...]:
+    found = dict.fromkeys(_in(cmd, 0))
+    if not any(repo in GIVEN for _, _, repos in found for repo in repos):
+        return tuple(found)
+    given = _given(cmd)
+    return tuple(
+        (why, line, tuple(n for r in repos for n in (given if r in GIVEN else [r]))) for why, line, repos in found
+    )
+
+
+def _given(cmd: str) -> list[str]:
+    """The repos GIVEN may stand for in a command's calls: each that GH_REPO names where one of them runs, "" where it
+    names none."""
+    import ghsteps
+
+    calls = [(_call(words), repos) for words, repos in ghsteps.api_calls(cmd)]
+    given = [repo for call, repos in calls if call and any(r in GIVEN for r in call[2]) for repo in repos]
+    return list(dict.fromkeys(map(_owner_name, given))) or [""]
 
 
 # the REST call each refusal also names: where gh's GraphQL API is blocked (a Claude cloud session), `gh pr create`,
@@ -162,41 +221,33 @@ REST_TOO = {
 
 
 INSIDE = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")  # a command run inside another's words: $(...) or `...`
-# a shell's own words before the command they run
-BEFORE = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "("}
-WITH_C = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # a shell's short flags with -c among them: -c, -lc, -ec
 # curl's short flags as one word up to -X (those before it take no value), and the method joined to it: -sXPUT
 CURL_X = re.compile(r"-[aBfgGiIjJklLMnNOpqRsSvVZ0-6#]*X(.*)")
 
 
-def _in(cmd: str, depth: int, routes: tuple[str, ...]) -> tuple[str, str] | None:
-    """Why a command line is refused, for the first call in it that's one of routes (held), read command by command with
-    wrappers off (cmdwords: env, command, sudo...), and into what `bash -c` or `eval` runs and what $(...) runs, a few
-    levels deep."""
+def _in(cmd: str, depth: int) -> Iterator[Route]:
+    """The calls refused in a command line, read command by command with wrappers off (cmdwords: env, command, sudo...),
+    and into what `bash -c` or `eval` runs and what $(...) runs, a few levels deep."""
     import cmdwords
 
     if depth > 3:
-        return None
+        return
     # what each $(...) runs, and each text shaped like one, as an apostrophe in a heredoc can hide the first
     shaped = [m[1] or m[2] or "" for m in INSIDE.finditer(cmd)]
     for inside in dict.fromkeys([r[2] for r in cmdwords.runs(cmd)] + shaped):
-        why = _in(inside, depth + 1, routes)
-        if why:
-            return why
+        yield from _in(inside, depth + 1)
     # the line as it's written, then with each $(...) as one word, so one's own spaces and pipes don't split the call
     # it's in: both, as a ` in quoted text can pair with a later one and take a command between them out of the second
     for line in dict.fromkeys((cmd, _outer(cmdwords.without_heredocs(cmd)))):
         for found in cmdwords.commands(line):
-            words = found
-            if words[0] == "case" and "in" in words:
-                words = words[words.index("in") + 1 :]
-            while words and (words[0] in BEFORE or words[0].endswith(")")):  # x) starts a case's command
-                words = cmdwords.strip(words[1:])
-            inner = _handed(words)
-            why = _in(inner, depth + 1, routes) if inner is not None else _call(words)
-            if why and why[1] in routes:
-                return why
-    return None
+            words = cmdwords.led(found)
+            inner = cmdwords.handed(words)
+            if inner is not None:
+                yield from _in(inner, depth + 1)
+                continue
+            call = _call(words)
+            if call:
+                yield call
 
 
 def _outer(cmd: str) -> str:
@@ -215,18 +266,6 @@ def _outer(cmd: str) -> str:
     return cmd
 
 
-def _handed(words: list[str]) -> str | None:
-    """The command line handed to a shell (`bash -c`, `bash -lc`, `bash -e -c`) or to `eval`, else None."""
-    import cmdwords
-
-    if words[:1] == ["eval"]:
-        return " ".join(words[1:])
-    if not words or words[0].rsplit("/", 1)[-1] not in cmdwords.SHELLS:
-        return None
-    at = next((i for i, w in enumerate(words) if i and WITH_C.fullmatch(w)), None)
-    return None if at is None else next((w for w in words[at + 1 :] if not w.startswith("-")), None)
-
-
 def _may_be_graphql(end: str) -> bool:
     """Whether an endpoint is graphql, or one whose last part only the shell knows ($EP, https://api.github.com/$P,
     $(cat ep)), unless it's under repos/."""
@@ -238,8 +277,8 @@ def _may_be_graphql(end: str) -> bool:
     return not known and "repos/" not in path and ("$" in last or "`" in last or last.endswith((")", "}")))
 
 
-def _call(words: list[str]) -> tuple[str, str] | None:
-    """(why one command, its words, is refused, the person's line): a gh api or curl call that merges a PR, marks it
+def _call(words: list[str]) -> Route | None:
+    """Why one command, its words, is refused: a gh api or curl call that merges a PR, marks it
     ready or opens one, by its endpoints. A merge comes first where one call does more."""
     import restpr
 
@@ -260,27 +299,45 @@ def _call(words: list[str]) -> tuple[str, str] | None:
     readied = [m for m in ones if m[2] == "ccr/ready_for_review"]
     how = _how(next((w.split("=", 1)[1] for w in rest if w.startswith("merge_method=")), ""))
     n = next((m[1] for m in merged or readied if m[1].isdigit()), "<number>")
+    filled = ("",) if "$" in text or "`" in text else ()  # a word the shell fills in may name another repo
     if merged:
         auto = " --auto" if merged[0][2] == "ccr/auto_merge" else ""
-        return REFUSED.format(verb="merge", route=route, instead=f"gh pr merge {n}{auto} {how}"), MERGED_LINE
+        return (
+            REFUSED.format(verb="merge", route=route, instead=f"gh pr merge {n}{auto} {how}"),
+            MERGED_LINE,
+            _repos(merged) + filled,
+        )
     # its method, else whether it sends a body: a -X GET's fields are its query
     posts = restpr.may_be(method, "POST") if method else any(sends_body(w) for w in rest)
-    posted = {m[1] for m in map(REPO_POST.search, ends) if m and posts}
+    posted = [m for m in map(REPO_POST.search, ends) if m and posts]
+    merges, pulls = ([m for m in posted if m[1] == what] for what in ("merges", "pulls"))
     query = text if any(map(_may_be_graphql, ends)) else ""
-    if "merges" in posted:  # gh api and curl post once fields or data are given
+    if merges:  # gh api and curl post once fields or data are given
         return (
             REFUSED.format(verb="merge", route=route, instead="gh pr create, then gh pr merge <its number> --merge"),
             MERGED_LINE,
+            _repos(merges) + filled,
         )
     if any(x in query for x in MERGES):
-        return REFUSED.format(verb="merge", route=route, instead=f"gh pr merge <the PR's number> {how}"), MERGED_LINE
+        return (
+            REFUSED.format(verb="merge", route=route, instead=f"gh pr merge <the PR's number> {how}"),
+            MERGED_LINE,
+            ("",),
+        )
     if readied:
-        return REFUSED.format(verb="ready", route=route, instead=f"gh pr ready {n}"), READY_LINE
-    if "pulls" in posted or "createPullRequest" in query:
-        return OPEN_REFUSED.format(route=route), OPENED_LINE
+        return REFUSED.format(verb="ready", route=route, instead=f"gh pr ready {n}"), READY_LINE, _repos(readied)
+    if pulls or "createPullRequest" in query:
+        return OPEN_REFUSED.format(route=route), OPENED_LINE, _repos(pulls) or ("",)
     if READY in query:
-        return REFUSED.format(verb="ready", route=route, instead="gh pr ready <the PR's number>"), READY_LINE
+        return REFUSED.format(verb="ready", route=route, instead="gh pr ready <the PR's number>"), READY_LINE, ("",)
     return None
+
+
+def _repos(ends: list[re.Match[str]]) -> tuple[str, ...]:
+    """The repo each endpoint a call was refused for names (Route)."""
+    found = [IN_REPO.search(m.string) for m in ends]
+    said = [m[1] if m and "/.." not in m.string and "%" not in m.string else "" for m in found]
+    return tuple(dict.fromkeys(r if r in GIVEN else _owner_name(r) for r in said))
 
 
 def _how(method: str) -> str:

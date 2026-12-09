@@ -4,7 +4,7 @@ and, in Claude Code, its own plan mode ended with no plan saved (docs/THREAD-REC
 function a moment, each -> one short line naming its call (a Said), or None. Only for a typed thread: an old thread, a
 chat with no task and a subagent are told nothing here, and early stays an old thread's. Part of the prompt hook
 (after_tool._after_tool calls each one where it stamps); none is behind a switch but the plan-mode line, which
-speaks for the hold before an edit (R-plan-first) and is under Plan checks as it is."""
+speaks for the hold before an edit (R-plan-first) and is under Plan before coding as it is."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def after_commit(e: Event, home: str, sid: str, made: list[tuple[str, str]], tol
     tid, record = got
     mine = [c for c in record["commits"] if any(c["sha"].startswith(h) for h, _ in made)]
     undecided = {c["sha"] for c in record["undecided"]}
-    decide = agentio.helper_ready(agents.of(e), "add_decision")
+    decide = agentio.helper_here(e, "add_decision")
     import threadgate, tool_call
 
     off = threadgate.on_default(home, tool_call.commit_folder(e), tid)
@@ -131,21 +131,19 @@ def opened(e: Event, home: str, sid: str, stamps: list[PrStamp] | None) -> Said 
     return at_pr(e, home, sid, [(int(s["number"]), str(s["id"])) for s in stamps if s.get("id")])
 
 
-def _gh_pr(e: Event, verb: str) -> list[list[str]]:
-    """The words of each `gh pr <verb>` in the step's command."""
-    import mergegate
-
-    return [w for w in mergegate.segment_words(_shell(e)) if w and w[0].endswith("gh") and w[1:3] == ["pr", verb]]
-
-
 def opens_ready(e: Event) -> bool:
     """Whether a `gh pr create` in the step opens a PR that isn't a draft."""
-    return any(not _draft(w[3:]) for w in _gh_pr(e, "create"))
+    import mergegate
+
+    steps = [w for w in mergegate.segment_words(_shell(e)) if w and w[0].endswith("gh")]
+    return any(w[1:3] == ["pr", "create"] and not _draft(w[3:]) for w in steps)
 
 
 def marks_ready(e: Event) -> bool:
     """Whether the step marks a PR ready: `gh pr ready`, never its --undo."""
-    return any("--undo" not in w for w in _gh_pr(e, "ready"))
+    import mergegate
+
+    return any(w[0] == "ready" and "--undo" not in w for w, _ in mergegate.pr_steps(_shell(e)))
 
 
 def _draft(words: list[str]) -> bool:
@@ -166,15 +164,11 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
 
     shell = _shell(e)
     # the words of each `gh pr merge` or `gh pr ready`, in merges' order, for the one flag merges doesn't keep
-    words = [
-        w
-        for w in mergegate.segment_words(shell)
-        if w and w[0].endswith("gh") and w[1:2] == ["pr"] and w[2:3] in (["merge"], ["ready"])  # merges' verbs
-    ]
+    words = [w for w, _ in mergegate.pr_steps(shell, e.get("cwd")) if w[0] in ("merge", "ready")]  # merges' verbs
     prs: list[tuple[int, str]] = []
     for (verb, pick, folder, _), said in zip(mergegate.merges(shell, e.get("cwd")), words):
         w = chat_place.where(folder, home) if verb == "ready" and "--undo" not in said else None
-        if not w:
+        if not w or mergegate.not_given(pick, folder):
             continue
         repo = str(w[0]["key"])
         named = pick[0] if pick and not pick[0].startswith("-") else None  # merges puts the PR first, then -R
@@ -192,10 +186,10 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
 
 def pr_of_branch(branch: str, folder: str | None) -> str:
     """The number of the PR whose branch is branch, as `gh pr view <branch> --json number` answers in folder (where
-    `gh pr ready` ran, so gh reads the same repo), or "" when gh isn't found or can't say."""
+    `gh pr ready` ran, so gh reads the same repo), or "" when GitHub is off, or gh isn't found or can't say."""
     import flags, json, mergegate
 
-    gh = flags.find_program("gh")
+    gh = mergegate.gh_path(flags.home())
     a = (
         mergegate.gh_answer(gh, ["pr", "view", branch, "--json", "number"], folder, mergegate.GH_SECONDS)
         if gh
@@ -228,21 +222,20 @@ def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str]]) -> Said | N
 
 def plan_ended(e: Event, home: str, sid: str) -> Said | None:
     """After Claude Code's own plan mode ends (PostToolUse of ExitPlanMode, by the tool's name: its plan is never
-    read, and whether the person approved it isn't known), with Plan checks on, on a typed change's thread that needs
+    read, and whether the person approved it isn't known), with Plan before coding on, on a typed change's thread that needs
     a plan (Record.plan_needed) with an open ask that no saved plan has (Record.unplanned): PLAN_ENDED, under the
     hold's rule. Claude Code alone has the tool."""
     if e.get("tool_name") != "ExitPlanMode" or agents.of(e) != "claude":
         return None
-    import flags
-
-    got = chat_record(e, home, sid) if flags.person_on("design_checks") else None
-    if not got or not got[1]["plan_needed"] or not got[1]["unplanned"]:
-        return None
-    if not agentio.helper_ready("claude", "save_plan"):
-        return None
     import rulebook
 
-    return rulebook.told("R-plan-first", PLAN_ENDED)
+    yes = rulebook.due().rule("R-plan-first")
+    got = chat_record(e, home, sid) if yes else None
+    if not yes or not got or not got[1]["plan_needed"] or not got[1]["unplanned"]:
+        return None
+    if not agentio.helper_here(e, "save_plan"):
+        return None
+    return yes.tell(PLAN_ENDED)
 
 
 def said(out: list[str]) -> Said | None:
@@ -251,7 +244,7 @@ def said(out: list[str]) -> Said | None:
         return None
     import rulebook
 
-    return rulebook.told("R-record-true", " ".join(out))
+    return rulebook.always("R-record-true").tell(" ".join(out))
 
 
 def _shell(e: Event) -> str:

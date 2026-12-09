@@ -179,7 +179,7 @@ if TYPE_CHECKING:
         # last `plan` line has no part for; with no plan, every one of them. What the hold before a tracked file's
         # edit reads, which holds them only once plan_needed
         unplanned: list[str]
-        # whether its asks need a saved plan to be started and done: a change grown past levers.PLAN_LINES
+        # whether its asks need a saved plan to be started and done: with Plan before coding on, a change grown past levers.PLAN_LINES
         # (_Lines.needs_plan; Robin, 2 Dec)
         plan_needed: bool
         # the thread's commits now that aren't brought, and changed a file outside every ask's folders or count for no
@@ -436,8 +436,13 @@ class _Lines:
 
     def needs_plan(self) -> bool:
         """Whether the thread's asks need a saved plan: a change's, once its branch grew past levers.PLAN_LINES
-        (a `grown` line). A fix, a question and a small change need none (Robin, 2 Dec)."""
-        return self.grown and self.sized.get("work") == "change"
+        (a `grown` line), with Plan before coding on (R-plan-first's control), so turning it off asks for no plan in
+        a change that grew before. A fix, a question and a small change need none (Robin, 2 Dec)."""
+        if not (self.grown and self.sized.get("work") == "change"):
+            return False
+        import rulebook
+
+        return rulebook.Due().rule("R-plan-first") is not None
 
     def old_asks(self) -> set[str]:
         """A moved thread's asks from before the record: its old list's, and the follow-ups taken into its steps."""
@@ -1510,13 +1515,16 @@ def _decision(args: Mapping[str, object], record: Record, out: list[str]) -> Non
     if not _said(args.get("why")):
         out.append("why")
     out += _decision_names(args, about, record)
+    answered = {a["id"] for a in record["asks"] if a["type"] == "Research" or record["work"] == "question"}
+    if args.get("ask") in answered and ("commit" in about or "pr" in about):  # done by its answer alone (_answered)
+        out.append(f"{args.get('ask')} is answered, never done by a commit or PR: give result Answered instead")
     ended = {a["id"]: ("answered" if a["result"] == "Answered" else "closed", a["decision"]) for a in record["asks"]}
     ended.update({d["check"]: ("closed", d["id"]) for d in record["decisions"] if d.get("check") and d.get("result")})
     for i in (_said(args.get("ask")), _said(args.get("check"))):
         how, by = ended.get(i, ("", None))
         out += [f"{i} is {how} by {by}"] if by else []
     if args.get("result") == "Answered":  # only a question's ask or a Research one is answered, and never a check
-        asked = [a["id"] for a in record["asks"] if a["type"] != "Research" and record["work"] != "question"]
+        asked = [a["id"] for a in record["asks"] if a["id"] not in answered]
         for i in (i for i in (*asked, *record["ids"]["C"]) if i in (args.get("ask"), args.get("check"))):
             out.append(f"{i} isn't a question: close it with Not doing or Not a bug, or leave result out")
     if _given(args.get("result")):

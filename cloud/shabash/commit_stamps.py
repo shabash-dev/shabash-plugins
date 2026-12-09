@@ -478,13 +478,15 @@ def pr_line(number: int, name: str, w: Place | None, tid: str, base: str | None)
 
 def pr_head(url: str, cwd: str, deadline: float) -> tuple[str, str | None] | None:
     """(the branch GitHub says the PR at url is from, the thread ID its description carries or None), through the
-    person's own gh, or None when it can't say by deadline (mergestage.gh_read says why, kept in the hook's trace)."""
-    import mergestage, threadid
+    person's own gh, or None when it can't say by deadline (mergestage.gh_read says why, kept in the hook's trace), and
+    with GitHub off, which is the person's choice and no trouble to keep."""
+    import mergegate, mergestage, threadid
 
-    try:
-        gh = flags.program("gh")
-    except FileNotFoundError as missing:  # gh not saved in Setup and not where installers put it
-        out, why = None, str(missing)
+    if not mergegate.asks_github(flags.home()):
+        return None
+    gh = mergegate.gh_path(flags.home())
+    if not gh:
+        out, why = None, "gh isn't saved in Setup"
     else:
         out, why = mergestage.gh_read(gh, ["pr", "view", url, "--json", "headRefName,body"], cwd, deadline)
     try:

@@ -29,7 +29,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Iterator
 
-    from rulebook import Said
+    from rulebook import Said, Yes
     from session_types import Event
 
 READ_BYTES = 2_000_000  # the most of a commit's diff read: a key past it isn't looked for
@@ -61,20 +61,16 @@ def added(e: Event, home: str, cmd: str) -> tuple[list[str], str] | None:
     return words, diff(folder, *what_it_adds(words))
 
 
-def held(e: Event, home: str, cmd: str, got: tuple[list[str], str] | None = None) -> Said | None:
-    """The refusal of this command's `git commit` when a line it adds looks like a key, or None. got: what added()
-    read, when the caller read it already."""
-    got = got if got is not None else added(e, home, cmd)
-    found = first_key(got[1]) if got else None
+def held(yes: Yes, got: tuple[list[str], str]) -> Said | None:
+    """The refusal of a commit when a line it adds looks like a key, or None. got: the command's words and the lines it
+    adds (added)."""
+    found = first_key(got[1])
     if not found:
         return None
-    import rulebook
-
     path, line, kind = found
-    return rulebook.held(
-        "E11",
+    return yes.refuse(
         f"`{path}` line {line} looks like {kind}: keys stay out of code and commits. Move it to the repo's env file or "
-        "secrets store, then commit again.",
+        "secrets store, then commit again."
     )
 
 

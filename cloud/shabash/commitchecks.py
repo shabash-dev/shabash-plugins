@@ -574,7 +574,7 @@ def _guarded(w: List[str]) -> bool:
     name = os.path.basename(w[0]) if w else ""
     if name == "git":
         return bool(gitcmd.COMMIT_CMD.match(shlex.join(w)))
-    return name == "gh" and any(verb == "merge" for verb, _, _, _ in mergegate.merges(shlex.join(w)))
+    return "merge" in mergegate.steps_in(shlex.join(w))
 
 
 def _ran(cmd: str, at: str, ended: str) -> tuple[List[tuple[List[str], Optional[str], str, str]], str]:
@@ -658,7 +658,7 @@ def _together(e: Event) -> List[Judged]:
     return _judged(sorted(both, key=lambda c: c[4]), every_result, every_notice) + _held_call(e)
 
 
-def held(e: Event, cmd: object) -> Optional[rulebook.Said]:
+def held(yes: rulebook.Yes, e: Event, cmd: object) -> Optional[rulebook.Said]:
     """cmd: the Bash command about to run (preflight read it), else None. the agents in READS:
     Cursor's transcripts carry no result, and Grok Build's had none to read, so theirs go on as before."""
     if agentio.agent_of(e) not in READS or not isinstance(cmd, str):
@@ -667,7 +667,7 @@ def held(e: Event, cmd: object) -> Optional[rulebook.Said]:
     missing = not_passed(e, folder, "checks") if folder is not None else []
     if not missing:
         return None
-    return rulebook.held("R-commit-checks", _said("this repo's checks before a commit", missing, "commit again"))
+    return yes.refuse(_said("this repo's checks before a commit", missing, "commit again"))
 
 
 def _said(which: str, missing: List[tuple[str, str]], then: str) -> str:
@@ -677,7 +677,9 @@ def _said(which: str, missing: List[tuple[str, str]], then: str) -> str:
     return ". ".join(parts) + f". Once each one's last run passes, {then}."
 
 
-def merge_held(e: Event, folder: Optional[str], named: str, default: str, head: str) -> Optional[rulebook.Said]:
+def merge_held(
+    yes: rulebook.Yes, e: Event, folder: Optional[str], named: str, default: str, head: str
+) -> Optional[rulebook.Said]:
     """At Claude's `gh pr merge` of a PR into the default branch (mergestage.held), run in folder: the person's checks
     before a merge into it (repochoices checks_main) not run since the last change there (not_passed), else None. A
     merge of the default branch in after them (21 Nov: main moved faster than the whole suite ran, so the merge never
@@ -689,9 +691,8 @@ def merge_held(e: Event, folder: Optional[str], named: str, default: str, head: 
     missing = not_passed(e, folder, "checks_main", default, head)
     if not missing:
         return None
-    return rulebook.held(
-        "R-main-checks",
-        _said("this repo's checks before a merge into the default branch", missing, f"merge {named} again"),
+    return yes.refuse(
+        _said("this repo's checks before a merge into the default branch", missing, f"merge {named} again")
     )
 
 

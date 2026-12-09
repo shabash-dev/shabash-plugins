@@ -3,15 +3,24 @@ every block is off for every repo until the person adds it there, in Repos → W
 A team's, in the repo's own .shabash/blocks.json, are off too until the person presses Use these there (Robin, 7 Dec);
 from then on they follow that file as the team changes it on the default branch (teamblocks.py, repochoices.py).
 
-  on(folder, id)   whether the block is added for the repo folder is in (repotop.choices: its main checkout's
-                   choices, whichever checkout of it the step runs in), read by the hook before a tool runs and each
-                   gate it runs
+Whether a block's refusal or words are on in a repo is rulebook.py's to say (Due.rule), from the repo's choices.
+
   IDS              every block, in the order the Workflow tab lists them, by the step it holds (STEPS)
-  git_who(folder)  how far the person lets their agent take git in the repo folder is in, once they added its
-                   who-does-git block (who_of), else None: nothing is held for it
+  who_of(c)        how far the person lets their agent take git in a repo, from its choices, once they added its
+                   who-does-git block, else None: nothing is held for it
+  agent_merges(c, into_main)  whether the agent merges a PR of that kind in a repo, from its choices
   LEVEL            the git level (kinds.GIT_LEVELS) each of that block's values lets the agent reach
   both_allow(a, b) the who-does-git value that allows only the git steps both a and b do: the stricter
   merges_main(cs)  whether the notes tell the agent to merge into the default branch, from the repo's choices
+  merges_feature(cs)  the same for a PR into the feature branch (a chat's)
+  no_merge(c)      the merge the agent is told not to make where nothing says how far it takes git
+  person_merges(c)  whether at least one kind of merge is the person's in a repo
+
+Who merges is the person's pick for the repo, not a block (Robin, 7 Dec): merge_feature and merge_main beside `blocks`,
+each "agent" or "you". A merge that's theirs is refused (mergestage.py), and so is a push onto the default branch where
+that merge is theirs, and one of a thread's branch onto its chat's where they picked You (pushgate.py). One
+that's the agent's still waits for every block here that holds it. One nobody picked is as it was: agent_merges says
+whose.
 
 Kept as `blocks: [id, ...]`, and the who-does-git block's value as `git_who`, beside each repo's checks in ~/.shabash/repo-choices.json (repochoices.set_blocks), which
 only the person changes (before_tool refuses Claude's edit of it). Each refusal and the block it's under:
@@ -24,8 +33,9 @@ only the person changes (before_tool refuses Claude's edit of it). Each refusal 
   no-force-push        a force-push, or a rebase of a branch already on GitHub (historygate.py)
   merge-or-rebase      a rebase or merge against the person's Merge or Rebase (historygate._against_choice)
   who-does-git         a git step past how far the person lets their agent take git in the repo (its value, git_who:
-                       commit, push, pr or all; whogate.py), an agent's push or PR (threadgate._agent), and a merge
-                       into the default branch unless the value is all (mergestage.py)
+                       commit, push or pr; whogate.py), an agent's push or PR (threadgate._agent), and a merge or
+                       push into the default branch, unless its value is pr and the person picked their agent for it,
+                       or it's "all", saved before 7 Dec or the team's (agent_merges, mergestage.py, pushgate.py)
   right-base           a PR whose base isn't its task's route (threadgate._pr)
   pr-size              a PR past the team's size with no reason (sizegate.py)
   review-first         gh pr ready or merge before the PR's review (mergegate._unreviewed_hold; Claude Code)
@@ -56,20 +66,12 @@ STEPS = (
     ("merge", ("checks-before-merge", "thread-order", "teammate-approves", "main-checks")),
 )
 IDS = tuple(b for _, ids in STEPS for b in ids)
-# those a merge's stage holds by (mergestage.py), each read for the merge's repo
-MERGE_STAGE = ("who-does-git", "thread-order", "teammate-approves", "main-checks")
-# the level each value of the who-does-git block lets the agent reach, its keys kinds.GIT_WHO_CHOICES in order; "all" also merges into
-# the default branch (mergestage.py), which "pr" leaves for the person's review
+# those a merge's stage holds by (mergestage.py), each read for the merge's repo, beside who merges (person_merges)
+MERGE_STAGE = ("thread-order", "teammate-approves", "main-checks")
+# the level each value of the who-does-git block lets the agent reach, its keys kinds.GIT_WHO_CHOICES in order
 LEVEL: Dict[str, GitLevel] = {"commit": "local", "push": "push", "pr": "pr", "all": "pr"}
 # the block's value until the person picks one: their agent opens PRs and leaves a merge into the default branch to them
 GIT_WHO_DEFAULT: "GitWhoChoice" = "pr"
-
-
-def on(folder: object, block: str) -> bool:
-    """Whether the person added block for the repo folder is in; False for a folder in no repo they ticked."""
-    import repotop  # the hooks' own: only they ask
-
-    return block in repotop.choices(str(folder or ""))["blocks"]
 
 
 def who_of(c: Mapping[str, object]) -> str | None:
@@ -89,20 +91,51 @@ def both_allow(a: "GitWhoChoice", b: "GitWhoChoice") -> "GitWhoChoice":
 
 
 def merges_main(each: Iterable[Mapping[str, object]]) -> bool:
-    """Whether the agent merges a PR into the default branch itself once its checks pass, from the choices of each
-    folder of the repo (repochoices.get): yes unless a folder added a block that holds that merge, who-does-git with a
-    value short of all or teammate-approves (mergestage.py), since nothing stops a merge no block was added for."""
-    return not any(who_of(c) not in (None, "all") or _added(c, "teammate-approves") for c in each)
+    """Whether the notes tell the agent to merge a PR into the default branch itself once its checks pass, from the
+    choices of each folder of the repo (repochoices.get): yes unless in one that merge is the person's (agent_merges)
+    or a teammate approves it first (teammate-approves; mergestage.py)."""
+    return not any(not agent_merges(c, into_main=True) or _added(c, "teammate-approves") for c in each)
+
+
+def merges_feature(each: Iterable[Mapping[str, object]]) -> bool:
+    """merges_main for a PR into the feature branch: yes unless in one folder that merge is the person's."""
+    return all(agent_merges(c, into_main=False) for c in each)
+
+
+def agent_merges(c: Mapping[str, object], into_main: bool) -> bool:
+    """Whether a merge is the person's agent's in a repo with these choices (repochoices.get), not the person's: one
+    into the default branch (into_main), or one into the feature branch. The one answer the holds, the notes, Work's
+    rows, the cloud's copy and the Workflow tab (wfMerger) follow. The person's where who-does-git stops before PRs;
+    else as they picked (merge_main, merge_feature); and where they haven't, the agent's, but for a merge into the
+    default branch where who-does-git is added with a value other than "all" (saved before 7 Dec, or the team's)."""
+    who = who_of(c)
+    if who is not None and LEVEL[who] != "pr":
+        return False
+    picked = c.get("merge_main" if into_main else "merge_feature")
+    if picked is not None:
+        return picked == "agent"
+    return not into_main or who in (None, "all")
+
+
+def person_merges(c: Mapping[str, object]) -> bool:
+    """Whether at least one kind of merge is the person's in a repo with these choices (agent_merges)."""
+    return not (agent_merges(c, into_main=True) and agent_merges(c, into_main=False))
+
+
+def no_merge(c: Mapping[str, object]) -> str:
+    """The merge the agent is told not to make in a repo with these choices where nothing says how far it takes git
+    (choices.told_level is None): "merge", any one, but a kind the person saved as their agent's isn't forbidden (one into
+    the default branch a teammate approves first still is, as merges_main has it); "" with both its to make. It only takes words away: nothing here tells the agent to merge."""
+    feature = c.get("merge_feature") == "agent"
+    main = c.get("merge_main") == "agent" and not _added(c, "teammate-approves")
+    if feature and main:
+        return ""
+    if feature:
+        return "merge into the default branch"
+    return "merge into the chat's feature branch" if main else "merge"
 
 
 def _added(c: Mapping[str, object], block: str) -> bool:
     """Whether block is among the blocks a repo's choices (repochoices.get) add."""
     added = c.get("blocks")
     return isinstance(added, list) and block in added
-
-
-def git_who(folder: object) -> str | None:
-    """who_of for the repo folder is in (repotop.choices), read by the hooks; None for a folder in no repo they ticked."""
-    import repotop  # the hooks' own: only they ask
-
-    return who_of(repotop.choices(str(folder or "")))

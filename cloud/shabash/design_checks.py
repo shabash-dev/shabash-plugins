@@ -1,4 +1,4 @@
-"""The design checks (the person's design_checks switch in Settings): after a tool call (a wait started, the list's
+"""The design checks (the person's design_checks switch, Plan before coding on Workflow): after a tool call (a wait started, the list's
 last step ticked) and at a Stop (the chat's asks). A recorded thread's list, spec and plan are Shabash's, written from
 what the agent saves through the helper, so no note about them is the agent's here. Part of the prompt hook
 (session_event.py)."""
@@ -20,21 +20,26 @@ if TYPE_CHECKING:
 
 
 def _wait_started(e: Event, home: str, sid: str) -> str | None:
-    """After a tool call, with design checks on in the person's Settings: when it started a wait in the background, the ask to check
+    """After a tool call, with the person's design checks on: when it started a wait in the background, the ask to check
     its end condition now (fixcheck.on_wait), else None."""
-    if not (sid and e.get("tool_name") in ("Bash", "Monitor") and person_switch.person_on(home, "design_checks")):
+    if not (sid and e.get("tool_name") in ("Bash", "Monitor")):
+        return None
+    import rulebook
+
+    yes = rulebook.due().rule("R-waits-end")
+    if not yes:
         return None
     try:
         import fixcheck
 
-        return fixcheck.on_wait(e, home, sid)
+        return fixcheck.on_wait(yes, e, home, sid)
     except Exception:
         agentio.trace("session_event wait check")
         return None
 
 
 def _judged(e: Event, home: str, sid: str) -> str | None:
-    """After an edit, with design checks on in the person's Settings: when it left the list's last step ticked, the
+    """After an edit, with the person's design checks on: when it left the list's last step ticked, the
     ask to stop what Claude started (cleanup_ask.end_ticked), else None. The two-ways step a new list was asked for
     went on 15 Oct: the thread's plan weighs it (standards/design.md, E4)."""
     if not (sid and e.get("tool_name") in tool_call.EDIT_TOOLS and person_switch.person_on(home, "design_checks")):
@@ -102,14 +107,6 @@ def _cursor_typed(_e: Event, home: str, sid: str) -> list[tuple[str, str]] | Non
 TYPED = {"claude": _claude_typed, "codex": _codex_typed, "cursor": _cursor_typed}
 
 
-def _kept_said(e: Event, home: str, sid: str) -> str:
-    """When the person last typed, as the turn's record keeps it without reading the whole history (turns.turn_of):
-    Codex's and Cursor's by their prompt hook, Claude Code's from its transcript's end, a message sent while Claude
-    worked included. Equal to what _typed says whenever the history holds nothing newer."""
-    got = turns.turn_of(e, home, sid)
-    return str(got.get("queued_at") or got.get("said_at") or "")
-
-
 def _typed(e: Event, home: str, sid: str) -> tuple[str, list[tuple[str, str]]]:
     """(when the person last typed in this chat, what they typed), read from its agent's own history, or Cursor's
     prompt hook's record (TYPED). Claude Code's time is its transcript's, its last message of theirs (the file is
@@ -132,9 +129,9 @@ def _keep_typed(company: str, sid: str, got: list[tuple[str, str]]) -> str:
     """What the person typed in this chat, written beside its ask file for Claude to check against. The file's path."""
     import asks, checklist
 
-    p = checklist.chat_asks_path(company, sid)[: -len(".asks.md")] + ".said.md"
+    p = checklist.chat_said_path(company, sid)
     body = "\n".join(asks.item(text) for text, _ in got)
-    checklist.replace_below(checklist.ROOT, p, f"# What the person typed in this chat\n\n{body}\n", mode=0o600)
+    checklist.replace_below(checklist.ROOT, p, f"{asks.SAID_HEADING}{body}\n", mode=0o600)
     return p
 
 
@@ -174,13 +171,16 @@ def asks_at_stop(e: Event, home: str, sid: str, at_tick: bool = False) -> Said |
     "everything you asked is merged" with later asks not done), so the threads are the chat's record's and every one
     this chat took up or filed (its marks), each by its ID. Claude checks against what the person typed, read from its
     agent's own history (_typed: Claude Code's transcript, Codex's session file, what Cursor's prompt hook kept) once
-    the state differs from the last send's by the time the turn's record keeps (_kept_said), and the file passes only
-    when it was written since their last message and each line names a finished thread by its ID, or one of ASK_WORDS
-    (_ask_left). Asked once per message of the person's, state of the file and set of the chat's threads, with keep
-    going on in Settings (rule 3: the Stop hook's answer that sends Claude on), and in the turn its last thread is
+    the state differs from the last send's by the time the turn's record keeps (turns.person_said), and the file passes
+    only when it was written since their last message and each line names a finished thread by its ID, or one of
+    ASK_WORDS (_ask_left). Asked once per message of the person's, state of the file and set of the chat's threads, with keep
+    going on (rule 3: the Stop hook's answer that sends Claude on), and in the turn its last thread is
     ticked even when a Stop carried that turn on. In such a turn it's sent again only once the chat has a thread it
     didn't have when last asked about the same message, so it can't loop without the person or new work."""
-    if not sid or not person_switch.person_on(home, "keep_going"):
+    import rulebook
+
+    yes = rulebook.due().rule("R-asks-done") if sid else None
+    if not yes:
         return None
     w = chat_place.where(e.get("cwd"), home)
     if not w:
@@ -204,7 +204,7 @@ def asks_at_stop(e: Event, home: str, sid: str, at_tick: bool = False) -> Said |
     # at a tick, a state the tick itself asked about counts as asked, so later list edits say nothing; at a Stop it
     # doesn't, so the Stop backs the tick up once when the file still isn't written
     last = kept.removeprefix(TICK_MARK) if at_tick else kept
-    if last == _asked(_kept_said(e, home, sid), got, lines, threads):
+    if last == _asked(turns.person_said(e, home, sid), got, lines, threads):
         return None  # the state last asked about, by the time the turn's record keeps: the history isn't read again
     said, typed = _typed(e, home, sid)
     if not said:
@@ -233,10 +233,7 @@ def asks_at_stop(e: Event, home: str, sid: str, at_tick: bool = False) -> Said |
     )
     src = f" What the person typed here is in `{_keep_typed(company, sid, typed)}`." if typed else ""
     fix = ("\nThese lines don't yet say what did the ask:\n" + "\n".join(left)) if left else ""
-    import rulebook
-
-    return rulebook.told(
-        "R-asks-done",
+    return yes.tell(
         (
             "Shabash: every thread in this chat is ticked through. Before you stop, check that each thing the person asked "
             f"in this chat was done.{src} Then {how}, `- <the ask, in a few words> → <the id of the thread that did it>`, or "

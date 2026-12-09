@@ -26,13 +26,15 @@ from __future__ import annotations
 
 import os, re
 
-import levers, own  # the product's counts; what this looks at, reads and runs, and why (copies of the engine's)
+import base, levers, own  # waiting for a lock; the product's counts; what this looks at, reads and runs, and why (copies of the engine's)
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from session_types import Event
-    from rulebook import Said  # a note's words and their rule
+    from rulebook import Said, Yes  # a note's words and their rule, and that the rule is on
 
     from records import ListFile
 
@@ -67,6 +69,7 @@ BROKEN = re.compile(
 NOT_TYPED = (
     "Another Claude session sent a message",
     "<agent-message",
+    "<cross-session-message",
     "<task-notification>",
     "Base directory for this skill",
     "<hook_prompt",  # Codex: a Stop hook's send-on, put back into the chat as a message (its session files)
@@ -92,12 +95,9 @@ def two_steps(on_a_list: bool) -> str:
     )
 
 
-def fix_note(on_a_list: bool) -> Said:
+def fix_note(yes: Yes, on_a_list: bool) -> Said:
     """What Claude is told with a prompt that reports something broken. on_a_list: the session's task has a list."""
-    import rulebook
-
-    return rulebook.told(
-        "R-fix-cause",
+    return yes.tell(
         (
             f"Shabash: if this message reports something broken, {two_steps(on_a_list)}: `{CAUSE_STEP} <the log line, command output or "
             "screen that shows it>`, ticked once you've looked at the running thing, not reasoned your way to a likely "
@@ -199,12 +199,16 @@ def hides(text: str, prev: str) -> list[tuple[str, int]]:
     return out
 
 
+def _read(path: str) -> list[str]:
+    with own.open_text(path) as fh:
+        lines: list[str] = fh.read().split("\n")
+    return lines
+
+
 def marks(home: str, kind: str, sid: str) -> list[str]:
     """The keys a note of this kind already went out for in this session (once)."""
     try:
-        with own.open_text(os.path.join(home, kind, sid)) as fh:
-            sent: list[str] = fh.read().split("\n")
-        return sent
+        return _read(os.path.join(home, kind, sid))
     except OSError:  # nothing of this kind said in this session yet: the usual case
         return []
 
@@ -212,13 +216,46 @@ def marks(home: str, kind: str, sid: str) -> list[str]:
 def once(home: str, kind: str, sid: str, key: str) -> bool:
     """Whether a note of this kind goes out for key (a list, a task) in this session: once each, so it's read, not
     tuned out. Marks it in ~/.shabash/<kind>/<session> when it does."""
-    if key in marks(home, kind, sid):
-        return False
-    p = os.path.join(home, kind, sid)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "a") as fh:
-        fh.write(key + "\n")
-    return True
+    return change(home, kind, sid, lambda was: was if key in was else [*was, key])
+
+
+def change(home: str, kind: str, sid: str, made: Callable[[list[str]], list[str]]) -> bool:
+    """This session's marks of this kind made into what made gives for them, and whether that changed any. One hook at a
+    time, by a lock on the kind's folder, from the read to the write, so no mark another hook adds meanwhile is lost;
+    and written whole beside the file, then renamed over it, so a hook stopped partway leaves the marks as they were.
+    A lock still held after levers.MARKS_LOCK_WAIT_SECONDS is a stopped hook's: the marks are written without it, so
+    this hook's note still goes out. A mark another hook writes at that moment can be lost. For most kinds that only
+    means its note is said again. For the rules a chat was told (standing_rules.GIVEN) it can mean more:
+    - a lost "told" mark: a rule turned off before it's said again isn't taken back, so the chat still follows it;
+    - a lost due_again: the rules aren't repeated in full after a resume or a rewind;
+    - a lost "taken back" mark: the rule is taken back twice.
+    A file that's there and can't be read raises: it's never written over as if it were empty."""
+    folder = os.path.join(home, kind)
+    p = os.path.join(folder, sid)
+
+    def both() -> tuple[list[str], list[str]]:
+        try:
+            was = [k for k in dict.fromkeys(_read(p)) if k]
+        except FileNotFoundError:
+            was = []  # nothing of this kind said in this session yet
+        return was, list(dict.fromkeys(made(was)))
+
+    was, now = both()
+    if now == was:
+        return False  # the usual case: nothing to write, so no lock
+    os.makedirs(folder, exist_ok=True)
+    lock = own.os_open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        base.lock_within(lock, levers.MARKS_LOCK_WAIT_SECONDS)  # held or not, the marks are written
+        was, now = both()  # as they are now it's this hook's turn
+        if now != was:
+            tmp = f"{p}.{os.getpid()}.tmp"
+            with own.open(tmp, "w") as fh:
+                fh.write("".join(k + "\n" for k in now))
+            os.replace(tmp, p)
+        return now != was
+    finally:
+        os.close(lock)
 
 
 def _code(s: str) -> str:
@@ -245,7 +282,7 @@ def still_open(c: ListFile | None) -> str:
     gone = chat_branch.dropped_line(c) if c else ""
     if not shown and not gone:
         return ""
-    # an unrecorded list's agent has no helper (agentio.helper_ready): it settles a step on the list itself
+    # an unrecorded list's agent has no helper (agentio.helper_here): it settles a step on the list itself
     settle = "with add_decision" if c and c.get("recorded") else "on the list, ticked as Not doing with a Why: line"
     return (
         f"Still open: {shown}. Finish each, or settle it {settle}; a question is the person's to answer. "
@@ -271,13 +308,10 @@ def waits(e: Event) -> str | None:
     return cmd if background and WAIT_LOOP.search(cmd) else None
 
 
-def wait_note() -> Said:
+def wait_note(yes: Yes) -> Said:
     """What Claude is told when it starts a wait (9 Oct: a wait for "no sort running" grepped `ps` for a word in its
     own command line, so it found itself and waited until Robin asked)."""
-    import rulebook
-
-    return rulebook.told(
-        "R-waits-end",
+    return yes.tell(
         (
             "Shabash: this waits in the background until something is true. Run its check once now, on its own, and say "
             "what it shows: a check that can't pass (a `ps | grep` that finds its own command line, a file nothing "
@@ -287,7 +321,7 @@ def wait_note() -> Said:
     )
 
 
-def on_wait(e: Event, home: str, sid: str) -> str | None:
+def on_wait(yes: Yes, e: Event, home: str, sid: str) -> str | None:
     """After a tool call: when it started a wait, the note for Claude (wait_note), once per command in a session."""
     cmd = waits(e)
     if not (cmd and sid):
@@ -305,4 +339,4 @@ def on_wait(e: Event, home: str, sid: str) -> str | None:
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "a") as fh:
         fh.write(key + "\n")
-    return wait_note()
+    return wait_note(yes)

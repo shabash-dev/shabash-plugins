@@ -39,7 +39,7 @@ PUNCT = ";&|()"
 # what may come before an apply command in its own command: a runner, a shell, or a VAR=value (`npx prisma migrate
 # deploy`, `bundle exec rails db:migrate`, `sh supabase/deploy.sh`); any other word means the words are an argument
 RUNNERS = set("npx bunx pnpm yarn npm exec bundle uv run poetry python python3 sh bash zsh time env sudo".split())
-ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
 def _own(rules: Mapping[str, object]) -> list[tuple[str, ...]]:

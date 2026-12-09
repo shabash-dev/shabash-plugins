@@ -5,6 +5,7 @@ says; its commands are Claude Code's kind, so it reads that one piece of agent_c
 from __future__ import annotations
 
 import agent_claude  # its commands are typed, named and filed as Claude Code's
+import agent_codex  # it runs in the same places as Codex
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
 if TYPE_CHECKING:
@@ -47,6 +48,13 @@ PROFILE: dict[str, object] = dict(
     id="cursor",
     name="Cursor",
     short="Cursor",
+    # where Shabash follows it (kinds.RUNS_IN), and its cloud as the page names it ("Open in …"), None for none
+    runs_in=agent_codex.RUNS_IN,
+    cloud="Cursor cloud agents",
+    # its logo, the page's #i-ag-cursor (tools/gen_agents.py writes web/agent-logos.html)
+    logo=(
+        '<svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z"></path></svg>'
+    ),
     home="~/.cursor",
     hooks_file="~/.cursor/hooks.json",
     commands_dir="~/.cursor/commands",
@@ -79,7 +87,6 @@ PROFILE: dict[str, object] = dict(
     archived_at_end=False,
     if_missing="claude",
     app_resumes=False,
-    editor_panel=False,
     reads_claude_skills=True,
     held_to_tools=False,
     repo_files=(
@@ -163,20 +170,23 @@ PROFILE: dict[str, object] = dict(
     },
     # where its entry does something Claude Code's words (hooks.WHAT) don't say
     hook_what={
-        ("beforeSubmitPrompt", "session_event.py"): "Notes that Cursor started working",
-        ("sessionStart", "session_event.py"): "Notes that a Cursor chat started",
-        ("preToolUse", "before_tool.py"): "Refuses an edit to your checks before a commit, which only you set, and a "
-        "commit that adds a key or, with Plan checks on, a known shortcut (it reads only the lines a commit adds) or an "
-        "edit of a file git tracks before its thread's plan is saved, and a merge through GitHub's MCP tool, naming the "
-        "`gh pr merge` to run instead",
+        ("beforeSubmitPrompt", "session_event.py"): ("Notes that Cursor started working.",),
+        ("sessionStart", "session_event.py"): ("Notes that a Cursor chat started.",),
+        ("sessionEnd", "session_end.py"): ("Notes that the chat ended.",),  # no copy is made then (archived_at_end)
+        # after the edits every agent's entry refuses (hooks.EDITS_REFUSED)
+        ("preToolUse", "before_tool.py"): (
+            "Refuses a merge through GitHub's MCP tool where a block you added holds merges, and names the gh pr merge "
+            "to run instead.",
+        ),
         # Cursor never says it's asking (no Notification), so this entry only notes the step and picks up the task
-        ("postToolUse", "session_event.py"): "Notes that Cursor is still working, and that a check Cursor ran "
-        "for its thread passed",
+        ("postToolUse", "session_event.py"): (
+            "Notes that Cursor is still working.",
+            "Notes that a check Cursor ran for its thread passed.",
+        ),
     },
     # a chat starting gets the checklist note, and never Claude Code's rules again after it shortens a chat
     # (session_event.given_again is Claude Code's alone)
-    hook_note={"sessionStart": "Adds the checklist note when a Cursor chat starts"},
-    hook_shell_says="refuses a merge until the PR's checks pass",  # its beforeShellExecution entry
+    hook_note={"sessionStart": ("Adds the note about the thread's steps when a Cursor chat starts.",)},
     row_link=False,
     commands_copied=False,
     commands_record="commands_cursor",

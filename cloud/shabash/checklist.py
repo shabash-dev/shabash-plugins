@@ -184,10 +184,12 @@ def _at(top: str, p: str, make: bool = False, mode: int = 0o777) -> tuple[int, s
     return own.folder_fd(top, names[:-1], make, mode), names[-1]
 
 
-def _fdopen(fd: int, mode: str = "r", *, encoding: str | None = None, errors: str | None = None) -> IO[str]:
+def _fdopen(
+    fd: int, mode: str = "r", *, encoding: str | None = None, errors: str | None = None, newline: str | None = None
+) -> IO[str]:
     """os.fdopen, closing fd when it can't be opened, so no fd is left behind."""
     try:
-        return os.fdopen(fd, mode, encoding=encoding, errors=errors)
+        return os.fdopen(fd, mode, encoding=encoding, errors=errors, newline=newline)
     except BaseException:
         os.close(fd)
         raise
@@ -299,18 +301,34 @@ def write_private_below(top: str, p: str, text: str, folder_mode: int = 0o700) -
     write_below(top, p, text, private=True, folder_mode=folder_mode)
 
 
-def replace_below(top: str, p: str, text: str, mode: int = 0o666) -> None:
+def replace_below(
+    top: str,
+    p: str,
+    text: str,
+    mode: int = 0o666,
+    encoding: str | None = None,
+    like: os.stat_result | None = None,
+    still: Callable[[], bool] = lambda: True,
+) -> bool:
     """Replaces p below the folder top with text all at once: a new temp file beside it (O_EXCL, never through a link),
     renamed over p within its folder, so a link or hard link at p is replaced, never written through. Its folders are
-    made as os.makedirs would. Raises OSError, and the old file stays."""
+    made as os.makedirs would. like: the file it replaces, whose permissions it keeps, whatever the umask. still: asked
+    once the temp file is written, right before the rename; on a no nothing is replaced. Raises OSError, and the old
+    file stays. -> whether p was replaced"""
     d, name = _at(top, p, make=True)
     try:
         tmp = f".{name}.{os.urandom(6).hex()}.tmp"  # its own temp (a dot file, which work_sig skips): writers never share one
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=d)
         try:
-            with _fdopen(fd, "w") as fh:
+            with _fdopen(fd, "w", encoding=encoding) as fh:
+                if like:
+                    os.fchmod(fd, stat.S_IMODE(like.st_mode))
                 fh.write(text)
+            if not still():
+                os.unlink(tmp, dir_fd=d)
+                return False
             os.replace(tmp, name, src_dir_fd=d, dst_dir_fd=d)
+            return True
         except BaseException:
             try:
                 os.unlink(tmp, dir_fd=d)
@@ -570,7 +588,7 @@ def lists_of(company: str) -> list[str]:
 
 SPEC, PLAN = ".spec.md", ".plan.md"
 DOC_FILES = (SPEC, PLAN)  # a thread's doc, beside its list: its product spec, then its implementation plan
-PR = ".pr.md"  # beside the list: a recorded thread's PR description, which Shabash writes (threadfiles.write_pr)
+PR: str = ".pr.md"  # beside the list: a recorded thread's PR description, which Shabash writes (threadfiles.write_pr)
 # beside the list: the agent's own notes for its task, free text it writes and reads itself. Never made, read or shown
 # by Shabash (docs/THREAD-RECORD.md step 5): only looked for by name, to tell a chat that joins the thread where it is
 NOTES = ".notes.md"
@@ -1448,6 +1466,11 @@ def chat_asks_path(company: str, sid: str) -> str:
     return os.path.join(
         folder(company), f"chat-{re.sub(r'[^A-Za-z0-9-]', '', sid)[:80]}.asks.md"
     )  # its ID, as marks/ names it
+
+
+def chat_said_path(company: str, sid: str) -> str:
+    """What the person typed in a chat, kept beside its ask file when the ask check is sent (design_checks._keep_typed)."""
+    return chat_asks_path(company, sid)[: -len(".asks.md")] + ".said.md"
 
 
 def chat_asks(company: str, sid: str) -> ChatAsks | None:
@@ -2459,15 +2482,17 @@ def branches_of(p: str) -> list[str]:
 
 GIT_STEP = re.compile(r"\b(commit|committed|push|pushed|pr|pull request|merge|merged|ci)\b", re.I)
 # the git steps Shabash ends lists with (work.LAST_STEP, from the person's setup), in its own words
-LAST_STEPS = {
-    "pr open with ci green",
-    "committed, with the tests passing",
-    "branch pushed, ready for your pr",
-    "pr merged, with ci green",  # lists written before 13 Oct
-    "pr merged, with ci green (or no ci)",
-    "committed on its branch, ready for you to push",
-    "ready for you to commit",
-}
+LAST_ENDS = (
+    "PR open with CI green",
+    "Committed, with the tests passing",
+    "Branch pushed, ready for your PR",
+    "PR merged, with CI green",  # lists written before 13 Oct
+    "PR merged, with CI green (or no CI)",
+    "Committed on its branch, ready for you to push",
+    "Committed on its branch, ready for you to merge",
+    "Ready for you to commit",
+)
+LAST_STEPS = {x.lower() for x in LAST_ENDS}  # as two steps are compared
 
 
 def git_step(c: ListFile | None) -> int | None:
@@ -2505,16 +2530,10 @@ def shabash_step(text: str, made: Iterable[str]) -> bool:
     repo's steps (made: repo_rules.made_steps). By its words only: a step of the work that names git ("Fix the commit
     parser") is the work."""
     t = _plain(text).lower()
-    ours = {x.lower() for x in made} | LAST_STEPS | {x.lower() for x in (CHECKED, CHECKED_PR, CHECKED_SELF)}
+    ours = {_plain(x).lower() for x in (*made, *LAST_ENDS, CHECKED, CHECKED_PR, CHECKED_SELF)}
     return t in ours or t.startswith(
         ("checks pass: ", "merged into ", "pr open with ci green, waiting for sign-off from ")
     )
-
-
-def above_follow_up(text: str, block: str) -> str:
-    """A list's text with a section (block, its heading first) put just above Follow-up, or at the end without one."""
-    f = FOLLOW.search(text)
-    return text[: f.start()] + block + "\n" + text[f.start() :] if f else text.rstrip() + "\n\n" + block
 
 
 def work_steps(c: ListFile | None) -> list[ListStep]:
@@ -2712,54 +2731,125 @@ def add_step(p: str, text: object) -> ListFile | None:
     return read_file(c["path"])
 
 
-def rewrite_end(p: str, before: list[str], made: Iterable[str]) -> ListFile | None:
-    """A list's review steps written again (how its repo ships changed; repo_rules): the unticked steps Shabash wrote
-    itself among the work (made: their words, and the check and git steps lists had before 13 Oct) come out, and the
-    In review section becomes the repo's steps now (before), each keeping its tick. Every step Claude or the person
-    wrote stays as it is, in order. A list that's finished or put away isn't touched. Returns the list."""
-    c = read_file(p)
-    if not c or c.get("archived") or not c["items"] or (c["total"] and c["done"] >= c["total"]):
-        return c
+def rewrite_end(p: str, before: list[str], made: Iterable[str]) -> bool:
+    """A list's own steps of Shabash's changed to what a new list there has now (before: how its repo ships changed;
+    made: every step its repo could have had, repo_rules.made_in), and every other byte left as it is (_ends_again). A
+    list that's finished or put away isn't touched. One written to meanwhile is worked out again from what it says then.
+    -> whether it changed."""
+    gone = {*made, *LAST_ENDS, CHECKED, CHECKED_PR, CHECKED_SELF}.difference(before)
+    while True:
+        was = _exactly(p)
+        now = _ends_again(was, before, gone)
+        if now == was:
+            return False
+        c = read_file(p)  # after was: a list finished since then differs from it, and isn't written over
+        if not c or c.get("archived") or not c["items"] or (c["total"] and c["done"] >= c["total"]):
+            return False
+        if _write_over(p, was, now):
+            return True
 
-    def mine(t: str) -> bool:
-        return shabash_step(t, made)
 
-    out_items = [i for i in c["items"] if not i["done"] and mine(i["text"])]
-    ticked = {_plain(i["text"]).lower() for i in c.get("review") or [] if i["done"]}
-    lines, out, below, n, skip = c["text"].splitlines(), [], False, -1, False
-    gone = False  # the step above was taken out
-    for line in lines:
-        if REVIEW.match(line):
-            skip = True  # the old In review section: written again below
+def _exactly(p: str) -> str:
+    """A list's text with its line endings as they are in the file."""
+    with _fdopen(open_below(ROOT, p, os.O_RDONLY), encoding="utf-8", newline="") as fh:
+        own.one_file(fh.fileno())
+        return fh.read()
+
+
+def _write_over(p: str, was: str, now: str) -> bool:
+    """Replaces the list at p with now, all at once, while its file still says was: looked at again once now is written
+    beside it, so what an agent writes to the list meanwhile isn't lost. False when it says something else: the list is
+    as it was."""
+    st = _says(p, was)
+    if st is None:
+        return False
+    return replace_below(ROOT, p, now, encoding="utf-8", like=st, still=lambda: _says(p, was) is not None)
+
+
+def _says(p: str, was: str) -> os.stat_result | None:
+    """The list at p as a file, while it says was; None when it says something else. Opened to write though only read: a
+    list its person made read-only is refused, as a hard link is."""
+    with _fdopen(open_below(ROOT, p, os.O_RDWR), "r+", encoding="utf-8", newline="") as fh:
+        st = own.one_file(fh.fileno())
+        return st if fh.read() == was else None
+
+
+def _ends_again(text: str, before: list[str], gone: set[str]) -> str:
+    """A list's text with only Shabash's own lines changed: each an unticked step at the left edge in exactly its words,
+    with nothing written under it (_goes_on). One that's gone, or said twice, comes out; one whose commands changed says
+    the new ones in place; and a step of before's that's nowhere on the list goes after In review's last."""
+    *whole, last = text.split("\n")  # and nowhere else (a form feed, U+2028)
+    lines = [*(x + "\n" for x in whole), *([last] if last else [])]
+    n = len(lines)
+    top = next((k for k in range(n) if REVIEW.match(lines[k])), n)
+    end = next((k for k in range(top + 1, n) if FOLLOW.match(lines[k])), n)
+    follow = next((k for k in range(n) if FOLLOW.match(lines[k])), n)
+    # the steps as parse and review_in read them: the work's, then In review's
+    read = ((k, ITEM.match(lines[k])) for k in (*range(min(top, follow)), *range(top + 1, end)))
+    steps = {k: _plain(m.group(2)).lower() for k, m in read if m}
+    ours = {item_line(x): x for x in (*gone, *before)}
+    mine = {k: ours[line] for k in steps if (line := lines[k].rstrip("\r\n")) in ours and not _has_under(lines, k)}
+    checks = next((x for x in before if x.startswith(kinds.CHECKS_PASS)), None)
+    have = {words for k, words in steps.items() if k not in mine}
+    out = list(lines)
+    for k, said in mine.items():
+        step = checks if checks and said.startswith(kinds.CHECKS_PASS) else said
+        if step in gone or _plain(step).lower() in have:
+            out[k] = ""
             continue
-        if skip and (FOLLOW.match(line) or line.startswith("## ")):
-            skip = False
-        if skip:
+        have.add(_plain(step).lower())
+        out[k] = lines[k].replace(item_line(said), item_line(step), 1)
+    new = [item_line(x) for x in before if _plain(x).lower() not in have]
+    if new:
+        if top < n:
+            at = _after_review(lines, top, end)
+        else:
+            at, new = _review_start(lines, follow, new)
+        above = lines[at - 1] if at else "\n"
+        cut = not above.endswith("\n")  # the file's last line can have no ending: the first one's is used
+        eol = "\r\n" if (lines[0] if cut else above).endswith("\r\n") else "\n"
+        out.insert(at, (eol if cut else "") + "".join(x + eol for x in new))
+    elif any(not out[k] for k in mine if k > top) and lines[top].rstrip("\r\n") == REVIEW_HEAD:
+        # its heading goes once nothing is left up to where its steps are read, and no second section would be read in
+        # its place: a step below would be the work's without it
+        if not "".join(out[top + 1 : end]).strip() and not any(REVIEW.match(x) for x in lines[end:]):
+            out[top] = ""
+    return "".join(out)
+
+
+def _goes_on(line: str, next_line: bool) -> bool:
+    """Whether a line that isn't blank is written under the step above it: indented, or the rest of its paragraph (on
+    the next_line, and no step, heading or fence of its own)."""
+    return line[:1].isspace() or (next_line and not (line.startswith("#") or ITEM.match(line) or FENCE.match(line)))
+
+
+def _has_under(lines: list[str], at: int) -> bool:
+    """Whether anything is written under the step at at (_goes_on)."""
+    k = next((k for k in range(at + 1, len(lines)) if lines[k].strip()), None)
+    return k is not None and _goes_on(lines[k], k == at + 1)
+
+
+def _after_review(lines: list[str], top: int, end: int) -> int:
+    """Where a new step goes in the In review section at top: after its last step (its heading, with none) and what's
+    written under it (_goes_on)."""
+    stop = next((k for k in range(top + 1, end) if re.match(r"##?\s", lines[k])), end)
+    at = max((k for k in range(top + 1, stop) if ITEM.match(lines[k])), default=top) + 1
+    for k in range(at, stop):
+        if not lines[k].strip():
             continue
-        below = below or bool(FOLLOW.match(line))
-        m = ITEM.match(line)
-        if m and not below and m.group(1) != ">":
-            n += 1
-            gone = any(c["items"][n] is i for i in out_items)
-            if gone:
-                continue
-        elif gone and is_under_step(line):
-            continue  # the lines under a step taken out go with it, not onto the step above
-        elif line.strip():
-            gone = False  # a blank line keeps them the step's, as parse reads them
-        out.append(line)
-    text = "\n".join(out).rstrip() + "\n"
-    # the In review steps Claude or the person wrote there (a migration to apply) stay, after the repo's
-    theirs = [
-        i for i in c.get("review") or [] if not mine(i["text"]) and i["text"].lower() not in {b.lower() for b in before}
-    ]
-    review = [item_line(x, x.lower() in ticked) for x in before] + [item_line(i["text"], i["done"]) for i in theirs]
-    if review:
-        block = "\n".join([REVIEW_HEAD] + review) + "\n"
-        text = above_follow_up(text, block)
-    if text != c["text"]:
-        _write(c["path"], text)
-    return read_file(c["path"])
+        if not _goes_on(lines[k], k == at):
+            break
+        at = k + 1
+    return at
+
+
+def _review_start(lines: list[str], follow: int, steps: list[str]) -> tuple[int, list[str]]:
+    """Where a list without an In review section gets one, above Follow-up or at the end, and its lines: the heading and
+    steps, with a blank line on each side where there isn't one."""
+    said = max((k + 1 for k in range(follow) if lines[k].strip()), default=0)
+    blank = follow - said
+    below = [""] if follow < len(lines) and blank < 2 else []
+    return min(said + 1, follow), [*([] if blank else [""]), REVIEW_HEAD, *steps, *below]
 
 
 def plain(t: object) -> str:

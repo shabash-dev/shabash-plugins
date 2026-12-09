@@ -7,12 +7,18 @@ the repo could write a committed file).
   set_checks(root, req, rel) the checks the repo gets on every change and before a release, from Repos → Workflow
   set_blocks(root, ids)     the blocks the person added for the repo (blocks.py), from Repos → Workflow
   set_git_who(root, value)  how far their agent takes git there, the who-does-git block's value, from the same tab
+  set_merges(root, picks)   who merges PRs there, from the same tab
+  merges_shown(roots)       who merges, as Setup's Who merges? shows it for all of these repos
+  set_merges_each(roots, picks)  that screen's Continue
+  own_merges(saved, root)   who merges there, the person's own pick or Setup's answer, before the team's blocks
+  ticks_change(allowed, repos)  the ticked folders are about to change: a repo that leaves keeps Setup's answer as it is
   team_each(roots)          what each repo's team shares in its .shabash/blocks.json, beside the person's own, for that tab
   set_team(root, found)     the team's blocks as last read from the default branch (teamblocks.py)
   use_team(root)            Use these: the team's blocks hold for the person too, and follow the team's file from then on
   see_team(root, ids)       which of the team's blocks the person has seen, so a later one shows as new until then
   turn_off(root)            Turn all off: the person's own and the team's, for them only
   kind_set(saved, paths)    the kind pressed for a project's folders; set_kind(paths, kind) saves it, None takes it out
+  broken()                  what Workflow says while that file can't be read
   file()                    where they're kept; Claude changing it is refused (before_tool.py)
 
   checks       the commands Claude runs after its last edit before a commit there (commitchecks.py)
@@ -27,19 +33,27 @@ the repo could write a committed file).
   team_on      the person pressed Use these (Robin, 7 Dec); nothing of the team's holds before
   team_seen    the team's blocks the person has seen since
   git_who      the who-does-git block's value (kinds.GIT_WHO_CHOICES), unset until picked (blocks.GIT_WHO_DEFAULT)
-  kind         "own" or "team", Treat as mine or as a team's, under each folder of its project (gitwho.repo_kind)
+  merge_feature  who merges a PR into the feature branch, "agent" or "you" (kinds.MERGE_WHO_CHOICES; Robin, 7 Dec)
+  merge_main     the same for a merge into the default branch; each unset until picked (blocks.agent_merges)
+  kind         "own" or "team", This repo is: Mine or A team's, under each folder of its project (gitwho.repo_kind)
   required     the ids of the checks this repo gets on every change, read by standard(); not there until chosen here,
                so your choice for every repo (checks.json's standard) holds (Robin, 24 Nov: the Workflow tab is the
                repo picked, nothing wider)
   release      the same, before a release
 
+Beside the repos, under SETUP and nowhere else, is the person's last answer to Setup's Who merges?: {merge_feature,
+merge_main}; repos, the ones it was given for; and left, {a repo since unticked: the answer as it was then}. Without a
+pick of its own, every ticked repo follows the answer, one added after Setup too (Robin, 8 Dec: yes), and an unticked one
+keeps the answer it left with until it's ticked again (ticks_change); get() gives it as the repo's. A repo holds only what
+was picked for it on Workflow (and what Setup saved there before 8 Dec).
+
 Kept in ~/.shabash/repo-choices.json by the repo's real path: its main checkout's, which every checkout of it reads
-(gitplace.main_checkout, repotop.choices). Standard library, blocks, flags and own only: the hooks carry a
-copy (mac/build.sh).
+(gitplace.main_checkout, repotop.choices). Standard library, base, blocks, flags, kinds, own and reads only: the hooks
+carry a copy (mac/build.sh).
 """
 
 from __future__ import annotations
-from base import ValueProblem, obj  # ValueProblem: a failure whose words are for the person (base.Problem)
+from base import ValueProblem, obj, tilde  # ValueProblem: a failure whose words are for the person (base.Problem)
 
 import os, threading
 
@@ -47,8 +61,8 @@ TYPE_CHECKING = False  # typing is for the type checker only: the hook before ev
 if TYPE_CHECKING:
     from typing import Callable, Dict, List, Mapping, Optional, TypedDict
 
-    from kinds import GitWhoChoice
-    from records import RepoChoicesRepo, RepoTeamBlocks
+    from kinds import GitWhoChoice, MergeWhoChoice
+    from records import RepoChoicesRepo, RepoTeamBlocks, SetupMerging
 
     Choices = RepoChoicesRepo  # a repo's choices, as get() gives them; repotop names it too
 
@@ -59,11 +73,15 @@ if TYPE_CHECKING:
         release: List[str]  # before a release
 
 
-import blocks, flags, kinds, own
+import blocks, flags, kinds, own, reads
 
 KEYS = ("checks", "checks_main")
+MERGES = ("merge_feature", "merge_main")  # who merges each kind of PR (set_merges)
+# what Setup's Who merges? starts at (Robin, 7 Dec): the agent into the feature branch, the person into main
+MERGES_START: Dict[str, MergeWhoChoice] = {"merge_feature": "agent", "merge_main": "you"}
+SETUP = "setup"  # the file's key for Setup's answer on who merges: never a repo's, which is a whole path
 STANDARD = ("required", "release")  # the checks the repo gets, by check id (set_checks)
-KINDS = ("own", "team")  # what Treat as mine and Treat as a team's save
+KINDS = ("own", "team")  # what This repo is saves: Mine, or A team's
 
 
 def file() -> str:
@@ -73,6 +91,20 @@ def file() -> str:
 def saved_all() -> Dict[str, object]:
     """The whole file, read once by a caller that asks about many repos (kind_set)."""
     return own.read_dict(file()) or {}  # none yet, or cut off: no choices made
+
+
+def broken() -> str:
+    """What to say while the file is there and can't be read, so no choice in it holds on this Mac; "" otherwise."""
+    if not own.lexists(file()) or own.read_dict(file()) is not None:
+        return ""
+    return f"{_cant_read()}, so none of your blocks, checks or merge choices hold on this Mac. {_TO_FIX}"
+
+
+def _cant_read() -> str:
+    return f"{tilde(file())} can't be read"
+
+
+_TO_FIX = "Fix it, or delete it to start again."
 
 
 def get(root: object) -> Choices:
@@ -85,19 +117,29 @@ def get_each(roots: List[str]) -> List[Choices]:
     return [_of(saved, r) for r in roots]
 
 
+def checks_kept() -> List[List[str]]:
+    """The commands kept to run before a commit, for each repo that has any saved, ticked or not."""
+    return [_commands(obj(x).get("checks")) for x in saved_all().values()]
+
+
 def _of(saved: Mapping[str, object], root: object) -> Choices:
     got = _entry(saved, root)
     mine, who = _held(got)
+    feature, main = own_merges(saved, root)
     if got.get("team_on") is True:
         team, theirs = _held(obj(got.get("team")))
         if "who-does-git" in team:  # both hold it: the stricter; only the team does: the team's
             who = blocks.both_allow(who, theirs) if "who-does-git" in mine else theirs
+            if not blocks.agent_merges({"blocks": team, "git_who": theirs}, into_main=True):
+                main = "you"  # the team's leaves main to the person, and a pick of their own never loosens the team's
         mine = [b for b in blocks.IDS if b in mine or b in team]
     return {
         "checks": _commands(got.get("checks")),
         "checks_main": _commands(got.get("checks_main")),
         "blocks": mine,
         "git_who": who,
+        "merge_feature": feature,
+        "merge_main": main,
     }
 
 
@@ -112,6 +154,92 @@ def _held(d: Mapping[str, object]) -> "tuple[List[str], GitWhoChoice]":
     who = d.get("git_who")
     ids = [b for b in _ids(d.get("blocks")) if b in blocks.IDS]
     return ids, who if kinds.is_git_who_choice(who) else blocks.GIT_WHO_DEFAULT
+
+
+def _merges(d: Mapping[str, object]) -> "tuple[Optional[MergeWhoChoice], Optional[MergeWhoChoice]]":
+    """The person's own picks in d of who merges into the feature branch and into main. One not picked, a newer build's
+    value or a hand edit: None, so who merges is as blocks.agent_merges says unpicked."""
+    feature, main = d.get("merge_feature"), d.get("merge_main")
+    return feature if kinds.is_merge_who_choice(feature) else None, main if kinds.is_merge_who_choice(main) else None
+
+
+def own_merges(
+    saved: Mapping[str, object], root: object
+) -> "tuple[Optional[MergeWhoChoice], Optional[MergeWhoChoice]]":
+    """Who merges into the feature branch and into main at root, in saved (the whole file): the repo's own pick, else
+    Setup's answer there (_setup_for). Where the repo's own who-does-git leaves main to the person, Setup's Your agent
+    doesn't loosen it; its You holds whatever who-does-git says."""
+    got = _entry(saved, root)
+    feature, main = _merges(got)
+    if (feature and main) or not setup_answered(saved):
+        return feature, main
+    setup_feature, setup_main = _merges(_setup_for(saved, root))
+    mine, who = _held(got)
+    if setup_main == "agent" and not blocks.agent_merges({"blocks": mine, "git_who": who}, into_main=True):
+        setup_main = None
+    return feature or setup_feature, main or setup_main
+
+
+def _setup_for(saved: Mapping[str, object], root: object) -> Mapping[str, object]:
+    """Setup's answer on who merges for the repo at root: as it was when the repo was unticked, else as it is now; {} for
+    a folder the question isn't about, neither a repo it was answered for nor a ticked one."""
+    if not isinstance(root, str) or not root:
+        return {}
+    real, left = os.path.realpath(root), _left(saved)
+    if real in left and not flags.ticked(root, "git"):
+        return obj(left[real])
+    return obj(saved.get(SETUP)) if real in _asked(saved) or _ticked_repo(root) else {}
+
+
+def _left(saved: Mapping[str, object]) -> Mapping[str, object]:
+    """Setup's answer as each repo since unticked had it, in saved (the whole file), by the repos' real paths."""
+    return obj(obj(saved.get(SETUP)).get("left"))
+
+
+def ticks_change(allowed: object, repos: "Callable[[], List[str]]") -> None:
+    """The ticked folders are about to be saved as allowed (folders.allowed), the old ones still in the settings file:
+    each repo that leaves keeps Setup's answer as it is now, as Setup's and not as a pick of its own, and one that's
+    ticked again follows Setup. repos: the repos in the old folders, asked for only once Setup was answered. Where this
+    file can't be read nothing in it holds, and it's left as it is."""
+    with _SAVING:
+        d = saved_all()
+        if not setup_answered(d):
+            return
+        was = d[SETUP]
+        _keep_left(d, [r for r in repos() if _setup_for(d, r)], lambda r: flags.in_folders(r, allowed))
+        if d[SETUP] != was:
+            _write(d)
+
+
+def _keep_left(d: "Dict[str, object]", followed: List[str], ticked: "Callable[[str], bool]") -> None:
+    """Brings d's record of the repos that left (_left) up to ticked: followed, the repos that had Setup's answer until
+    now, take it as it is, and so does one the answer was given for that has no record (a settings file lost or changed by
+    hand)."""
+    left, now = dict(_left(d)), {os.path.realpath(r) for r in followed}
+    feature, main = _merges(obj(d.get(SETUP)))
+    for r in {*left, *_asked(d), *now}:
+        if ticked(r):
+            left.pop(r, None)
+        elif r in now or r not in left:
+            left[r] = {"merge_feature": feature, "merge_main": main}
+    d[SETUP] = {**obj(d.get(SETUP)), "left": left}
+
+
+def _asked(saved: Mapping[str, object]) -> List[str]:
+    """The repos Setup's Who merges? was answered for, in saved (the whole file), by their real paths."""
+    return _ids(obj(saved.get(SETUP)).get("repos"))
+
+
+def _ticked_repo(root: object) -> bool:
+    """Whether root is the top of a git checkout in a folder the person ticked: its .git looked for by name."""
+    if not isinstance(root, str) or not flags.ticked(root, "git"):
+        return False
+    return reads.exists(os.path.join(root, ".git"), "git")
+
+
+def setup_answered(saved: Mapping[str, object]) -> bool:
+    """Whether saved (the whole file) has Setup's answer on who merges, which a repo with nothing saved follows."""
+    return any(_merges(obj(saved.get(SETUP))))
 
 
 def team_each(roots: List[str]) -> "List[Optional[RepoTeamBlocks]]":
@@ -164,25 +292,34 @@ def _commands(given: object) -> List[str]:
 
 
 def near(path: str) -> Choices:
-    """get() for a folder in no git checkout (a project that isn't a repo): what's saved for it, or for the nearest
-    folder above it, up to the home folder, so Claude working in a folder inside the project has them too. Reads only
-    Shabash's own file."""
+    """get() for a folder in no git checkout (a project that isn't a repo), or one no longer ticked: what's saved for it,
+    or for the nearest folder above it, up to the home folder, so Claude working in a folder inside the project has them
+    too."""
     saved, home = saved_all(), os.path.realpath(os.path.expanduser("~"))
+    known = {*saved, *_asked(saved), *_left(saved)}
     cur = os.path.realpath(path or ".")
-    while cur not in saved and cur != home and os.path.dirname(cur) != cur:
+    while cur not in known and cur != home and os.path.dirname(cur) != cur:
         cur = os.path.dirname(cur)
-    return get(cur if cur in saved else "")
+    return _of(saved, cur if cur in known else "")
 
 
 def _put(root: str, values: Mapping[str, object]) -> str:
     """Saves values among the repo at root's choices, keeping the rest; its real path, where they're kept."""
-    return _change(root, lambda _got: values)
+    return _change(root, lambda _was: values)
+
+
+def _to_save() -> Dict[str, object]:
+    """The whole file, for a save to change and write back. One that's there and can't be read is a ValueProblem: written
+    over, it would take every other repo's choices with it."""
+    if broken():
+        raise ValueProblem(f"{_cant_read()}, so nothing was saved. {_TO_FIX}")
+    return saved_all()
 
 
 def _change(root: str, values: "Callable[[Mapping[str, object]], Mapping[str, object]]") -> str:
     """_put, of what values makes of the repo's choices as they are now, read in the same turn as the save."""
     with _SAVING:
-        d = saved_all()
+        d = _to_save()
         real = os.path.realpath(root)
         was = obj(d.get(real))
         d[real] = {**was, **values(was)}
@@ -238,17 +375,91 @@ def set_git_who(root: str, value: object) -> Choices:
     return get(_put(root, {"git_who": value}))
 
 
+def set_merges(root: str, picks: Mapping[str, object]) -> Choices:
+    """Who merges PRs in the repo at root, as the person picked it: picks has one or both of MERGES, each one of
+    kinds.MERGE_WHO_CHOICES."""
+    _merges_checked(picks)
+    if not picks:
+        raise ValueProblem("not who merges: nothing picked")
+    return get(_put(root, picks))
+
+
+def _merges_checked(picks: Mapping[str, object]) -> None:
+    wrong = [f"{k} {v}" for k, v in picks.items() if k not in MERGES or not kinds.is_merge_who_choice(v)]
+    if wrong:
+        raise ValueProblem(f"not who merges: {', '.join(wrong)}")
+
+
+def merges_shown(roots: List[str]) -> SetupMerging:
+    """Who merges, as one answer for all these repos: for each of MERGES who does in each, as the holds have it
+    (blocks.agent_merges), and None where two differ (Varies by repo). One nobody was asked about, and nothing leaves to
+    the person, has no answer yet: MERGES_START where that's all of them."""
+    each = get_each(roots)
+    return {
+        "merge_feature": _one_answer([_merger(c, into_main=False) for c in each], MERGES_START["merge_feature"]),
+        "merge_main": _one_answer([_merger(c, into_main=True) for c in each], MERGES_START["merge_main"]),
+    }
+
+
+def _merger(c: Choices, into_main: bool) -> "Optional[MergeWhoChoice]":
+    """Who merges one kind of PR in a repo with these choices; None where it's the agent's only since nobody picked."""
+    if not blocks.agent_merges(c, into_main):
+        return "you"
+    return "agent" if c["merge_main" if into_main else "merge_feature"] else None
+
+
+def _one_answer(each: "List[Optional[MergeWhoChoice]]", start: MergeWhoChoice) -> "Optional[MergeWhoChoice]":
+    """The answer every repo that has one gives, start where none has, None where two differ."""
+    said = {x for x in each if x} or {start}
+    return said.pop() if len(said) == 1 else None
+
+
+def set_merges_each(roots: List[str], picks: Mapping[str, object]) -> None:
+    """Setup's Continue on Who merges?: the answer, kept under SETUP alone, which every ticked repo without a pick of its
+    own follows, now or added later. A choice the person picked there (picks: none, one or both of MERGES) is every one
+    of these repos', so a pick of their own that says otherwise comes out; one that says the same stays, since it can
+    allow what Setup's answer alone doesn't (own_merges). One they left alone changes nothing: their last answer here
+    stays, and the first time it's what the screen showed (merges_shown), or where it varies, starts at. One write for them
+    all; no repo, no question, nothing saved."""
+    _merges_checked(picks)
+    if not roots:
+        return
+    with _SAVING:
+        d, shown = _to_save(), merges_shown(roots)
+        last_feature, last_main = _merges(obj(d.get(SETUP)))
+        asked = {os.path.realpath(r) for r in roots}
+        if last_feature or last_main:  # an unticked repo keeps the answer that's about to change
+            _keep_left(d, [], lambda r: r in asked or flags.ticked(r, "git"))
+        d[SETUP] = {
+            "merge_feature": picks.get("merge_feature")
+            or last_feature
+            or shown["merge_feature"]
+            or MERGES_START["merge_feature"],
+            "merge_main": picks.get("merge_main") or last_main or shown["merge_main"] or MERGES_START["merge_main"],
+            "repos": sorted({*_asked(d), *asked}),
+            "left": _left(d),
+        }
+        for root in roots:
+            _keep(d, root, {k: v for k, v in _entry(d, root).items() if picks.get(k, v) == v})
+        _write(d)
+
+
+def _keep(d: "Dict[str, object]", root: str, values: Mapping[str, object]) -> None:
+    """values as all that's kept for the folder at root in d, the whole file; none left, no entry, so near() still finds
+    a folder above it."""
+    if values:
+        d[os.path.realpath(root)] = values
+    else:
+        d.pop(os.path.realpath(root), None)
+
+
 def set_team(root: str, found: "Optional[Mapping[str, object]]") -> None:
     """Keeps the team's blocks as read from the repo's .shabash/blocks.json (found), None where it has no such file, and
     {"broken": True} where it can't be read: what it said before stays then. Saved only when it changed, so the cloud's
-    copy is sent only then, and never over a file that's there and can't be read, which is a ValueProblem: no press asked
-    for this save, and it would take every repo's choices with it. A block the team took out is no longer seen, nor who-does-git once its value
-    changed: each is new again."""
+    copy is sent only then. A block the team took out is no longer seen, nor who-does-git once its value changed: each is
+    new again."""
     with _SAVING:
-        saved = own.read_dict(file())
-        if saved is None and own.lexists(file()):
-            raise ValueProblem(f"{file()} can't be read, so what the team changed isn't kept")
-        d, real = saved or {}, os.path.realpath(root)
+        d, real = _to_save(), os.path.realpath(root)
         got = obj(d.get(real))
         was = obj(got.get("team"))
         if found is None:
@@ -296,22 +507,13 @@ def kind_set(saved: Mapping[str, object], paths: object) -> str | None:
 
 
 def set_kind(paths: List[str], kind: str | None) -> None:
-    """Treat as mine ("own") or as a team's ("team") saved under each of a project's folders, or taken out (None),
+    """This repo is: Mine ("own") or A team's ("team"), saved under each of a project's folders, or taken out (None),
     so the repo follows what Shabash works out again."""
     if kind is not None and kind not in KINDS:
         raise ValueProblem(f"not a kind of repo: {kind}")
     with _SAVING:
-        d = saved_all()
+        d = _to_save()
         for p in paths:
-            real = os.path.realpath(p)
-            was = d.get(real)
-            c: Dict[str, object] = dict(was) if isinstance(was, dict) else {}
-            if kind is None:
-                c.pop("kind", None)
-            else:
-                c["kind"] = kind
-            if c:
-                d[real] = c
-            else:  # nothing left for the folder: no entry, so near() still finds a folder above it
-                d.pop(real, None)
+            rest = {k: v for k, v in _entry(d, p).items() if k != "kind"}
+            _keep(d, p, rest if kind is None else {**rest, "kind": kind})
         _write(d)

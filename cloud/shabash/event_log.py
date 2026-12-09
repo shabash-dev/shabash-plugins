@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, base, kinds, own, reads  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, base, flags, kinds, own, reads  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -13,10 +13,10 @@ if TYPE_CHECKING:
     from session_types import Event
 
 
-def last_said(transcript: str) -> str | None:
+def last_said(transcript: str, why: str) -> str | None:
     """The last assistant message's text, from a Claude Code transcript or a Cursor one ({"role": "assistant",
     "message": {"content": [...]}}), with Cursor's [REDACTED] reasoning stand-ins taken out; None if there isn't one."""
-    chats = reads.at(os.path.dirname(transcript), "chat-tracking")  # the chat, named on its folder's line
+    chats = reads.at(os.path.dirname(transcript), why)  # the chat, named on its folder's line
     try:
         with chats.open_bytes(transcript) as fh:
             fh.seek(0, 2)
@@ -46,9 +46,9 @@ def last_said(transcript: str) -> str | None:
 NEEDS = re.compile(r"^[ \t>*_-]*NEEDS YOU:[*_]*[ \t]*(\S.*)$", re.M)
 
 
-def needs_line(transcript: str) -> str | None:
+def needs_line(transcript: str, why: str) -> str | None:
     """The last assistant message's 'NEEDS YOU: …' line, if the turn ended with one."""
-    chats = reads.at(os.path.dirname(transcript), "chat-tracking")  # the chat, named on its folder's line
+    chats = reads.at(os.path.dirname(transcript), why)  # the chat, named on its folder's line
     try:
         with chats.open_bytes(transcript) as fh:
             fh.seek(0, 2)
@@ -176,13 +176,32 @@ def terminal() -> str | None:
     return process()[0]
 
 
+def _chat_file(e: Event) -> tuple[str, str] | None:
+    """The transcript the event names and the reason it may be read by (flags.chat_why), else None."""
+    path, why = e.get("transcript_path"), flags.chat_why(agentio.profile(e).id)
+    return (path, why) if path and why else None
+
+
+def transcript_of(home: str, sid: str) -> str | None:
+    """The transcript the hooks last named for this chat (its lines in events.jsonl), or None."""
+    try:
+        with own.open_bytes(os.path.join(home, "events.jsonl")) as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None  # no events yet
+    for line in reversed(lines):
+        rec = _parsed(line) if sid.encode() in line else None
+        if rec and rec.get("sid") == sid and isinstance(rec.get("transcript"), str):
+            return str(rec["transcript"])
+    return None
+
+
 def last_message(e: Event) -> object:
     """The turn's last message: Claude Code and Codex hand it to the hook; Cursor and older Claude Codes only the
-    transcript."""
+    transcript, read where it may be (_chat_file)."""
     last = e.get("last_assistant_message")
-    if not isinstance(last, str) and not agentio.profile(e).stop_gives_last and e.get("transcript_path"):
-        return last_said(e["transcript_path"])
-    return last
+    chat = None if isinstance(last, str) or agentio.profile(e).stop_gives_last else _chat_file(e)
+    return last_said(*chat) if chat else last
 
 
 def _turn_end(e: Event) -> dict[str, str]:
@@ -190,11 +209,8 @@ def _turn_end(e: Event) -> dict[str, str]:
     {"said": its last line}, else {}."""
     last = last_message(e)
     m = NEEDS.search(last) if isinstance(last, str) else None
-    need = (
-        m.group(1).strip()[:240]
-        if m
-        else (needs_line(e["transcript_path"]) if e.get("transcript_path") and not isinstance(last, str) else None)
-    )
+    chat = None if isinstance(last, str) else _chat_file(e)
+    need = m.group(1).strip()[:240] if m else needs_line(*chat) if chat else None
     if need:
         return {"needs": need}
     if isinstance(last, str) and last.strip():  # no question, but a turn that ended: what Claude said last
@@ -250,28 +266,14 @@ def _record(e: Event, kind: str) -> dict[str, object]:
             rec["where"] = around
     if kind == "Stop":
         rec.update(_turn_end(e))
-        rec["event_id"] = os.urandom(8).hex()  # the app reads this turn's repo on GitHub once, by this ID (ghdue.py)
     return rec
 
 
 def log(home: str, rec: Mapping[str, object]) -> None:
-    """One line in ~/.shabash/events.jsonl, trimmed by size so it's rewritten rarely."""
-    base.append_lines(os.path.join(home, "events.jsonl"), [rec], _trim)
-
-
-def _trim(path: str) -> None:
-    """events.jsonl past 900 KB cut to its last 300 KB, keeping each still-running chat's latest stretch."""
-    try:
-        if own.getsize(path) > 900_000:
-            with own.open_bytes(path) as fh:
-                raw = fh.read()
-            cut = raw.rfind(b"\n", 0, len(raw) - 300_000) + 1
-            tail = raw[cut:]
-            with open(path + ".tmp", "wb") as fh:
-                fh.write(still_running(raw[:cut], tail) + tail)
-            os.replace(path + ".tmp", path)
-    except OSError:  # the line is written; trimming waits for the next one
-        pass
+    """One line in ~/.shabash/events.jsonl, with an ID of its own, by which the app takes a push or a turn's end once
+    (ghdue.py) and a cut of the log by size tells which lines it kept (base.append_lines)."""
+    line = {**rec, "event_id": os.urandom(8).hex()}
+    base.append_lines(os.path.join(home, "events.jsonl"), [line], still_running)
 
 
 def still_running(head: bytes, tail: bytes) -> bytes:
@@ -296,7 +298,7 @@ def still_running(head: bytes, tail: bytes) -> bytes:
         if isinstance(pid, int) and pid > 0:
             pids[sid] = pid
     return b"".join(
-        line + b"\n" for sid, lines in stretch.items() if sid in pids and _alive(pids[sid]) for line in lines
+        line + b"\n" for sid, lines in stretch.items() if sid in pids and alive(pids[sid]) for line in lines
     )
 
 
@@ -309,13 +311,14 @@ def _parsed(line: bytes) -> dict[str, object] | None:
     return rec if isinstance(rec, dict) else None
 
 
-def _alive(pid: int) -> bool:
-    """Whether a process with this pid runs now (signal 0 checks, sends nothing). A pid taken by another program since
-    reads as running here; live._from_procs counts the chat open only when ps shows an agent with that pid."""
+def alive(pid: int, mine: bool = False) -> bool:
+    """Whether a process with this pid runs now (signal 0 checks, sends nothing), mine: as this person. A pid taken by
+    another program since reads as running here; live._from_procs counts the chat open only when ps shows an agent with
+    that pid."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:  # running, as another user
-        return True
+        return not mine
     return True

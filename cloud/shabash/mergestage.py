@@ -1,4 +1,4 @@
-"""Whether Claude may merge this PR now, from the blocks the person added for its repo and the PR's stage (Robin,
+"""Whether Claude may merge this PR now, from the person's two choices for the repo and the PR's stage (Robin,
 27 Oct: "a user should be able to decide if claude is allowed to merge prs to feature branches as one setting, and
 then if claude is allowed to merge feature branches to main as another setting", and "shabash should decide if it's
 allowed based on the stage of the thread/pr").
@@ -6,17 +6,19 @@ allowed based on the stage of the thread/pr").
 A chat is one feature branch, its threads the PRs into it (checklist.chats). Each `gh pr merge` is one of these, by
 the PR's base and head as GitHub has them and the chat branches Shabash keeps, matched by name only as git names them:
 
-  kind     the PR                                   the person's choice (gitwho)      its stage, before Claude merges it
-  thread   into a chat's branch                     none: Claude merges it            the thread's list is finished, and
-                                                                                      the thread before it merged (after)
-  session  a chat's branch into the default branch  blocks.merges_main               every thread's list is finished, no
-                                                                                      PR into the branch is open, and the
-                                                                                      branch has all of the default's
-  main     anything else into the default branch    blocks.merges_main               (only its checks, as for every kind)
-  other    into any other branch                    not Shabash's to say: it goes on
+  kind     the PR                                   the person's choice  its stage, before Claude merges it
+  thread   into a chat's branch                     merge_feature        the thread's list is finished, and the thread
+                                                                         before it merged (after)
+  session  a chat's branch into the default branch  merge_main           every thread's list is finished, no PR into
+                                                                         the branch is open, and the branch has all of
+                                                                         the default's
+  main     anything else into the default branch    merge_main           (only its checks, as for every kind)
+  other    into any other branch                    merge_feature        none: it goes on
 
-Each is held only where the person added its block for the repo (blocks.py; Robin, 3 Dec: none until added): the
-person's choice under who-does-git, the stage under thread-order, a teammate's approval under teammate-approves; its
+The person picks each choice, Your agent or You, in Setup's Who merges? and on Repos → Workflow (Robin, 7 Dec), and a
+merge that's theirs is refused; blocks.agent_merges says whose each is, one nobody picked included. A push that
+lands the same work on the same branch is pushgate.py's. The stage is held
+only where the person added its block for the repo (blocks.py; Robin, 3 Dec: none until added): under thread-order, a teammate's approval under teammate-approves; its
 checks only under checks-before-merge (mergegate.hold). Where the folder isn't one Shabash knows, nothing is held here. What can't be read (the
 PR, the default branch) holds the merge with the reason: a stage not seen isn't a pass. before_tool.held reaches this
 through mergegate.hold for a command with `pr merge` in it."""
@@ -27,11 +29,11 @@ import json, os, time
 from typing import TYPE_CHECKING, Callable, Mapping
 
 import builton  # the open PRs a follow-up's order reads (LIST_MAX), and what its head is built on
-from mergegate import GhAnswer, gh_answer  # gh run once within the hook's time
+from mergegate import gh_answer  # gh run once within the hook's time
 
 if TYPE_CHECKING:
     from records import ListFile
-    from rulebook import Said  # a refusal and its rule
+    from rulebook import Said, Yes  # a refusal and its rule
     from session_types import Event, Place
 
 # (the status line's words, what Claude is told) for each hold on the person's choices
@@ -46,9 +48,9 @@ NO_DEFAULT = (
     "to make. Ask the person to check the repo's GitHub address in Shabash's Settings, then try again.",
 )
 REVIEW = (
-    "you keep merges into {base} for your review",
-    "The person keeps PRs into {into} for them to review and merge, so don't merge {named}: say it's "
-    "ready for their review and stop there.",
+    "you merge PRs into {base}",
+    "The person chose to merge PRs into {into} themselves, so don't {step}: say it's ready for them to review "
+    "and merge, and stop there.",
 )
 
 
@@ -57,23 +59,10 @@ def _said(words: tuple[str, str], **v: str) -> tuple[str, str]:
     return words[0].format(**v), words[1].format(**v)
 
 
-def kind(base: str, head: str, default: str | None, chat_branches: set[str]) -> str:
-    """Which merge this is (the table above), from the PR's base and head branches; "unknown" when the base isn't a
-    chat's branch and the default branch isn't known."""
-    if base in chat_branches:
-        return "thread"
-    if not default:
-        return "unknown"
-    if base != default:
-        return "other"
-    return "session" if head in chat_branches else "main"
-
-
 def gh_read(gh: str, argv: list[str], cwd: str | None, deadline: float) -> tuple[str | None, str]:
     """(gh's output, "") or (None, why it couldn't be read). Every read shares the hook's one deadline (monotonic
     seconds): Claude Code runs a command whose hook ran out of time, so a read past it holds the merge instead."""
-    left = deadline - time.monotonic()
-    a = gh_answer(gh, argv, cwd, left) if left > 0 else GhAnswer(failed="timeout")  # no time left: gh isn't run
+    a = gh_answer(gh, argv, cwd, deadline - time.monotonic())
     if a.failed:
         return None, a.why()
     if a.code:
@@ -89,18 +78,22 @@ def held(
     (also for a folder Shabash doesn't know, and a PR into a branch that's neither the default nor a chat's).
     deadline: when every GitHub read must have answered (gh_read). e, the hook's event: a merge into the default branch
     also waits for the person's checks before one (commitchecks.merge_held), read from the chat's transcript.
-    Each hold only where the person added its block for the repo (blocks.py; Robin, 3 Dec): the merge choices under
-    who-does-git, a thread's list and order and a chat's branch's threads under thread-order, a teammate's approval
-    under teammate-approves, the checks before a merge into the default branch under main-checks; with none of them
-    added, nothing is read."""
+    Held where the person merges that kind of PR themselves (blocks.agent_merges), and each other hold only where they
+    added its block for the repo (blocks.py; Robin, 3 Dec): a thread's list and order and a chat's branch's threads under thread-order, a teammate's approval
+    under teammate-approves, the checks before a merge into the default branch under main-checks; with no
+    merge theirs and none of them added, nothing is read (R-merge-choices' control)."""
     # chat_marks, chat_place: the prompt hook's parts
-    import blocks, chat_marks, chat_place, checklist, prmarks, sessiongate
+    import blocks, chat_marks, chat_place, checklist, prmarks, repotop, rulebook, sessiongate
 
     w = chat_place.repo_at(cwd, home) if cwd else None
-    on = {b for b in blocks.MERGE_STAGE if blocks.on(w[1], b)} if w else set()
-    if not w or not on:
+    chosen = repotop.choices(w[1] or "") if w else None
+    due = rulebook.Due(chosen) if chosen else None
+    # on with a merge that's the person's, or any block below: with none of them, nothing is read
+    yes = due.rule("R-merge-choices") if due else None
+    if not w or not chosen or not due or not yes:
         return None
     p = w[0]
+    order, ready, person = due.rule("R-merge-order"), due.rule("R-chat-branch-ready"), due.rule("R-merge-person")
     named = " ".join(args) or "this branch's PR"
     # the PR and the repo's open PRs (after's, for a thread's PR) at once, so the hook waits one answer for them, not
     # two: the open PRs are read for every merge here, as whether they're needed comes from the PR's own answer
@@ -113,18 +106,15 @@ def held(
         pr = json.loads(out or "")  # nothing read: as unreadable as an answer that isn't JSON
         base, head = pr["baseRefName"], pr["headRefName"]
     except (ValueError, KeyError, TypeError):
-        return _as("R-merge-choices", _said(UNREAD, named=named, why=why or "gh gave no answer"))
+        return _as(yes, _said(UNREAD, named=named, why=why or "gh gave no answer"))
     default = chat_place.default_of(p)
     chats = checklist.chats(p["key"])
-    k = kind(base, head, default, {r["branch"] for r in chats.values()})
+    k = sessiongate.kind(base, head, default, {r["branch"] for r in chats.values()})
     if k == "unknown":
-        return _as("R-merge-choices", _said(NO_DEFAULT, base=base))
-    if k == "other":
-        return None
-    # a merge into the default branch is the agent's only where the person lets it do every git step (blocks.LEVEL)
-    if k != "thread" and blocks.git_who(w[1]) not in (None, "all"):
-        return _as("R-merge-choices", _said(REVIEW, base=base, into=f"`{base}`", named=named))
-    if k == "thread" and "thread-order" not in on:
+        return _as(yes, _said(NO_DEFAULT, base=base))
+    if not blocks.agent_merges(chosen, into_main=k in ("session", "main")):
+        return _as(yes, _said(REVIEW, base=base, into=f"`{base}`", step=f"merge {named}"))
+    if k == "other" or k == "thread" and not order:
         return None
     if k == "thread":
         # the thread the PR's own stamp or ID line names (Robin, 29 Oct: by its own events), never its branch's link
@@ -135,7 +125,7 @@ def held(
 
             said = fixcheck.still_open(c)
             return _as(
-                "R-merge-choices",
+                yes,
                 (
                     "its thread's list isn't finished" if tid else "Shabash has no thread for it",
                     f"{named} is a thread's PR, and Claude merges it into the chat's branch once every step of its "
@@ -147,11 +137,11 @@ def held(
                     ),
                 ),
             )
-        return _as("R-merge-order", after(gh, cwd, deadline, p["key"], home, named, tid, c, pr, answers["open"]))
-    if k == "session" and "thread-order" in on:
+        return _as(order, after(gh, cwd, deadline, p["key"], home, named, tid, c, pr, answers["open"]))
+    if k == "session" and ready:
         rec = next(r for r in chats.values() if r["branch"] == head)
-        ready = _as(
-            "R-chat-branch-ready",
+        not_ready = _as(
+            ready,
             sessiongate.held(
                 lambda a: gh_read(gh, a, cwd, deadline),
                 named,
@@ -165,12 +155,11 @@ def held(
                 deadline,
             ),
         )
-        if ready:
-            return ready
-    person = _person(w, pr, named, base, lambda a: gh_read(gh, a, cwd, deadline)) if "teammate-approves" in on else None
-    return _as("R-merge-person", person) or (
-        _checks_first(e, cwd, named, default or "", head) if "main-checks" in on else None
-    )
+        if not_ready:
+            return not_ready
+    waits = _as(person, _person(w, pr, named, base, lambda a: gh_read(gh, a, cwd, deadline))) if person else None
+    main = due.rule("R-main-checks")
+    return waits or (_checks_first(main, e, cwd, named, default or "", head) if main else None)
 
 
 # what the one read of the PR asks: its branches, head and description, and for a PR into the default branch GitHub's
@@ -244,7 +233,9 @@ def _approval(pr: Mapping[str, object], read: Callable[[list[str]], tuple[str | 
     return [("approval", gates.WAITS["approval"])]
 
 
-def _checks_first(e: Event | None, cwd: str | None, named: str, default: str, head: str) -> tuple[str, Said] | None:
+def _checks_first(
+    yes: Yes, e: Event | None, cwd: str | None, named: str, default: str, head: str
+) -> tuple[str, Said] | None:
     """A merge into the default branch that every other hold let through: held while the chat hasn't passed the person's
     checks before one since its last change there (commitchecks.merge_held). Last, so the suite is never run for a
     merge the person's Settings keep, or one whose chat's branch isn't ready (the review of #1232). head, the PR's
@@ -253,15 +244,13 @@ def _checks_first(e: Event | None, cwd: str | None, named: str, default: str, he
         return None
     import commitchecks
 
-    not_passed = commitchecks.merge_held(e, cwd, named, default, head)
+    not_passed = commitchecks.merge_held(yes, e, cwd, named, default, head)
     return ("the checks before a merge into the default branch haven't passed", not_passed) if not_passed else None
 
 
-def _as(rule: str, got: tuple[str, str] | None) -> tuple[str, Said] | None:
-    """A hold's (status line, words) with its words carrying the rule they say (rulebook.held)."""
-    import rulebook
-
-    return (got[0], rulebook.held(rule, got[1])) if got else None
+def _as(yes: Yes | None, got: tuple[str, str] | None) -> tuple[str, Said] | None:
+    """A hold's (status line, words) with its words said for the rule that's on; None with either missing."""
+    return (got[0], yes.refuse(got[1])) if yes and got else None
 
 
 class GitSilent(Exception):

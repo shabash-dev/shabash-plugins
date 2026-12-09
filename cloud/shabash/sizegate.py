@@ -11,7 +11,7 @@ thread already reviewed (checklist.is_chat_branch).
 
 Nothing is held where the folder isn't one Shabash knows, the person hasn't added the pr-size block for the repo (blocks.py), or the size can't be counted (no
 such branch here): a count not seen holds nothing, as the note's own count does. Nor is a create whose folder is in a
-variable (`cd "$W"`), which can't be read from the text, one with --repo (another repo's branches), or one from a
+variable (`cd "$W"`), which can't be read from the text, or one from a
 fork's branch (--head owner:branch), which isn't on this Mac. before_tool.held runs this for a command that says
 `pr create`.
 
@@ -39,7 +39,7 @@ REASON_LINE = "Over the size: <why this work can't be split>"
 
 def held(e: Event, home: str) -> Said | None:
     """Why this `gh pr create` is refused for its size, or None."""
-    import blocks, chat_place, checklist, gates, rulebook, threadgate, tool_call
+    import chat_place, checklist, gates, repotop, rulebook, threadgate, tool_call
 
     cwd = e.get("cwd")
     cmd = tool_call.command(e)
@@ -49,8 +49,12 @@ def held(e: Event, home: str) -> Said | None:
     for k, m in enumerate(tool_call.PR_CMD.finditer(run)):
         d = tool_call.ran_in(run, m, cwd)
         w = chat_place.repo_at(d, home) if d else None
-        if not d or not w or tool_call.pr_flag(run, m, "--repo") or not blocks.on(w[1], "pr-size"):
-            continue  # a folder in a variable, one Shabash doesn't know, another repo's PR, or the block not added
+        if not d or not w:
+            continue  # a folder in a variable, or one Shabash doesn't know
+        due = rulebook.due(w[1])
+        size, current = due.rule("R-pr-size"), due.rule("R-pr-base-current")
+        if not size:
+            continue
         head = tool_call.pr_branch(run, m, w)
         default = chat_place.default_of(w[0])
         base = tool_call.pr_base(run, m) or default
@@ -59,24 +63,24 @@ def held(e: Event, home: str) -> Said | None:
         if base == default and checklist.is_chat_branch(w[0]["key"], head):
             continue
         n = gates.lines_into(d, base, head)
-        limit = gates.budget(gates.repo_rules(w[1]))
+        rules = gates.repo_rules(w[1])
+        limit = gates.budget(rules)
         if n is None or n <= limit:
             continue
         # a reason counts only in this create's own description, never in an echo before or after it
         words = _create_words(cmd, k)
-        text, unread = _body_file(words, d, w[1])
+        text, unread = _body_file(words, d, w[1], repotop.toplevel(d))
         if not passes(_body_given(words) + "\n" + text):
             # the count holds the default branch's own commits that the base lacks: brought up first, never split
             extra = gates.inflated(d, base, head, default) if default and base != default else None
-            if extra and default:
-                return rulebook.held(
-                    "R-pr-base-current",
+            if current and extra and default:
+                return current.refuse(
                     f"`{head}`'s PR is held for now: "
                     + gates.inflated_words(base, default, extra, n)
-                    + " Then try again.",
+                    + " Then try again."
                 )
-            return rulebook.held(
-                "R-pr-size", refused(head, base, n, limit) + (" " + unread_words(unread) if unread else "")
+            return size.refuse(
+                refused(head, base, n, *gates.budget_said(rules)) + (" " + unread_words(unread) if unread else "")
             )
     return None
 
@@ -104,13 +108,14 @@ def _create_words(cmd: str, k: int) -> list[str]:
 
 
 def _flag_value(words: list[str], flags: tuple[str, ...]) -> str | None:
-    """The value a create's words give one of flags (`--x v`, `-x v` or `--x=v`), the last one as gh takes it."""
+    """The value a create's words give one of flags (`--x v`, `--x=v`, `-x v` or `-xv`), the last one as gh takes it."""
     got = None
     for i, w in enumerate(words):
         if w in flags and i + 1 < len(words):
             got = words[i + 1]
         else:
-            got = next((w[len(f) + 1 :] for f in flags if f.startswith("--") and w.startswith(f + "=")), got)
+            joined = ((w, f + "=" if f.startswith("--") else f) for f in flags)
+            got = next((x[len(f) :] for x, f in joined if x.startswith(f)), got)
     return got
 
 
@@ -124,10 +129,10 @@ def _body_given(words: list[str]) -> str:
     return _flag_value(words, BODY_FLAGS) or ""
 
 
-def _body_file(words: list[str], d: str, top: str) -> tuple[str, str]:
+def _body_file(words: list[str], d: str, *tops: str) -> tuple[str, str]:
     """The text of the description file a create's words name (--body-file, -F), from the folder it runs in, only
-    inside the repo at top or the one Shabash wrote for a recorded thread's PR (threadfiles.pr_file, its own), and
-    the name it gave when it names one Shabash doesn't read: one outside the repo (trust rule 1: only the person's
+    inside the repo (tops: its folder, and the work copy the create runs in) or the one Shabash wrote for a recorded
+    thread's PR (threadfiles.pr_file, its own), and the name it gave when it names one Shabash doesn't read: one outside the repo (trust rule 1: only the person's
     ticked folder), stdin (`-`) or one in a variable. ("", "") when it names none or one that can't be read (gh says
     so itself); its words then can't be seen, and the size holds. Bytes that aren't text are left out, never an error
     that lets it through."""
@@ -140,7 +145,7 @@ def _body_file(words: list[str], d: str, top: str) -> tuple[str, str]:
         return "", given
     path = os.path.realpath(os.path.join(d, os.path.expanduser(given)))
     mine = threadfiles.pr_file(path)  # Shabash's own file, not the person's: no read of theirs to record
-    if not mine and not path.startswith(os.path.realpath(top) + os.sep):
+    if not mine and not any(path.startswith(os.path.realpath(t) + os.sep) for t in tops if t):
         return "", given  # only a file in the repo the PR is made in (trust rule 1: its ticked folder)
     try:
         if mine:
@@ -170,12 +175,12 @@ def passes(text: str) -> bool:
     return any(len(r.group(1).strip().strip("'\"").strip()) >= levers.SIZE_REASON_CHARS for r in REASON.finditer(text))
 
 
-def refused(head: str, base: str, n: int, limit: int) -> str:
-    """What Claude is told when a PR it opens is past the size."""
+def refused(head: str, base: str, n: int, limit: str, unread: str) -> str:
+    """What Claude is told when a PR it opens is past the size (limit and unread: gates.budget_said)."""
     import note_text
 
     return (
-        f"`{head}` is {n:,} changed lines against `{base}`, over the team's {limit} for one PR. Split what can be "
+        f"`{head}` is {n:,} changed lines against `{base}`, over {limit} for one PR.{unread} Split what can be "
         f"split into PRs under the size, each into `{base}`: keep the first part's steps on this task's list, "
         f"{note_text.FILE_REST}. Move the first part to a branch of its own from `{base}`, check it works and open its "
         f"PR. If it can't be split, add a line `{REASON_LINE}` to the PR's description, on a line of its own, and run "

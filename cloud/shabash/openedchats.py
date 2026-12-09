@@ -22,8 +22,8 @@ or its words.
                            (_saves_on; Robin, 22 Nov)
   saving(session)          whether a chat is one of those, asking or answered: its own words say its git steps
 
-Kept in ~/.shabash/opened-chats.json (sort-chats.json until 4 Nov, moved on first use). Standard library, flags and own
-only: the hooks carry a copy (mac/build.sh).
+Kept in ~/.shabash/opened-chats.json (sort-chats.json until 4 Nov, moved at the first save). Standard library, flags and
+own only: the hooks carry a copy (mac/build.sh).
 """
 
 from __future__ import annotations
@@ -54,18 +54,15 @@ KEEP_S = 30 * 86_400  # a token is dropped after this long, but for a chore's th
 
 
 def _file() -> str:
+    """Where the chats are kept now: the old file only until the first save (_save), as a look changes nothing."""
     path = os.path.join(flags.home(), "opened-chats.json")
+    # its name until 4 Nov, when every chat Shabash opens joined Sort's
     old = os.path.join(flags.home(), "sort-chats.json")
-    if not own.exists(path) and own.exists(old):  # its name until 4 Nov, when every chat Shabash opens joined Sort's
-        try:
-            os.replace(old, path)
-        except FileNotFoundError:
-            pass  # another hook moved it a moment ago: it's there now
-    return path
+    return old if not own.exists(path) and own.exists(old) else path
 
 
 def _load() -> OpenedChats:
-    d = base.json_file_object(lambda: own.open_text(_file()))  # _file() inside: a move it can't make reads as none
+    d = base.json_file_object(lambda: own.open_text(_file()))
     if d is None:  # none yet, or cut off: no chats of Shabash's known
         return {"tokens": {}, "sessions": {}, "saves": {}}
     tokens, sessions, saves = d.get("tokens"), d.get("sessions"), d.get("saves")
@@ -77,7 +74,13 @@ def _load() -> OpenedChats:
 
 
 def _save(d: OpenedChats) -> None:
-    own.write_json(_file(), d)
+    was, path = _file(), os.path.join(flags.home(), "opened-chats.json")
+    own.write_json(path, d)
+    if was != path:
+        try:
+            os.remove(was)
+        except FileNotFoundError:
+            pass  # another hook saved a moment ago
 
 
 def _is_chore(token: object) -> bool:
@@ -175,7 +178,13 @@ def _saves_on(kind: str, session: str, prompt: object) -> None:
       another prompt of Shabash's (a mark)    any       none      a new job, never their answer
       the person's prompt, no mark            answered  none      a second message: the turn moved on
 
-    A prompt of the person's while the agent is still on its ask (asked) leaves it asked. Every other chat has none."""
+    A prompt of the person's while the agent is still on its ask (asked) leaves it asked. A background task's notice or
+    another session's message, which Claude Code's prompt hook runs for too (asks.own_entry), is no one's answer and
+    leaves the state as it was. Every other chat has none."""
+    import asks
+
+    if kind == "UserPromptSubmit" and isinstance(prompt, str) and asks.own_entry(prompt):
+        return
     d = _load()
     was = d["saves"].get(session)
     if kind == "Stop":

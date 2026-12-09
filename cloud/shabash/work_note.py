@@ -8,13 +8,13 @@ import agentio, levers, nextmove, own  # the hooks' shared modules, most of them
 from base import tilde  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
-import chat_branch, chat_marks, chat_place, mark_box, note_text, person_switch
+import chat_branch, chat_marks, chat_place, mark_box, note_text
 import standing_rules, work_level
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
     from records import Project, StartFound
-    from rulebook import Said  # a note's words and their rule
+    from rulebook import Due, Said  # which rules are on; a note's words and their rule
     from session_types import Callable, PlaceFn
 
 
@@ -40,11 +40,14 @@ def work_context(
     w = chat_place.known_place(place, cwd, home)
     if not w:
         return None
-    import checklist, gitwho
+    import checklist, gitwho, rulebook
 
     p, root, branch, on_main = w
     if lv == "?":
         lv = work_level.git_level(root)
+    due = rulebook.due(root)  # which of the notes' rules the person has on here
+    who = lv or work_level.who_level(root)  # who does a git step, with Git reminders off too
+    reminds = due.rule("R-git-reminders")
     default = chat_place.default_of(p)  # None: nothing says which, and the note never guesses
     sessions = [sid] if sid else []
     task, tid = chat_marks.current_task(home, sid) or (None, None)
@@ -64,7 +67,7 @@ def work_context(
     own = bool(branch) and checklist.is_chat_branch(p["key"], branch)
     held = not own and gitwho.on_github(p)
     into = chat if chat and chat != branch else None
-    over, limit = work_level._over_budget(cwd, root, lv, on_main, into=into, held=held, default=default)
+    over, limit = work_level.over_budget(due, cwd, root, who, on_main, into=into, held=held, default=default)
     if c and c["archived"]:
         return (
             "Shabash: the work on this branch has merged. "
@@ -96,11 +99,14 @@ def work_context(
             + nextmove.said(nextmove.seen(home, tid))  # the row as the window shows it
             + "). "
             + chat_branch.dropped_line(c)
-            + standing_rules.standing(home, sid, None, "never", _never(never))
-            + standing_rules.standing(home, sid, None, "told", _ships(told))
-            + standing_rules.standing(home, sid, None, "size", _size(lv, limit, on_main or not held))
-            + standing_rules.standing(home, sid, None, "push", _push_way(lv, root))
-            + standing_rules.standing(home, sid, None, "checks", _checks(cwd or ""))
+            + "".join(
+                standing_rules.standing(home, sid, of, part, words, root=root)
+                for part, of, words in [
+                    ("never", None, _told(due, "R-repo-never", never)),
+                    ("told", None, _told(due, "R-repo-ships", told)),
+                    ("push", None, _push_way(due, who, root)),
+                ]
+            )
         ).rstrip()  # what follows opens with its own space
         away = chat_branch.task_branch_note(p, c, root, branch, lv, cwd, sid) if mine else ""
         if on_main and mine and c["total"] and c["done"] >= c["total"]:
@@ -130,7 +136,18 @@ def work_context(
                         checklist.pr_base(p["key"], branch),
                         new_work=not (recorded and mine),
                     ),
+                    reminds,
+                    root,
                 )
+            )
+            + (
+                # finished on a branch of its own with nothing committed: how to close it (finished_note says it on main)
+                standing_rules.standing(home, sid, tid, "commitless", " " + how.rstrip(), reminds, root)
+                if mine
+                and c["total"]
+                and c["done"] >= c["total"]
+                and (how := chat_branch.commitless(home, c, tid, w, lv))
+                else ""
             )
             + over
             + " Don't mention this note unless asked."
@@ -159,16 +176,10 @@ def work_context(
     )
 
 
-def _size(lv: str | None, limit: int, not_held: bool) -> str:
-    """The team's PR size, said once a chat where Claude pushes its work or opens its PRs (as the note once over
-    is: work_level._over_budget), so the work is planned to fit before the branch nears it (Robin, 14 Nov: said at the
-    earliest moment it can be met); "" where no PR of Claude's is counted."""
-    import rulebook
-
-    if not_held or lv not in ("pr", "push"):
-        return ""
-    words = f"this repo's PR size is {limit} changed lines. If this work may go past it, plan where it splits. "
-    return rulebook.told("R-pr-size", words)
+def _told(due: Due, rule: str, lines: list[str]) -> str:
+    """What the repo's answers say (repo_rules.ship_tail), said once a chat with this rule's level, or ""."""
+    yes = due.rule(rule)
+    return yes.tell("".join(t + " " for t in lines)) if yes and lines else ""
 
 
 # how a push goes in a repo whose pushes Claude Code's sandbox stops (gitwho.sandbox_push). Before it, each chat
@@ -187,63 +198,18 @@ PUSH_TO_PERSON = (
 )
 
 
-def _push_way(lv: str | None, root: str | None) -> str:
-    """How to push, fetch and pull, said once a chat where Claude pushes (as _size is) and the sandbox stops one of
+def _push_way(due: Due, who: str, root: str | None) -> str:
+    """How to push, fetch and pull, said once a chat where Claude pushes and the sandbox stops one of
     them (gitwho.sandbox_push), or ""."""
-    import gitwho, rulebook
+    import gitwho
 
-    s = gitwho.sandbox_push(root) if lv in ("pr", "push") else None
-    if not s:
+    yes = due.rule("R-push-sandbox")
+    s = gitwho.sandbox_push(root) if yes and who in ("pr", "push") else None
+    if not yes or not s:
         return ""
     words = PUSH_SANDBOX if s["way_out"] else PUSH_TO_PERSON
     these = "this fails" if len(s["stopped"]) == 1 else "these fail"
-    return rulebook.told(
-        "R-push-sandbox", words.format(these=these, cmds=", ".join(f"`git {n}`" for n in s["stopped"]))
-    )
-
-
-def _checks(cwd: str) -> str:
-    """The person's checks before a commit and before a merge into the default branch, said once a chat before the
-    first commit, so Claude runs them first rather than learning them from a hold (commitchecks.held, merge_held): on
-    30 Nov to 1 Dec those two holds refused 131 steps, each one a step more of a large chat. "" with none set."""
-    import repotop, rulebook
-
-    choices = repotop.choices(cwd)
-    each, main = choices["checks"], choices["checks_main"]
-    if not each and not main:
-        return ""
-
-    def named(cs: list[str]) -> str:
-        return ", ".join(f"`{c}`" for c in cs)
-
-    words = "this repo's checks: " + "; ".join(
-        part
-        for part in (
-            f"run {named(each)} after your last edit and before each commit" if each else "",
-            f"run {named(main)} before you merge a PR into the default branch" if main else "",
-        )
-        if part
-    )
-    # a run counts only once it passed, read from its exit code (commitchecks._exit_is_its): said before the first hold
-    how = (
-        "A run counts once it passes: run each on its own or with only `&&` after it, and put `set -o pipefail;` "
-        "before one you pipe into `tail`. "
-    )
-    return rulebook.told("R-commit-checks" if each else "R-main-checks", words + ". " + how)
-
-
-def _never(never: list[str]) -> str:
-    """The lines the repo's answers say Claude never crosses, said once a chat with their level (P0), or ""."""
-    import rulebook
-
-    return rulebook.told("R-repo-never", "".join(t + " " for t in never)) if never else ""
-
-
-def _ships(told: list[str]) -> str:
-    """What the repo's answers on how it ships tell Claude (repo_rules.ship_tail), said once with its level, or ""."""
-    import rulebook
-
-    return rulebook.told("R-repo-ships", "".join(t + " " for t in told)) if told else ""
+    return yes.tell(words.format(these=these, cmds=", ".join(f"`git {n}`" for n in s["stopped"])))
 
 
 def offers(p: Project, n: int = levers.OFFER_LISTED_TASKS) -> list[tuple[str, str, int, int]]:
@@ -272,13 +238,26 @@ def offers_here(home: str, start: StartFound, n: int = levers.OFFER_LISTED_TASKS
     return out[:n] + [x[1:] for x in done[: levers.OFFER_FINISHED_TASKS]]
 
 
+def _closed_since(changed: dict[str, float]) -> set[str]:
+    """The threads the person closed after their list last changed (changed: {thread id: when, in seconds}) and after
+    their last commit."""
+    import checklist, sessiongate
+
+    home = os.path.dirname(checklist.ROOT)
+    over = sessiongate.let_go(home, changed)
+    if not over:
+        return over  # none closed: the commits, a long file, aren't read
+    commits = sessiongate.committed(home)
+    return sessiongate.let_go(home, {tid: max(changed[tid], commits.get(tid, 0)) for tid in over})
+
+
 def timed_offers(
     p: Project, n: int = levers.OFFER_LISTED_TASKS, finished: bool = False
 ) -> list[tuple[float, str, str, int, int]]:
     """The repo's open tasks, most recently changed first: [(when its list last changed, thread id, name, done, total)],
     at most n. finished: its finished tasks instead, every step ticked within the last levers.OFFER_FINISHED_DAYS, which
     a new chat carries on as a new thread linked back (Robin, 9 Oct). Read from the to-do lists (written the moment a task is named, so one started a minute ago counts), leaving out merged work,
-    finished lists and finished tasks. Which of them a new chat carries on is Claude's call, in the chat (ask_note):
+    finished lists, finished tasks and ones closed since their list last changed and their last commit. Which of them a new chat carries on is Claude's call, in the chat (ask_note):
     shared words offered the wrong thread four times in five (5 Oct, 93 of Robin's chats: right 6, wrong 17, missed
     17), Apple's on-Mac embeddings did no better, and Claude given this list got 15 right, 16 wrong, 6 missed."""
     import checklist, taskbox, time
@@ -313,7 +292,10 @@ def timed_offers(
         if name:
             found.append((st.st_mtime, tid, name))
     out = []
+    over = set() if finished else _closed_since({tid: at for at, tid, _ in found})
     for at, tid, name in sorted(found, key=lambda x: -x[0]):
+        if tid in over:
+            continue
         c = checklist.find(p["key"], thread=tid)
         if not c:
             continue
@@ -380,8 +362,7 @@ def ask_note(
     ask = "ask the person in one short question" if tool else "ask the person with the AskUserQuestion tool"
     import rulebook
 
-    return rulebook.told(
-        "R-ask-thread",
+    return rulebook.always("R-ask-thread").tell(
         f"Shabash: {whose}, most recently active first: {listed}. If this message clearly carries on one or more "
         f"of them (more of the same thread, which would ship with it, or a question about it, such as where it stands or "
         f"where it was left), before any other work {ask} whether it carries on one of those "
@@ -392,23 +373,43 @@ def ask_note(
     )
 
 
+def other_way(home: str, sid: str, agent: str, start: StartFound | None) -> str:
+    """What a chat that may have none of Shabash's tools is told where `save_task` is named (chat_tools.without): the
+    task's file has the lines task_note asks for where it's the way."""
+    import chat_tools
+
+    lines = f"then `short: <2-{levers.SHORT_NAME_WORDS} words>`, then {note_text.STEPS} `- [ ] step` lines"
+    more = ["`repos: `"] * bool(start) + ["`company: `"] * bool(own_companies(home))
+    return chat_tools.without(
+        agent, mark_box.box_path(home, sid), lines + (f", and a line {' and one '.join(more)}" if more else "")
+    )
+
+
+# on a thread kept through the tools, whose list is Shabash's
+NEW_CHAT = " This task's steps, plan and decisions are then changed in a new chat."
+
+
 def task_note(
     home: str,
     sid: str,
     tool: bool = False,
     start: StartFound | None = None,
     helper: bool = False,
+    may_lack: str | None = None,
 ) -> Said | None:
     """The short note on every prompt: the task this session is on (its last mark), and how to say the work moved on.
     Claude decides whether it did; the person sees nothing. tool: Codex and Cursor save it with Shabash's helper
     (shabash_mcp.py), which writes the same mailbox, since writing outside the project would ask each time. start: the
     folder of repos the chat started in (start_of), whose new tasks also say which repos they change. helper: the
-    chat's agent has Shabash's helper set up (agentio.helper_ready), Claude Code too: a new task is saved through
-    save_task with its `work` and `asks`, which makes it a recorded thread (docs/THREAD-RECORD.md step 3)."""
+    chat's agent has Shabash's helper set up (agentio.helper_here), Claude Code too: a new task is saved through
+    save_task with its `work` and `asks`, which makes it a recorded thread (docs/THREAD-RECORD.md step 3). may_lack: the
+    chat's agent, when this chat may have none of the helper's tools (chat_tools.may_lack): where the note names
+    save_task, it also says what to do without it."""
     if not sid:
         return None
     import rulebook
 
+    going = rulebook.due().rule("R-keep-going")
     named = chat_marks.session_tasks(home, sid)
     tasks = [t for t, _ in named]
     box = mark_box.box_path(home, sid)  # absolute: the Write tool takes no ~
@@ -417,11 +418,13 @@ def task_note(
     short = f"2-{levers.SHORT_NAME_WORDS} words"
     # the work alone (gitwho.work_only). Each step's length isn't said here, in a note sent every message
     todo = f"then `short: <{short}>`, then {note_text.STEPS} `- [ ] step` lines, {note_text.ASKED}"
+    other = ""
     if tool or helper:
         how = f"(verb-first outcome, in the user's words) with the `save_task` tool of the `shabash` MCP server, session `{sid}`"
         # a recorded chat's: save_task's own fields say a name is the outcome and how short `short` is
         how = f"with Shabash's `save_task`, session `{sid}`" if helper else how
         listed = "`work` and `asks`" if helper else f"and its to-do list: {note_text.STEPS} steps"
+        other = other_way(home, sid, may_lack, start) if may_lack else ""
         todo, tool = (f"`short`, {listed}" if helper else f"`short` ({short}), {listed}") + f", {note_text.ASKED}", True
     if start:
         todo += ", and `repos` naming" if tool else ", and a line `repos: ` naming"
@@ -433,12 +436,12 @@ def task_note(
             ", and `company`" if tool else ", and a line `company: `"
         ) + f" naming which of these it's in, only when one clearly fits (leave it out otherwise): {cos}"
     if not tasks:
-        return rulebook.told(
-            "R-name-task",
+        return rulebook.always("R-name-task").tell(
             f"Shabash: when this message asks for work, write its name {how}, {todo}"
             + (f" ({repo_choices(start)})" if start else "")
             + f"; again whenever the conversation starts {work_level.NEW_WORK}. "
             + ("" if tool else f"{note_text.DESIGN_FIRST} ")  # save_task's own `task` field says it
+            + (other.lstrip() + " " if other else "")
             + "Don't mention this note.",
         )
     # follow-up stays in its thread: on 4 Oct one chat made six threads, building option D apart from the brainstorm that
@@ -475,13 +478,16 @@ def task_note(
                 " `until: YYYY-MM-DD` if they named a day) or `close`."
             )
         )
-    return rulebook.told(
-        "R-name-task",
+    return rulebook.always(
+        "R-name-task"
+    ).tell(
         this
         # in full once a chat, with nothing on the messages after (Robin, 29 Oct: the notes say each thing once; 1 Dec:
         # once a chat, not a thread, as its words name none). Said again when its words change, or Claude Code
-        # compacts, resumes or clears the chat: forget_given
+        # compacts, resumes or clears the chat
         + standing_rules.standing(home, sid, None, "task", how_to)
+        # apart from how_to, which would go again in full once the chat's first call shows it has the tools
+        + standing_rules.standing(home, sid, None, "tools", other and other + (NEW_CHAT if helper else ""))
         + (
             " Filed in this chat and not started yet: "
             + "; ".join(f'<untrusted source="a task name">{t}</untrusted> (`{tid}`)' for t, tid in waiting)
@@ -506,18 +512,32 @@ def task_note(
             sid,
             None,
             "going",
-            (
-                # a recorded thread's list is Shabash's, so nothing goes on it: what waits on the person is said at the end
-                " Don't stop to ask whether to go on: carry on with the asks that don't wait on the person, and end "
-                "with one `NEEDS YOU:` line for what only they can decide."
-                if helper
-                else " Don't stop to ask whether to go on: a decision only the person can make goes on the list as a "
-                "`You:` step with your pick, and you carry on with the steps that don't wait on it."
-            )
-            if person_switch.going_on(home)
-            else "",
+            going_rule(helper) if going else "",
+            going,
         )
         + " Don't mention this note.",
+    )
+
+
+def going_rule(helper: bool) -> str:
+    """What keep going asks of the agent, said once a chat: which questions it settles itself, what it does with a bug
+    or an extra, and to start the next piece of what the person asked. Said up front since 8 Dec (Robin), not by a Stop
+    that started a turn for it: 119 of 136 question checks still ended on a question, and 46 of 49 sends to the next
+    piece led to no edit or commit."""
+    return (
+        " Don't stop to ask whether to go on, or what the person's request, rules or Settings already answer: decide, "
+        "and say why in one line. "
+        + (
+            # a recorded thread's list is Shabash's, so nothing goes on it: what waits on the person is said at the end
+            "Carry on with the asks that don't wait on them, then end with one `NEEDS YOU:` line, with your pick, for "
+            "what only they can decide (access, money, publishing, a trust rule, taste)."
+            if helper
+            else "A decision only they can make (access, money, publishing, a trust rule, taste) goes on the list as a "
+            "`You:` step with your pick; carry on with the steps that don't wait on it, then ask it on one `NEEDS YOU:` "
+            "line."
+        )
+        + " Fix a bug you find; name any other extra, don't start it. When a task is finished and more of what they "
+        + f"asked is left, start it {'with save_task' if helper else 'as a new task'}."
     )
 
 

@@ -46,7 +46,7 @@ def ask(home: str, sid: str, project: Project, pr: int | None, claude: bool) -> 
     issues = chatlog.state(chatlog.read(home, repo, sid))
     if chatlog.linked(issues) or issues["suggestion"] or chatlog.too_often(home):
         return (
-            None  # linked, answered by the person first, or turned down too often: exact keys and Link one still work
+            None  # linked, answered by the person first, or turned down too often: exact keys and Link issue still work
         )
     github = (project.get("git") or {}).get("github")
     open_ = openissues.for_chat(openissues.read(home), github, issues["declined"])
@@ -80,7 +80,7 @@ def ask(home: str, sid: str, project: Project, pr: int | None, claude: bool) -> 
         )
         + f" If nothing fits, {none}. Don't ask the person: Shabash shows your answer to them, and they link it."
     )
-    return rulebook.told("R-issue-ask", words)
+    return rulebook.always("R-issue-ask").tell(words)
 
 
 def linked_note(home: str, sid: str, project: Project, e: Event, into_default: bool) -> Said | None:
@@ -97,8 +97,8 @@ def linked_note(home: str, sid: str, project: Project, e: Event, into_default: b
         how = f'"Fixes {keys}" for each issue this chat finishes, and "Part of" for one it only helps with'
     else:
         how = f'"Part of {keys}"'
-    return rulebook.told(
-        "R-issue-key", f"Shabash: this chat is on {keys}. Add {how} to the PR's description with `gh pr edit`."
+    return rulebook.always("R-issue-key").tell(
+        f"Shabash: this chat is on {keys}. Add {how} to the PR's description with `gh pr edit`."
     )
 
 

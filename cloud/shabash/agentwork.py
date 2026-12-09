@@ -15,7 +15,8 @@ session_id, the agent's agent_id, and as cwd the agent's own folder, on its own 
 - The chat's Stop (left): each agent whose last line is a stop (a start after it is the agent resumed, working
   again), on a branch of its own, whose last commit is in no thread's branch yet, nor in the chat's branch or the
   default branch they merge on into, by commit, so a deleted or renamed branch never hides work, and work merged on
-  asks for nothing. Which thread it's for is the chat's to say, not Shabash's: the thread the chat was on when it sent
+  asks for nothing. Work rebased on the way is matched by its change, and work seen there is written down as
+  landed, so a squash merge that deletes its branch doesn't bring it back. Which thread it's for is the chat's to say, not Shabash's: the thread the chat was on when it sent
   the agent can be another's (8 Nov: a builder sent for the flags thread was written down under the chat-fix thread,
   and the chat asked to merge it there). Work on a given branch, or on a branch linked to a thread when it stopped,
   is that branch's thread's, and asks the chat for nothing.
@@ -27,12 +28,13 @@ from __future__ import annotations
 
 import datetime, json, os
 
-import agentio, base, flags, own
+import agentio, base, flags, own, reads
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from records import Project
     from session_types import Event
-    from typing import Mapping, TypedDict
+    from typing import Iterable, Mapping, TypedDict
 
     class Left(TypedDict, total=False):
         """A finished agent's work on no thread's branch (left): its stop line's agent, head, branch and uncommitted,
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
         head: str
         branch: str
         uncommitted: bool
+        commits: list[str]  # what its own commits are counted from: where it was sent from, and any that landed
         root: str
         folder: str
         targets: list[str]
@@ -84,19 +87,27 @@ def on_own(start: Mapping[str, object]) -> bool:
     return start["on"] == "own" if "on" in start else _own_folder(start.get("folder"), start.get("agent"))
 
 
+def _commits(root: str, project: Project | None = None) -> bool:
+    """Whether the person's settings, as they are now, have a chat's agents commit in this repo: not with Git reminders
+    off, nor where the person does git themselves (whogate.py)."""
+    import work_level
+
+    return work_level.git_level(root, project) not in (None, "hand")
+
+
 def started(e: Event, home: str) -> str | None:
     """SubagentStart: the agent, the thread its chat is on now, and where it starts, written down; and how to work for
     that thread, said to the agent before its first step (Robin, 25 Oct: Shabash "should guide the correct engineering
     decisions"), or None."""
     import checklist
-    import chat_marks, chat_place, work_level  # the prompt hook's parts (session_event.py), imported, never handed in
+    import chat_marks, chat_place  # the prompt hook's parts (session_event.py), imported, never handed in
 
     sid, agent, folder = agentio.session_id(e), e.get("agent_id"), e.get("cwd")
     tasks = chat_marks.session_tasks(home, sid) if sid and agent and folder else []
     tid = tasks[-1][1] if tasks else None
     w = chat_place.place_or_copy(str(folder), None, home) if tid else None  # tid: only for a folder
-    if not w or work_level.git_level(w[1], w[0]) in (None, "hand"):
-        return None  # the git standard off, or the person does git: no agent is told to commit (whogate.py)
+    if not w or not _commits(w[1], w[0]):
+        return None
     code, head = _git(str(folder), "rev-parse", "HEAD")  # the agent's own checkout's HEAD, never the repo folder's
     own_folder = _own_folder(folder, agent)
     # a given branch counts for the thread it's linked to, by the index's link (none: no thread's)
@@ -143,8 +154,8 @@ def started(e: Event, home: str) -> str | None:
 
 
 def finished(e: Event, home: str) -> str | None:
-    """SubagentStop: why the agent is held back (changes in a folder of its own it never committed), once; else its
-    branch and last commit are written down and None."""
+    """SubagentStop: why the agent is held back (changes in a folder of its own it never committed), once, while the
+    person's settings still ask it to commit; else its branch and last commit are written down and None."""
     sid, agent = agentio.session_id(e), str(e.get("agent_id") or "")
     start = next((m for m in records(home, sid) if m.get("event") == "start" and m.get("agent") == agent), None)
     if not start:
@@ -153,7 +164,7 @@ def finished(e: Event, home: str) -> str | None:
     # in a folder shared with its chat, uncommitted changes may be the chat's: never the agent's to commit
     own_folder = _own_folder(folder, agent)
     code, dirty = _git(folder, "status", "--porcelain") if own_folder else (0, "")
-    if code == 0 and dirty and not e.get("stop_hook_active"):
+    if code == 0 and dirty and not e.get("stop_hook_active") and _commits(str(start["root"])):
         return (
             "your changes in this folder aren't committed, and the chat that sent you brings your commits onto its "
             "thread's branch. Commit them here (`git add` the files, then `git commit`), and finish. Don't push."
@@ -185,20 +196,109 @@ def _onward(home: str, start: Mapping[str, object]) -> set[str]:
     return {b for b in (chat, default) if b}
 
 
-def _brought_in(root: str, head: str, into: set[str], mine: set[str]) -> bool:
-    """Whether a branch named in into (the repo's threads' branches and where they merge on) holds head: here, or as
-    any remote last showed it (a fork's parent's main is the upstream remote's). Agents' own branches (mine) never
-    count, even when a commit linked one to a thread."""
-    code, out = _git(root, "for-each-ref", "--contains", head, "--format=%(refname)", "refs/heads", "refs/remotes")
-    if code:
-        return False  # git can't say (a commit gone, a slow git): left, as it's said to be
-    for ref in out.splitlines():
+def _refs(root: str) -> list[str]:
+    """Every branch here, and as each remote last showed it, as git names it (refs/heads/x, refs/remotes/origin/x); none
+    when git can't say."""
+    code, out = _git(root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+    return [] if code else out.splitlines()
+
+
+def _named(refs: Iterable[str], names: set[str]) -> list[str]:
+    """The refs that are a branch in names, here or on any remote (a fork's parent's main is the upstream remote's). A
+    branch's name is its ID, in git's refs and in the index's `branch:<name>` links."""
+    out = []
+    for ref in refs:
         kind, _, rest = ref.removeprefix("refs/").partition("/")
-        name = rest if kind == "heads" else rest.partition("/")[2]
-        # not a shortcut: a branch's name is its ID, in git's refs and in the index's `branch:<name>` links
-        if name in into and name not in mine:
-            return True
+        if (rest if kind == "heads" else rest.partition("/")[2]) in names:
+            out.append(ref)
+    return sorted(out)
+
+
+def _brought_in(root: str, head: str, into: set[str]) -> bool:
+    """Whether a branch in into (the repo's threads' branches and where they merge on) holds head."""
+    code, out = _git(root, "for-each-ref", "--contains", head, "--format=%(refname)", "refs/heads", "refs/remotes")
+    return not code and bool(_named(out.splitlines(), into))  # git can't say (a commit gone, a slow git): left
+
+
+def _changes(root: str, commits: list[str]) -> dict[str, bytes] | None:
+    """{commit: its change}, byte for byte (a blank last line, line endings, a file that isn't UTF-8) but for the line
+    numbers and file IDs a copy elsewhere has of its own; None when git can't say."""
+    import subprocess
+
+    how = ("--no-walk=unsorted", "--format=%x00%H", "-p", "--binary", "--no-color", "--no-ext-diff", "--no-textconv")
+    try:
+        argv = [flags.program("git"), "-C", root, "log", *how, *commits]
+        r = reads.run_process(argv, "chat-tracking", capture_output=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):  # git can't say: not known to be a copy
+        return None
+    if r.returncode:
+        return None
+    asked = {b"\0" + c.encode(): c for c in commits}
+    got: dict[str, list[bytes]] = {}
+    lines: list[bytes] = []
+    for x in r.stdout.split(b"\n"):
+        if x in asked:
+            lines = got[asked[x]] = []
+        elif not x.startswith(b"index "):
+            lines.append(b"@@" if x.startswith(b"@@ ") else x)
+    # git leaves an empty line between commits; a blank line of a file's has its +, - or space
+    return {c: b"\n".join(change).strip(b"\n") for c, change in got.items()}
+
+
+def _copied_in(root: str, head: str, since: list[str], near: list[str]) -> bool:
+    """Whether one ref of near has a copy of every commit the agent made (head's, but for since's), as a rebase or a
+    cherry-pick leaves them. Git's patch IDs find the copies and leave out whitespace, so each is then compared
+    byte for byte (_changes). A merge commit has no copy. near is only the chat's own threads' branches and where they
+    merge on, since git compares with each."""
+    skip = [f"^{c}" for c in since]
+    for ref in near:
+        code, out = _git(root, "rev-list", "--cherry-mark", "--left-right", f"{ref}...{head}", *skip)
+        if code or any(x.startswith(">") for x in out.splitlines()):
+            continue  # a commit of the agent's with no copy there
+        same = [x[1:] for x in out.splitlines() if x.startswith("=")]
+        code, out = _git(root, "rev-list", head, f"^{ref}", *skip)
+        mine = set(out.splitlines())
+        changes = _changes(root, same) if same and not code else None
+        if changes and mine:
+            theirs = {change for c, change in changes.items() if c not in mine}
+            if all(changes.get(c) in theirs for c in mine):
+                return True
     return False
+
+
+def clashes_in(folder: str, work: Left) -> bool:
+    """Whether files are stopped on conflicts in this checkout over this agent's work: the commit being merged is the
+    agent's last or its branch's, or a clashing file's version being brought in is one the agent's own commits wrote,
+    or a file they deleted. Matched by git's IDs, so it's the same for a merge, a squash, a cherry-pick or a patch, and
+    for a file the thread's branch has renamed, and not true of anyone else's stopped there. The agent's own commits are its last one's, and its branch's as it is
+    now (rebased since), but for those already on a branch they go into: main's, when the agent merged main."""
+    if not work.get("commits"):
+        return False
+    code, out = _git(folder, "ls-files", "-u")
+    if code or not out:
+        return False
+    brought: dict[str, str] = {}  # each clashing file: the version being brought in, "" when that side deleted it
+    for line in out.splitlines():
+        (_, blob, stage), path = line.split("\t")[0].split(), line.partition("\t")[2]
+        brought[path] = blob if stage == "3" else brought.get(path, "")
+    root = str(work["root"])
+    into = _named(_refs(root), set(work.get("targets") or []))
+    tips = [str(work["head"]), *([f"refs/heads/{work['branch']}"] if work.get("branch") else [])]
+    code, merging = _git(folder, "rev-parse", "--verify", "-q", "MERGE_HEAD")
+    if not code and any(_git(root, "rev-parse", "--verify", "-q", t) == (0, merging) for t in tips):
+        return True
+    # -c: of a merge the agent made, only the files it settled itself
+    code, out = _git(
+        root, "log", "-c", "--raw", "--no-abbrev", "--no-renames", "--format=", *tips, "--not", *work["commits"], *into
+    )
+    if code:
+        return False
+    wrote = set[str]()  # each version they wrote, and the path of each file they deleted
+    for line in filter(None, out.splitlines()):
+        facts, _, path = line.partition("\t")
+        blob = facts.split()[-2]
+        wrote.add(blob if blob.strip("0") else path)
+    return any((blob or path) in wrote for path, blob in brought.items())
 
 
 def _agents_own(home: str) -> set[str]:
@@ -222,11 +322,15 @@ def left(home: str, sid: str) -> list[Left]:
     """Each finished agent of this chat on a branch of its own whose work is on no thread's branch: {agent, its own
     branch, head, root, folder, uncommitted, targets (the branches its work can be merged into)}. Matched by commit: its last commit is in one of the repo's threads'
     branches, or in a branch they merge into (_onward), where it stays once the thread's PR merged and its branch was
-    deleted; or it made none, and it's done. A squash merge writes new commits, so its work is still said to be left.
+    deleted; or a branch of the chat's own threads, or where they merge on, has a copy of each of its commits
+    (_copied_in); or it made none, and it's done. Work seen landed is written down by its commit, once, and is never
+    looked for again: what happens to that branch after (a squash merge, a rebase, a merge undone) is its thread's, and
+    git may hold no commit of it to find. Work whose commits were changed on the way before any Stop saw them land is
+    still said to be left.
     An agent still working (its last line a start: sent again after it stopped) isn't judged yet. An agent on a given
     branch, or stopped on a thread's branch, isn't either: its commits are that branch's thread's (on_own). A thread's
     branch is one the index links to a thread that no agent worked on in a folder of its own (_agents_own)."""
-    import checklist
+    import chat_marks, checklist
 
     recs = records(home, sid)
     starts = {m["agent"]: m for m in recs if m.get("event") == "start"}
@@ -240,6 +344,8 @@ def left(home: str, sid: str) -> list[Left]:
     # each agent by its last line: a stop is where it finished (an earlier one's uncommitted changes or head say
     # nothing about what it left), a start after it means it's working again
     last = {m.get("agent"): m for m in recs if m.get("event") in ("start", "stop")}
+    landed = {(m.get("agent"), m.get("head")) for m in recs if m.get("event") == "landed"}
+    ours = {t for _, t in chat_marks.session_tasks(home, sid)}  # the threads this chat has been on
     threads: dict[str, dict[str, str]] = {}  # each repo's threads' branches, from one read of its index
     out: list[Left] = []
     for m in last.values():
@@ -255,14 +361,24 @@ def left(home: str, sid: str) -> list[Left]:
         head = base.maybe_text(m.get("head"))
         made = bool(head) and head != sent_from.get(m["agent"])
         # its last commit is on a thread's branch, or where they merge on: the chat's branch, the default branch
-        into = {*threads[repo], *_onward(home, s)}
+        onward = _onward(home, s)
+        into = {*threads[repo], *onward} - agents
         root = str(s["root"])
-        if made and _brought_in(root, str(head), into, agents):
-            made = False
+        was = base.maybe_text(sent_from.get(m["agent"]))
+        # what its commits are counted from: where it was sent from, and any it made before that landed
+        since = [c for c in (was, *sorted(str(h) for a, h in landed if a == m["agent"] and h != head)) if c]
+        made = made and (m["agent"], head) not in landed
+        if made:
+            near = {b for b, t in threads[repo].items() if t in ours or t == s.get("thread")} | (onward - agents)
+            if _brought_in(root, str(head), into) or _copied_in(root, str(head), since, _named(_refs(root), near)):
+                _write(home, {"event": "landed", "sid": sid, "agent": m["agent"], "head": head})
+                made = False
         if made or m.get("uncommitted"):
             x: Left = {"agent": str(m["agent"]), "root": root, "folder": str(s["folder"]), "targets": sorted(into)}
             if head:
                 x["head"] = head
+            if made:
+                x["commits"] = since
             if m.get("uncommitted"):
                 x["uncommitted"] = True
             # its branch while it's still there; once deleted, the work is named by its commit

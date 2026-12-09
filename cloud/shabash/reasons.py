@@ -66,9 +66,8 @@ class Kind:
 
 ACCESS = "Settings → Access"
 CONNECTIONS = "Settings → Connections"  # GitHub, Linear, Jira, GitHub Issues and the cloud (22 Nov)
-WORK = "Settings → Your work"  # where your work lives, your repos and the plans Not started reads (22 Nov)
+WORK = "Settings → Repos and plans"  # your repos, the thread groups and the plans Not started reads (22 Nov)
 AGENT_SETTINGS = "Settings → Coding agents"
-OWN_SETTINGS = "Settings → Git and checks"  # what Claude does without asking you (Robin, 4 Nov)
 TICKED = f"the Project folders you ticked in {ACCESS}"
 HISTORY = "your coding history switches"
 HOOKS = f"Shabash's hooks, which you added in Setup or {ACCESS}"
@@ -94,15 +93,19 @@ REASONS = {
     "github": Reason("your PRs, checks, main branches and forks on GitHub", f"the GitHub switch in {CONNECTIONS}"),
     "gh-sign-in": Reason("signing gh in to GitHub", f"{PRESSED} Sign in to GitHub"),
     "watch": Reason("watching your repos for changes", TICKED, standing=True),
-    "playbooks": Reason("your skills, commands and rules", f"{HISTORY} and {TICKED}"),
-    "plans": Reason("your plan files", f"the Plans for Not started you picked in {WORK}"),
+    "playbooks": Reason(
+        "your skills, commands and rules", f"the Claude Code history switch (for your own) and {TICKED}"
+    ),
+    "plans": Reason("your plan files", f"the Plan files you picked in {WORK}"),
     "team": Reason("what your team shared", TICKED),
-    "how-it-ships": Reason("how each repo ships", TICKED),
-    "work-brief": Reason("what Claude is told for a job", f"{PRESSED} Continue or Start"),
-    "start-work": Reason("opening your work in Claude Code", f"{PRESSED} Continue or Start"),
+    "how-it-ships": Reason("each repo's PR, test and deploy rules", TICKED),
+    "work-brief": Reason("what Claude is told for a job", f"{PRESSED} a button that sends your agent a job"),
+    "start-work": Reason("opening your work in Claude Code", f"{PRESSED} a button that sends your agent a job"),
     "setup": Reason("what's on this Mac, for Setup", "the Setup steps you said yes to"),
     "chat-tracking": Reason("following what your chats do", HOOKS),
-    "git-guidance": Reason("how far Claude takes git", f"the How your agent finishes its work rows in {OWN_SETTINGS}"),
+    "git-guidance": Reason(
+        "how far Claude takes git", "the Your agent may menu and the two merge rows on Repos → Workflow"
+    ),
     "cited-docs": Reason(
         "whether docs you added changed since your agent copied them, and whether each docs folder your team's "
         "repo lists is there",
@@ -113,8 +116,10 @@ REASONS = {
         "and its changed lines when you click it",
         f"{PRESSED} Tidy up",
     ),
-    "rules-map": Reason("where your rules for Claude belong", "the Your agents' docs card on Threads, or Settings"),
-    "pr-receipt": Reason("the receipt in your PR", f"the PR receipts setting in {OWN_SETTINGS}"),
+    "rules-map": Reason(
+        "where your rules for Claude belong", "the Agent instruction files card on Threads, or Settings"
+    ),
+    "pr-receipt": Reason("the checks listed in your PR", "the List checks in PR descriptions setting in Workflow → PR"),
     "design-checks": Reason(
         "the checks on Claude's fixes and plans, each helper a plan says it reuses, looked for by name in the repo, and "
         "the names of the repo's files, so the lines your agent writes for you name none",
@@ -141,7 +146,7 @@ REASONS = {
         "counts, through your own codex",
         "the Codex cloud tasks row in Settings → Connections",
     ),
-    "editor": Reason("opening your work in your editor", f"{PRESSED} Continue"),
+    "editor": Reason("opening your work in your editor", f"{PRESSED} Chat"),
     "policy": Reason("your company's settings for Shabash", "your company's settings for Shabash, which always apply"),
     "issues": Reason(
         "the GitHub issues assigned to you, and the others in their milestones or under their parent issues",
@@ -150,7 +155,7 @@ REASONS = {
     "running": Reason("which of your coding agents are running", f"{HISTORY} in {ACCESS}"),
     "hooks": Reason("Shabash's hooks and commands in your coding agents", HOOKS),
     "windows": Reason(
-        "opening, bringing forward and closing your work's windows", f"{PRESSED} Continue, Done or a thread's window"
+        "opening, bringing forward and closing your work's windows", f"{PRESSED} Chat, Done or a thread's window"
     ),
     "where-you-work": Reason("where you run Claude Code", f"the Open Claude Code in setting in {AGENT_SETTINGS}"),
     "schedules": Reason("what runs on a schedule in your projects", TICKED),

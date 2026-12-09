@@ -112,15 +112,17 @@ def _md(names: list[str]) -> list[str]:
 def team_pages(setup: str) -> dict[str, str]:
     """The team setup's guide pages, {name: text}: Markdown files in its `.shabash/team/guide/`, never through a link
     and none over PAGE_BYTES. {} when it has none."""
-    import reads
+    import flags, reads
 
     at = reads.at(os.path.join(setup, TEAM_GUIDE), "team")
+    if flags.held(at.path):
+        return {}  # the person's own, not to be opened now
     if not at.isdir():
         at.looked()
         return {}
     out = {}
     for n in _md(at.listdir()):
-        if at.islink(n) or not at.isfile(n) or at.getsize(n) > PAGE_BYTES:
+        if at.islink(n) or flags.held(os.path.join(at.path, n)) or not at.isfile(n) or at.getsize(n) > PAGE_BYTES:
             continue  # never through a link, and nothing that isn't a small text file
         with at.open_text(n, encoding="utf-8", errors="replace") as fh:
             out[n] = fh.read()
@@ -216,9 +218,9 @@ NAMED_BY_PATH = ("review.md", "tests.md", "git.md", "docs.md")  # git.md: its to
 # the top of git.md, above Shabash's style lines or a team's or person's own: route tasks by independence and dependency;
 # the merge method isn't in it until a squash-merged thread is seen to land (thread 80cc89d8d4f36db6)
 GIT_SHAPE = (
-    "# Git\n\nShabash builds your threads from these, and its holds keep them, whatever the rest of this page says:\n"
+    "# Git\n\nShabash builds your threads from these, whatever the rest of this page says:\n"
     "- Choose each task's PR route by scope: independent work can go to the default branch; coordinated work stays on the chat's feature branch.\n"
-    "- How far your agent takes git (merges, a PR left for review, a push, a commit or none) is set in Settings → Git and checks → How your agent finishes its work.\n\n"
+    "- How far your agent takes git (merges, a PR left for review, a push, a commit or none) is set on Repos → Workflow: Your agent may, under Push, and who merges, under Merge.\n\n"
 )
 
 

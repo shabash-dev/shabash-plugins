@@ -21,7 +21,7 @@ DEFAULT_CHECKS = [
     {
         "id": "ship",
         "name": "Ready to ship",
-        "prompt": "Get the current work ready for review. Check the diff size and split it into smaller, reviewable pieces if it is large. Make sure nothing debug-only, commented-out or secret is left in. Write a clear PR description: what changed, why, how it was tested, and what reviewers should look at first.",
+        "prompt": "Get the current work ready for review. Make sure nothing debug-only, commented-out or secret is left in. Write a clear PR description: what changed, why, how it was tested, and what reviewers should look at first.",
     },
     {
         "id": "docs",
@@ -29,3 +29,9 @@ DEFAULT_CHECKS = [
         "prompt": "Check that the README and setup docs match how this project actually works today: install, run, test, deploy and configuration. Fix anything out of date and keep it short.",
     },
 ]
+
+# what one of these said before, by its id: a run of those words is still a run of it, and a saved copy nobody edited says
+# today's (yourchecks.wordings, yourchecks.current). Until 8 Dec "ship" asked for a smaller diff with the PR size block off
+EARLIER = {
+    "ship": "Get the current work ready for review. Check the diff size and split it into smaller, reviewable pieces if it is large. Make sure nothing debug-only, commented-out or secret is left in. Write a clear PR description: what changed, why, how it was tested, and what reviewers should look at first.",
+}

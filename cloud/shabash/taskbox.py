@@ -132,7 +132,7 @@ def parked(text: object) -> tuple[str, str]:
 
 
 def parse(text: object) -> TookMark | None:
-    """{"task", "short"?, "id"?, "prev_did"?, "follows"?, "later"?, "ignored"?, "after"?, "park"?, "until"?, "repos"?, "owner"?, "company"?, "route"?, "scope"?, "todo"?} from what an agent
+    """{"task", "short"?, "id"?, "prev_did"?, "follows"?, "later"?, "ignored"?, "after"?, "park"?, "until"?, "repos"?, "owner"?, "company"?, "route"?, "scope"?, "way"?, "todo"?} from what an agent
     wrote to its mailbox, in that order, or None when it names no task. "follows": the finished task this new one carries on, by its id (the hook
     keeps it only when it is the session's last task). "later": a line `up next`, work asked for to do after the
     current task: its own thread from the message that asked, and the chat goes back to its task (Robin, 7 Oct: a
@@ -147,7 +147,7 @@ def parse(text: object) -> TookMark | None:
     `until: 2026-11-12`, the day before which it isn't offered. "short": a line `short: Sending limits`, the task's name
     in a few words for rows, pills and the status line (Robin, 16 Oct); without one, they show the full name. "ignored": a
     line `ignored`, the work only changes files git ignores (Robin, 13 Nov): its row gets no branch or PR; False for a
-    line `not ignored`, which takes that back."""
+    line `not ignored`, which takes that back. "way": the line save_task adds to the note it writes (TOOL_LINE)."""
     import kinds, levers  # beside this file in the hooks, and top-level modules in the engine
 
     todo: list[dict[str, str | bool]] = []
@@ -189,11 +189,14 @@ def parse(text: object) -> TookMark | None:
     words = {own_word(x) for x in str(text or "").splitlines()[1:]}
     ignored = True if "ignored" in words else False if "not ignored" in words else None
     note = _note(task, said, later, ignored, text, day, repos, route)
+    if TOOL_LINE in str(text or "").splitlines()[1:]:
+        note["way"] = "tool"
     if todo:
         note["todo"] = todo
     return note
 
 
+TOOL_LINE = "way: tool"  # in a note Shabash's save_task wrote, never the agent itself (shabash_mcp.save_task)
 # the `key: words` lines parse reads as plain words, each key with its most characters ("short": levers.SHORT_NAME_CHARS)
 _PLAIN_LINES = {"did": 160, "owner": 60, "scope": 240, "company": 60, "short": 0}
 _ID_LINES = ("id", "follows")  # the lines that name a thread by its ID

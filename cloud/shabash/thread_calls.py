@@ -248,7 +248,7 @@ REUSES_ASKED = "reuses-asked"  # ~/.shabash/reuses-asked/<session>: the plans al
 
 
 def reuses_said(home: str, sid: str, tid: str, cwd: str) -> str:
-    """After save_plan, with Plan checks on: the helpers the thread's saved plan names in its `reuses` that no tracked
+    """After save_plan, with Plan before coding on: the helpers the thread's saved plan names in its `reuses` that no tracked
     file of the chat's repo defines (judgment.not_in_repo, one `git grep` by name in a folder the person ticked),
     said once a session per plan (its line's number); "" when each is there,
     the plan names none, or it was looked for already. Nothing found is kept or sent."""
@@ -311,17 +311,17 @@ def save(call: str, home: str, sid: str, tid: str, agent: str, args: Mapping[str
 def asks_saved(ids: list[str], work: object, later: bool) -> str:
     """What save_task answers once its lines are in the log, after the task's name: the IDs its asks have, in a run
     (`R1 to R3`) when they are one, and the call to make next: a question's answers, else each ask's start, and for a
-    change the size past which its plan comes first (levers.PLAN_LINES; Robin, 2 Dec). later: filed for later, so
+    change, with Plan before coding on, the size past which its plan comes first (levers.PLAN_LINES; Robin, 2 Dec). later: filed for later, so
     its start waits."""
     run = [threadlog.number(i, "R") or 0 for i in ids]
     span = (
         f"{ids[0]} to {ids[-1]}" if len(ids) > 1 and run == list(range(run[0], run[0] + len(run))) else ", ".join(ids)
     )
-    import levers
+    import levers, rulebook
 
     each = "each" if len(ids) > 1 else "it"
     then = f"Answer {each} with add_decision" if work == "question" else f"Call start_ask for {each}"
-    if work == "change" and not later:
+    if work == "change" and not later and rulebook.Due().rule("R-plan-first"):
         then += f"; a change past {levers.PLAN_LINES} lines needs save_plan first"
     then = "Call start_ask once this chat takes it up" if later else then
     return f"Ask{'' if len(ids) == 1 else 's'} {span}. {then}."

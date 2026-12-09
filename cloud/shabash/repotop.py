@@ -1,11 +1,12 @@
 """Which repo a folder Claude works in belongs to, for the hook before a tool runs (before_tool.py) and the checks
 before a commit (commitchecks.py): its top folder, and the person's own choices for it (repochoices.py), kept under
-its main checkout whichever checkout of it Claude is in. Nothing is looked at in a folder the person didn't tick."""
+its main checkout whichever checkout of it Claude is in. Nothing is looked at in a folder the person didn't tick, but
+for a work copy of a repo they did, which that repo's blocks hold wherever it is (whose_chat.takes)."""
 
 from __future__ import annotations
 
 
-import flags, gitplace, repochoices  # the hooks' shared modules, most of them copies of the engine's
+import flags, gitplace, repochoices, whose_chat  # the hooks' shared modules, most of them copies of the engine's
 
 WHY = "before_tool"  # what each look here is recorded under (reads.REASONS)
 
@@ -13,10 +14,11 @@ _TOP: dict[str, str] = {}
 
 
 def toplevel(d: str) -> str:
-    """The repo folder d is in, as git names it (symlinks resolved), or "" for a folder the person didn't tick or one in
-    no repo: found by looking for .git up the tree (gitplace), and git asked only when that doesn't settle it."""
-    if not flags.ticked(d or ".", WHY):
-        return ""  # a folder the person didn't tick: nothing in it is looked at
+    """The repo folder d is in, as git names it (symlinks resolved), or "" for a folder that isn't a ticked repo's
+    (whose_chat.takes) or one in no repo: found by looking for .git up the tree (gitplace), and git asked only when that
+    doesn't settle it."""
+    if not whose_chat.takes(d or ".", WHY):
+        return ""  # no ticked repo's: nothing in it is looked at
     if d not in _TOP:
         place = gitplace.find(d or ".", WHY)
         _TOP[d] = place[0] if place else _git_top(d)
@@ -31,10 +33,15 @@ def _git_top(d: str) -> str:
 
 def choices(cwd: str) -> repochoices.Choices:
     """The person's own choices for the repo cwd is in (repochoices.py), whichever checkout of it Claude is working in:
-    kept under its main checkout, where Settings saves them; for a folder in no checkout, under it or a folder above."""
+    kept under its main checkout, where Settings saves them; for a ticked folder in no checkout, under it or a folder
+    above, and for a work copy git can't place, under its repo. A folder the person didn't tick has none, whatever was
+    saved while it was ticked; with a settings file that doesn't read, nobody can say it isn't ticked, so what was saved
+    still holds."""
     if not cwd:
         return repochoices.get("")  # no folder named: the defaults
     top = toplevel(cwd)
     if not top:
-        return repochoices.near(cwd)
+        if flags.ticked(cwd, WHY) or flags.settings_broken():
+            return repochoices.near(cwd)
+        return repochoices.get(whose_chat.copy_of(cwd) or "")
     return repochoices.get(gitplace.main_checkout(top, WHY, lambda d: flags.ticked(d, WHY)))

@@ -37,13 +37,23 @@ if TYPE_CHECKING:
     # where an answer came from: saved by the person, read from the old key a choice replaced, a default (a team
     # repo's own where it differs), the team's .shabash/rules.json, the repo's choices on this Mac, Claude Code's
     # permissions capping it, or not followed here (in the cloud, for this agent)
-    Source = Literal["person", "old key", "default", "team default", "team file", "repo", "permissions", "not here"]
+    Source = Literal[
+        "person",
+        "old key",
+        "default",
+        "team default",
+        "team file",
+        "team file unread",
+        "repo",
+        "permissions",
+        "not here",
+    ]
 
     class Merges(TypedDict):
-        """Whether Claude merges a chat's branch into main (main), whether that one ends in a PR left for review
-        (review), and whether its end is known (gitwho.merges_chosen). A thread's PR into its chat's branch Claude always
-        merges: only a block holds it."""
+        """Whether Claude merges a thread's PR into its chat's branch (thread) and a chat's branch into main (main),
+        whether that one ends in a PR left for review (review), and whether its end is known (gitwho.merges_chosen)."""
 
+        thread: bool
         main: bool
         review: bool
         known: bool
@@ -54,15 +64,14 @@ if TYPE_CHECKING:
         too). In the cloud, what it doesn't follow is None, said "not here" (resolve)."""
 
         git_standards: bool
-        merge_waits: bool
         repo_rules: bool | None
         design_checks: bool | None
         pr_receipts: bool | None
         keep_going: bool
-        checklist_notes: bool
         pr_review: bool | None
         git_who: str | None
         bring_in: str
+        thread_prs: str | None
         checks: list[str] | None
         checks_main: list[str] | None
         pr_lines: int
@@ -128,15 +137,13 @@ CHOICES: dict[str, Choice] = {
     c["key"]: c
     for c in (
         _switch("git_standards", False, False, "sealed"),
-        # held on the Mac and in the cloud by the block checks-before-merge alone
-        _switch("merge_waits", False, True, "sealed"),
         _switch("repo_rules", False, True),
         _switch("design_checks", False, True, "sealed"),  # the cloud asks for the spec and plan (Robin, 27 Nov)
         _switch("pr_receipts", False, True),
         _switch("keep_going", True, True, "sealed"),
-        # the checklist notes: on unless turned off (flags.chosen); the cloud answers a compaction by it (Robin, 2 Dec)
-        _switch("checklist_notes", True, True, "sealed"),
         _choice("bring_in", kinds.BRING_IN_CHOICES, "merge", "merge", "sealed"),
+        # each thread's PR into its chat's feature branch, or into main: the cloud makes no chat branch either way
+        _choice("thread_prs", kinds.THREAD_PR_CHOICES, "feature", "feature"),
         # a repo's commit checks: none until the person sets them (None)
         _repo("checks", "repo-choices", "repo", None, "sealed"),
         _repo("checks_main", "repo-choices", "repo", None, "sealed"),
@@ -218,14 +225,36 @@ def git_level(
     return gitwho.who_level(root, c)
 
 
+def told_level(
+    root: str | None,
+    team: bool | None = None,
+    c: RepoChoicesRepo | None = None,
+) -> GitLevel | None:
+    """How far Shabash's own words take the agent in git in the repo at root, for a job, a send or a note that says who
+    commits, pushes, opens the PR and merges: git_level with Git reminders on. With them off, the same level where the
+    person added who-does-git for the repo (their team's, once they use it), else None. Who merges never gives one:
+    Setup saves an answer for every repo, so it says whose a merge is (blocks.no_merge), not to take work that far.
+    Where Claude Code's settings deny a commit, "hand" with no level said too: the words never ask for a step the
+    person's own permissions refuse (trust rule 5)."""
+    import blocks, gitwho, repochoices
+
+    lv = git_level(root, team=team, c=c)[0]
+    if lv is not None:
+        return lv
+    c = repochoices.get(root) if c is None else c
+    if blocks.who_of(c):
+        return gitwho.who_level(root, c)[0]
+    return "hand" if gitwho.perm_level(gitwho.perms(root)) == "hand" else None
+
+
 def merges(project: Mapping[str, object] | None = None) -> tuple[Merges, Source]:
-    """Whether Claude merges a PR into the default branch, or leaves it for review, by the repo's blocks
-    (gitwho.merges_chosen, blocks.merges_main), and where the answer came from. Known once a project is given; with
+    """Whether Claude merges a thread's PR into its chat's branch, and one into the default branch or leaves it for
+    review, as the person chose for the repo (gitwho.merges_chosen), and where the answer came from. Known once a project is given; with
     none (a job's text: srv_job.work_prompt), not known, and the hooks, which know the repo, say it."""
     import gitwho
 
     m = gitwho.merges_chosen(project)
-    got: Merges = {"main": m["main"], "review": m["review"], "known": m["known"]}
+    got: Merges = {"thread": m["thread"], "main": m["main"], "review": m["review"], "known": m["known"]}
     return got, "repo" if project is not None else "default"
 
 
@@ -283,12 +312,14 @@ def resolve(
     rules = gates.repo_rules(root)
     lines = gates.budget(rules)
     # the team file's number where budget took it (it differs from the default); one that says the default, or
-    # isn't a whole number, is the default
-    src["pr_lines"] = "team file" if lines != gates.budget({}) else "default"
+    # isn't a whole number, is the default. With a file that can't be read the default holds too, and isn't what the
+    # team has (gates.budget_said)
+    unread = bool(rules.get("_unreadable"))
+    src["pr_lines"] = "team file unread" if unread else "team file" if lines != gates.budget({}) else "default"
     src["checks"] = "repo" if repo["checks"] else "default"
     src["checks_main"] = "repo" if repo["checks_main"] else "default"
     # Claude's review: the repo's review-first block (blocks.py), held in Claude Code only
-    waits, review = is_on("merge_waits"), agent == "claude" and "review-first" in repo["blocks"]
+    review = agent == "claude" and "review-first" in repo["blocks"]
     src["pr_review"] = "not here" if agent != "claude" else "repo" if "review-first" in repo["blocks"] else "default"
     if cloud:  # the cloud follows what the Mac sealed and the repo's file only (cloud_hook.mjs)
         for k in [k for k, c in CHOICES.items() if c["cloud"] == "none"]:
@@ -296,15 +327,14 @@ def resolve(
     mac = not cloud
     return {
         "git_standards": is_on("git_standards"),
-        "merge_waits": waits,
         "repo_rules": is_on("repo_rules") if mac else None,
         "design_checks": is_on("design_checks"),
         "pr_receipts": gates.receipts_written(root, is_on("pr_receipts")) if mac else None,
         "keep_going": is_on("keep_going"),
-        "checklist_notes": is_on("checklist_notes"),
         "pr_review": review,
         "git_who": blocks.who_of(repo),
         "bring_in": word("bring_in"),
+        "thread_prs": word("thread_prs") if mac else None,
         "checks": repo["checks"],
         "checks_main": repo["checks_main"],
         "pr_lines": lines,

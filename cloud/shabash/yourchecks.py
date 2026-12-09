@@ -23,6 +23,8 @@ def state(saved: object) -> dict[str, object]:
     or isn't an object (cut off or edited by hand), or one holding only what Shabash keeps beside them
     (srv_checks.link_once's "linked"), so the defaults stay this version's until you save a check of your own."""
     if holds_checks(saved):
+        for c in base.listed(saved["checks"]):
+            current(c)
         return saved
     from checks import DEFAULT_CHECKS
 
@@ -38,6 +40,28 @@ def holds_checks(saved: object) -> TypeGuard[dict[str, object]]:
     """Whether checks.json as read holds checks of your own: an object with "checks". One without (no file, or only
     link_once's record) is the defaults, here and wherever the file is named (srv_work.post_open_file)."""
     return isinstance(saved, dict) and "checks" in saved
+
+
+def current(c: object) -> None:
+    """One of your saved checks, put in this version's words when it's a default kept exactly as an earlier version said
+    it (checks.EARLIER): checks.json copies every default once you save any check. One you edited stays yours."""
+    from checks import DEFAULT_CHECKS, EARLIER
+
+    if isinstance(c, dict):
+        for d in DEFAULT_CHECKS:
+            if c.get("id") == d["id"] and d["id"] in EARLIER and c.get("prompt") == EARLIER[d["id"]]:
+                c["prompt"] = d["prompt"]
+
+
+def wordings(prompt: object) -> list[str]:
+    """Every text whose run counts for a check with this prompt: its own, and for one that's a default's, now or before
+    (checks.EARLIER), the other too. None for a prompt that isn't text."""
+    from checks import DEFAULT_CHECKS, EARLIER
+
+    if not isinstance(prompt, str):
+        return []
+    said = [(d["prompt"], EARLIER[d["id"]]) for d in DEFAULT_CHECKS if d["id"] in EARLIER]
+    return next((list(both) for both in said if prompt in both), [prompt])
 
 
 def your_checks(st: Mapping[str, object]) -> list[dict[str, object]]:

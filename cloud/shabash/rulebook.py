@@ -1,5 +1,5 @@
 """Every rule Shabash gives a coding agent, as one record each: how strict it is (its level), the moments it applies
-at, the person's switch it runs under, and where its words live today (Robin, 14 Nov). A hold, a note and a guide page
+at, the one control the person turns it on with, and where its words live today (Robin, 14 Nov). A hold, a note and a guide page
 read the same rule, so they can't disagree about it: on 14 Nov the 400-line PR size was said three ways in three places,
 first said to Claude Code once its branch was already over, and worded like a safety rule ("Only the person can let one
 PR past the size… Never ask them for it").
@@ -9,18 +9,36 @@ PR past the size… Never ask them for it").
   P2  the craft: said at the moment the work touches it, never held, never sends the agent back at a turn's end
 
 The higher level wins; a team can only make a rule stricter (repo_rules works the same way); the person's own words in
-the chat beat a P1 or P2 rule, never a P0. A level says how strict a rule is once it runs; the person's switch (flags)
-says whether it runs at all. A Status is a fact the notes report (a list's path, how many steps are done), not a rule.
+the chat beat a P1 or P2 rule, never a P0. A level says how strict a rule is once it runs; its control says whether it
+runs at all. A Status is a fact the notes report (a list's path, how many steps are done), not a rule.
 
-Each hold's refusal and each note carries its rule (held, told: a Said) and opens with its level (tag; Robin, 14 Nov:
-the agent reads how strict a rule is before it reads the order).
+Whether a rule is on is decided here and nowhere else (Robin, 8 Dec: "my check for PR size is off in shabash. so shabash
+should not be instructing my agents to have PR size limits?"). Rule.control names what the person turns it on with:
+
+  block:<id>    a block added for the repo (blocks.IDS)
+  switch:<key>  a switch in Settings or on Workflow (choices.CHOICES)
+  pick:merges   a merge is the person's in the repo (blocks.person_merges)
+  always        nothing turns it off
+
+  due(folder).rule(id)    the rule's Yes where its control is on for the repo folder is in, else None
+  Due(choices).rule(id)   the same from the repo's choices (repochoices.get), for the engine
+  always(id)              the Yes of a rule nothing turns off; raises for one with a control
+  Yes.tell, Yes.refuse    its words to the agent (a Said): only a Yes makes them
+
+So a number or a command kept for a rule can't say it: the words need the Yes, and only the control gives one. A
+refusal and a note ask the same control, so a step is never held for what no note could have said. Each opens with its
+level (tag; Robin, 14 Nov: the agent reads how strict a rule is before it reads the order).
 `source` names where each rule's words live now. Imports only the standard library, kinds and agents (where each
-agent's hooks carry a note at an event it lacks), like the hook modules it sits beside."""
+agent's hooks carry a note at an event it lacks) until a rule is asked for; the hooks carry a copy (mac/build.sh)."""
 
 from __future__ import annotations
 
 import agents  # where each agent's hooks carry a note at an event it lacks
 from kinds import AGENTS  # the agents Shabash works with, in their one home
+
+TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
+if TYPE_CHECKING:
+    from typing import Mapping
 
 LEVELS: tuple[str, ...] = ("P0", "P1", "P2")  # strictest first: a rule earlier here wins over one later
 
@@ -72,17 +90,20 @@ class _Frozen:
             object.__setattr__(self, name, value)
 
 
+ALWAYS = "always"  # the control of a rule nothing turns off
+
+
 class Rule(_Frozen):
     """One rule."""
 
-    __slots__ = ("id", "level", "moments", "says", "source", "held_by", "switch", "agents")
+    __slots__ = ("id", "level", "moments", "says", "source", "held_by", "control", "agents")
     id: str
     level: str
     moments: tuple[str, ...]
     says: str
     source: str
     held_by: str
-    switch: str
+    control: tuple[str, ...]
     agents: tuple[str, ...]
 
     def __init__(
@@ -93,11 +114,11 @@ class Rule(_Frozen):
         says: str,  # the rule in a few plain words (its full words: source)
         source: str,  # "module:NAME" where its words live today (a hook module, else a top-level one)
         held_by: str = "",  # the module whose held() refuses a step for it, if any
-        switch: str = "",  # the person's choice in Settings it runs under (choices.CHOICES), "" when nothing turns it off
+        control: tuple[str, ...] = (ALWAYS,),  # what turns it on (the module's doc); on when any of them is
         agents: tuple[str, ...] = AGENTS,  # the agents it's for
     ) -> None:
         self._set(id=id, level=level, moments=moments, says=says, source=source)
-        self._set(held_by=held_by, switch=switch, agents=agents)
+        self._set(held_by=held_by, control=control, agents=agents)
 
 
 class Status(_Frozen):
@@ -112,66 +133,70 @@ class Status(_Frozen):
         self._set(id=id, says=says, source=source)
 
 
-# One rule a line: id | level | moments | where its words live | the module that holds it | its switch | its agents
+# One rule a line: id | level | moments | where its words live | the module that holds it | its control | its agents
 # (all, or those it's for: claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads (rows()).
 TABLE = """
-R-settings-files | P0 | chat_start command | chatlock:REFUSED | chatlock | - | all | A chat Shabash opened never opens Claude Code's settings files
-R-docs-copy | P0 | command | chatlock:COPY_ONLY | chatlock | - | all | A chat that copies docs writes only the copy
-R-own-files | P0 | command | before_tool:_choices_change | before_tool | - | all | Shabash's config is the person's
-R-chat-records | P0 | command | before_tool:_choices_change | before_tool | - | all | The person's chat records stay
-R-force-push | P0 | command | historygate:PUSH_REFUSED | historygate | - | all | No force-push: merge
-R-rebase-pushed | P0 | command | historygate:REBASE_REFUSED | historygate | - | all | No rebase of pushed work
-R-bring-in-choice | P0 | command | historygate:CHOSEN | historygate | git_standards | all | Merge or Rebase, as the person chose
-R-merge-checks | P0 | command | mergegate:hold | mergegate | merge_waits | all | A PR merges once its checks pass
-R-merge-admin | P0 | command | mergegate:ADMIN_REFUSED | mergegate | - | all | No merge past GitHub's rules with --admin
-R-merge-routes | P0 | command | mergeroutes:REFUSED | mergeroutes | - | all | Merges and PRs go through gh
-R-who-does-git | P0 | chat_start command | whogate:WHO | whogate | git_standards | all | Who does git, as the person chose
-R-merge-choices | P0 | command | mergestage:held | mergestage | - | all | Merges only where the person allows
-R-commit-checks | P0 | command | commitchecks:held | commitchecks | - | claude,codex,copilot,goose,opencode | The person's checks pass before a commit
-R-main-checks | P0 | command | commitchecks:merge_held | commitchecks | - | claude,codex,copilot,goose,opencode | The person's checks pass before a merge into main
-R-cloud-list | P0 | chat_start | cloudinbox:HOOK_FILE | - | - | claude | A cloud session's list stays outside the repo
-R-repo-never | P0 | list_made | repo_rules:never_told | - | repo_rules | all | A repo's own never answers
-E11 | P0 | file_edited command | standards:RULES | keygate | - | all | Keys stay out of code and logs
-R-pr-size | P1 | list_made plan_written diff_grows command | sizegate:refused | sizegate | git_standards | all | A PR is about the team's size; split what can be split
-R-push-sandbox | P1 | list_made | work_note:PUSH_SANDBOX | - | git_standards | claude | A push the sandbox stops runs with it off, the key left hidden
-R-pr-base-current | P1 | command | gates:inflated_words | sizegate | git_standards | all | A PR's count is its own work: bring its base up first
-R-one-branch | P1 | list_made agent_starts command | threadgate:held | threadgate | git_standards | all | One thread is one branch and one PR
-R-agent-commits | P1 | agent_starts agent_stops command | agentwork:started | threadgate | git_standards | claude | An agent commits in its folder; its chat merges it
-R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | - | all | A recorded thread's list, spec and plan are written by Shabash
-R-plan-first | P1 | command | before_tool:_plan_first | before_tool | design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
-R-step-first | P1 | command | before_tool:_step_first | before_tool | design_checks | all | Each commit lands under a started step
-R-merge-order | P1 | command | mergestage:after | mergestage | - | all | A follow-up PR merges after the one it builds on
-R-chat-branch-ready | P1 | command | sessiongate:held | sessiongate | - | all | A chat's branch merges once its threads are in
-R-merge-person | P0 | command | gates:WAITS | mergestage | - | all | A PR into main waits for a person only when it needs one
-R-pr-review | P1 | command review | mergegate:review_ask | mergegate | - | claude | A PR has its review part
-R-name-task | P1 | prompt | work_note:task_note | - | - | all | Work is named as a task with a list
-R-ask-thread | P1 | prompt | work_note:ask_note | - | - | all | Ask which thread a message carries on
-R-read-guides | P1 | prompt | prompt_note:repos_part | - | - | all | Read each repo's guides first
-R-no-git | P1 | prompt | prompt_note:nogit_part | - | git_standards | all | A folder without git: offer git and a private GitHub repo
-R-thread-commands | P1 | command_typed | thread_cmd:note | - | - | all | The thread commands' steps
-R-done-said | P1 | prompt | prompt_note:done_part | - | - | all | When the person says it's done
-R-fix-cause | P1 | prompt step_ticked | fixcheck:fix_note | - | design_checks | all | See a bug's cause before fixing
-R-repo-ships | P1 | list_made file_edited | repo_rules:ship_tail | - | repo_rules | all | How this repo ships
-R-branch-current | P1 | list_made step_ticked turn_ends | gitwho:keep_current_now | - | git_standards | all | Merge the base in
-R-notes-back | P1 | turn_ends | notes_left:at_stop | - | checklist_notes | all | A note the turn went past is sent back once
-R-stop-jobs | P1 | step_ticked turn_ends | cleanup_ask:clean_up | - | - | all | Stop what you started
-R-merge-agents | P1 | turn_ends | stop_sends:merge_agents | - | git_standards | claude | Agents' work joins the thread
-R-asks-done | P1 | turn_ends | design_checks:asks_at_stop | - | keep_going | all | Each thing asked was done
-R-keep-going | P1 | turn_ends | stop_sends:keep_going | - | keep_going | all | Carry on with the list
-R-work-copies | P1 | merged | gitwho:AFTER_MERGE | - | git_standards | all | Remove a merged branch's work copies and the branch
-R-pr-receipt | P1 | pushed | pr_receipt:main | - | pr_receipts | all | PRs carry Shabash's receipt
-R-issue-key | P1 | pushed | issuenote:linked_note | - | checklist_notes | all | A linked chat's PRs name its issue
-R-checks-change | P1 | pushed turn_ends | checks_note:_told | - | checklist_notes | all | Do the thread's and the repo's checks in this chat
-R-checks-release | P1 | tagged | checks_note:_told | - | checklist_notes | all | Do the release checks at the tag
-R-issue-ask | P2 | pushed | issuenote:ask | - | checklist_notes | all | A chat's agent suggests its issue
-R-day-chat | P1 | prompt | day_start:moving_on_note | - | - | claude | Start of day answers its questions
-R-early-commit | P1 | pushed | after_tool:early | - | - | all | Commit once the list's steps are done
-R-record-true | P1 | pushed | thread_moments:after_commit | - | - | all | A thread's record says what was built
-R-migration-applied | P1 | file_edited turn_ends | after_tool:migration_moment | - | repo_rules | all | Apply a migration with it
-R-new-shortcuts | P1 | command | qualitygate:held | qualitygate | design_checks | all | A commit adds no known shortcut
-R-waits-end | P2 | command | fixcheck:wait_note | - | design_checks | all | A background wait has a limit
-R-compact-keeps | P1 | compacting | compact_note:ALWAYS | - | checklist_notes | claude | A compaction keeps each thread's files and the person's decisions
-R-lean-chat | P2 | prompt | prompt_note:lookups_part | - | - | all | Broad searches and screenshot checks in a subagent, short tool output
+R-settings-files | P0 | chat_start command | chatlock:REFUSED | chatlock | always | all | A chat Shabash opened never opens Claude Code's settings files
+R-docs-copy | P0 | command | chatlock:COPY_ONLY | chatlock | always | all | A chat that copies docs writes only the copy
+R-own-files | P0 | command | before_tool:_choices_change | before_tool | always | all | Shabash's config is the person's
+R-chat-records | P0 | command | before_tool:_choices_change | before_tool | always | all | The person's chat records stay
+R-force-push | P0 | command | historygate:PUSH_REFUSED | historygate | block:no-force-push | all | No force-push: merge
+R-rebase-pushed | P0 | command | historygate:REBASE_REFUSED | historygate | block:no-force-push | all | No rebase of pushed work
+R-bring-in-choice | P0 | command | historygate:CHOSEN | historygate | block:merge-or-rebase | all | Merge or Rebase, as the person chose
+R-merge-checks | P0 | command | mergegate:hold | mergegate | block:checks-before-merge | all | A PR merges once its checks pass
+R-merge-admin | P0 | command | mergegate:ADMIN_REFUSED | mergegate | block:checks-before-merge | all | No merge past GitHub's rules with --admin
+R-merge-routes | P0 | command | mergeroutes:REFUSED | mergeroutes | block:checks-before-merge block:review-first block:thread-order block:teammate-approves block:main-checks pick:merges | all | Merges and PRs go through gh
+R-who-does-git | P0 | chat_start command | whogate:WHO | whogate | block:who-does-git | all | Who does git, as the person chose
+R-merge-choices | P0 | command | mergestage:held | mergestage | pick:merges block:thread-order block:teammate-approves block:main-checks | all | Merges only where the person allows
+R-push-merges | P0 | command | pushgate:held | pushgate | pick:merges | all | A push doesn't merge for the person
+R-commit-checks | P0 | command | commitchecks:held | commitchecks | block:commit-checks | claude,codex,copilot,goose,opencode | The person's checks pass before a commit
+R-main-checks | P0 | command | commitchecks:merge_held | commitchecks | block:main-checks | claude,codex,copilot,goose,opencode | The person's checks pass before a merge into main
+R-cloud-list | P0 | chat_start | cloudinbox:HOOK_FILE | - | always | claude | A cloud session's list stays outside the repo
+R-repo-never | P0 | list_made | repo_rules:never_told | - | switch:repo_rules | all | A repo's own never answers
+E11 | P0 | file_edited command | standards:RULES | keygate | block:no-keys | all | Keys stay out of code and logs
+R-pr-size | P1 | list_made plan_written diff_grows command | sizegate:refused | sizegate | block:pr-size | all | A PR is about the team's size; split what can be split
+R-push-sandbox | P1 | list_made | work_note:PUSH_SANDBOX | - | switch:git_standards | claude | A push the sandbox stops runs with it off, the key left hidden
+R-pr-base-current | P1 | command | gates:inflated_words | sizegate | block:pr-size | all | A PR's count is its own work: bring its base up first
+R-one-branch | P1 | list_made agent_starts command | threadgate:held | threadgate | block:own-branch | all | One thread is one branch
+R-right-base | P1 | list_made command | threadgate:held | threadgate | block:right-base | all | A PR goes into the branch its thread leaves from
+R-agent-commits | P1 | agent_starts agent_stops command | agentwork:started | threadgate | block:own-branch | claude | An agent commits in its folder; its chat merges it
+R-agent-pushes | P1 | command | threadgate:held | threadgate | block:who-does-git | claude | An agent's push and PR are its chat's
+R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | always | all | A recorded thread's list, spec and plan are written by Shabash
+R-plan-first | P1 | command | before_tool:_plan_first | before_tool | switch:design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
+R-step-first | P1 | command | before_tool:_step_first | before_tool | switch:design_checks | all | Each commit lands under a started step
+R-merge-order | P1 | command | mergestage:after | mergestage | block:thread-order | all | A follow-up PR merges after the one it builds on
+R-chat-branch-ready | P1 | command | sessiongate:held | sessiongate | block:thread-order | all | A chat's branch merges once its threads are in
+R-merge-person | P0 | command | gates:WAITS | mergestage | block:teammate-approves | all | A PR into main waits for a person only when it needs one
+R-pr-review | P1 | command review | mergegate:review_ask | mergegate | block:review-first | claude | A PR has its review part
+R-name-task | P1 | prompt | work_note:task_note | - | always | all | Work is named as a task with a list
+R-ask-thread | P1 | prompt | work_note:ask_note | - | always | all | Ask which thread a message carries on
+R-read-guides | P1 | prompt | prompt_note:repos_part | - | always | all | Read each repo's guides first
+R-git-reminders | P1 | list_made | work_level:branch_rules | - | switch:git_standards | all | How work goes in git here, step by step
+R-no-git | P1 | prompt | prompt_note:nogit_part | - | switch:git_standards | all | A folder without git: offer git and a private GitHub repo
+R-thread-commands | P1 | command_typed | thread_cmd:note | - | always | all | The thread commands' steps
+R-done-said | P1 | prompt | prompt_note:done_part | - | always | all | When the person says it's done
+R-fix-cause | P1 | prompt step_ticked | fixcheck:fix_note | - | switch:design_checks | all | See a bug's cause before fixing
+R-repo-ships | P1 | list_made file_edited | repo_rules:ship_tail | - | switch:repo_rules | all | How this repo ships
+R-branch-current | P1 | list_made step_ticked turn_ends | gitwho:keep_current_now | - | switch:git_standards | all | Merge the base in
+R-notes-back | P1 | turn_ends | notes_left:at_stop | - | always | all | A note the turn went past is sent back once
+R-stop-jobs | P1 | step_ticked turn_ends | cleanup_ask:clean_up | - | always | all | Stop what you started
+R-merge-agents | P1 | turn_ends | stop_sends:merge_agents | - | switch:keep_going | claude | Agents' work joins the thread
+R-asks-done | P1 | turn_ends | design_checks:asks_at_stop | - | switch:keep_going | all | Each thing asked was done
+R-keep-going | P1 | turn_ends | stop_sends:keep_going | - | switch:keep_going | all | Carry on with the list
+R-work-copies | P1 | merged | gitwho:AFTER_MERGE | - | switch:git_standards | all | Remove a merged branch's work copies and the branch
+R-pr-receipt | P1 | pushed | pr_receipt:main | - | switch:pr_receipts | all | PRs carry Shabash's receipt
+R-issue-key | P1 | pushed | issuenote:linked_note | - | always | all | A linked chat's PRs name its issue
+R-checks-change | P1 | pushed turn_ends | checks_note:_told | - | always | all | Do the thread's and the repo's checks in this chat
+R-checks-release | P1 | tagged | checks_note:_told | - | always | all | Do the release checks at the tag
+R-issue-ask | P2 | pushed | issuenote:ask | - | always | all | A chat's agent suggests its issue
+R-day-chat | P1 | prompt | day_start:moving_on_note | - | always | claude | Start of day answers its questions
+R-early-commit | P1 | pushed | after_tool:early | - | always | all | Commit once the list's steps are done
+R-record-true | P1 | pushed | thread_moments:after_commit | - | always | all | A thread's record says what was built
+R-migration-applied | P1 | file_edited turn_ends | after_tool:migration_moment | - | switch:repo_rules | all | Apply a migration with it
+R-new-shortcuts | P1 | command | qualitygate:held | qualitygate | block:no-shortcuts | all | A commit adds no known shortcut
+R-waits-end | P2 | command | fixcheck:wait_note | - | switch:design_checks | all | A background wait has a limit
+R-compact-keeps | P1 | compacting | compact_note:ALWAYS | - | always | claude | A compaction keeps each thread's files and the person's decisions
+R-lean-chat | P2 | prompt | prompt_note:lookups_part | - | always | all | Broad searches and screenshot checks in a subagent, short tool output
 """
 
 
@@ -184,7 +209,7 @@ def rows(table: str) -> tuple[Rule, ...]:
     """TABLE's lines as records."""
     out = []
     for line in table.strip().splitlines():
-        id, level, moments, source, held, switch, who, says = (c.strip() for c in line.split(" | "))
+        id, level, moments, source, held, control, who, says = (c.strip() for c in line.split(" | "))
         out.append(
             Rule(
                 id,
@@ -193,7 +218,7 @@ def rows(table: str) -> tuple[Rule, ...]:
                 says,
                 source,
                 _none(held),
-                _none(switch),
+                tuple(control.split()),
                 AGENTS if who == "all" else tuple(who.split(",")),
             )
         )
@@ -201,6 +226,43 @@ def rows(table: str) -> tuple[Rule, ...]:
 
 
 RULES = rows(TABLE)
+
+# What an agent is told of each rule that can refuse a step, before it refuses one: the rules a line is for | the git
+# level it needs | its words, said once a chat where one of them is on (hold_words.py on the Mac; the cloud hook's HOLDS
+# is this, held equal by tests/test_cloud_hook.py). A line that needs "push" or "pr" is about GitHub: it's said where
+# the agent takes git that far and the repo is on GitHub, since elsewhere the step can't happen; one that needs "local"
+# is about making a commit or a branch, and is said where the agent may; "-" is said anywhere.
+# A {name} is filled from the repo's choices, and a line whose value is empty there says nothing. A rule nothing turns
+# off has none: it guards Shabash's own files and the person's records, and a chat where the person chose nothing is
+# told nothing more
+HOLDS = """
+R-who-does-git | - | {who}
+R-merge-choices R-push-merges | - | Leave merging into {theirs} to the person, by a push too.
+R-commit-checks | - | Run {checks} after your last edit and before each commit.{runs}
+R-main-checks | pr | Run {checks_main} before you merge a PR into the default branch.{runs}
+E11 | - | No keys, tokens or passwords in commits.
+R-force-push R-rebase-pushed | push | No force-push, or rebase of commits already on GitHub.
+R-bring-in-choice | local | Bring the default branch in by {bring_in}.
+R-merge-checks R-merge-admin | pr | Merge a PR once its checks pass on GitHub, never with `--admin`.
+R-merge-routes | pr | Open and merge PRs with `gh pr` only.
+R-merge-person | pr | A teammate approves a PR before it merges into the default branch.
+R-one-branch | local | Each task has its own branch, made before its first commit.
+R-agent-commits | local | Agents you send commit on branches of their own.
+R-agent-pushes | push | Agents you send don't push or open PRs.
+R-new-shortcuts | - | No new loose any, cast, dropped error or sleep in commits.
+R-right-base | pr | A task's PR goes into its chat's branch, or the default branch if it stands alone.
+R-pr-size R-pr-base-current | push | Keep a PR's changed lines under {size}: plan where bigger work splits.
+R-pr-review | pr | Put `## Review` in a PR before it's marked ready or merged.
+R-merge-order R-chat-branch-ready | pr | A PR merges once its list is done and the tasks before it are in.
+R-plan-first R-step-first | - | Call `save_plan` before a task passes {plan} changed lines, and `start_ask` before a step's commit.
+"""
+
+
+def holds() -> tuple[tuple[tuple[str, ...], str, str], ...]:
+    """HOLDS's lines: ((the rules each is for), the git level it needs or "", its words)."""
+    cut = (line.split(" | ", 2) for line in HOLDS.strip().splitlines())
+    return tuple((tuple(ids.split()), "" if needs == "-" else needs, words) for ids, needs, words in cut)
+
 
 # The standards (standards/*.md), by id; their words live in the guide's pages (standards_text.PAGES). review.md's
 # rules (E37 to E46) bind the reviewer agent; the rest are said when the plan is written or the work touches them.
@@ -215,7 +277,9 @@ _REVIEW = {f"E{n}" for n in range(37, 47)}
 def _standard(id: str, level: str) -> Rule:
     review = id in _REVIEW
     moments = ("review",) if review else ("plan_written", "file_edited")
-    return Rule(id, level, moments, "", "standards:RULES", "", "design_checks", ("claude",) if review else AGENTS)
+    return Rule(
+        id, level, moments, "", "standards:RULES", "", ("switch:design_checks",), ("claude",) if review else AGENTS
+    )
 
 
 STANDARDS = tuple(_standard(i, lv) for lv, ids in _STD.items() for i in ids.split())
@@ -264,20 +328,77 @@ class Said(str):
         said.rule = rule
         return said
 
-
-def held(id: str, words: str) -> Said:
-    """Words a hold refuses a step with, for the rule with this id. An id the rulebook doesn't have raises KeyError:
-    each hold's tests reach it."""
-    return Said(BY_ID[id], words)
+    def again(self, words: str) -> Said:
+        """These words in place of its own, for the same rule: what's said was already decided."""
+        return Said(self.rule, words)
 
 
-def told(id: str, words: str) -> Said:
-    """Words a note tells an agent, for the rule with this id: the same Said as a hold's (held), so each level is
-    worded in one place for both."""
-    return Said(BY_ID[id], words)
+class Yes(_Frozen):
+    """A rule that's on for the person, here: the one thing its words are made from. Only Due.rule and always give one."""
+
+    __slots__ = ("rule",)
+    rule: Rule
+
+    def __init__(self, rule: Rule) -> None:
+        self._set(rule=rule)
+
+    def tell(self, words: str) -> Said:
+        """Words a note tells an agent for this rule."""
+        return Said(self.rule, words)
+
+    def refuse(self, words: str) -> Said:
+        """Words a hold refuses a step with for this rule: the same Said as a note's, so each level is worded in one
+        place for both."""
+        return Said(self.rule, words)
 
 
-def named(id: str, words: str) -> Said:
-    """Words a sender passes on with this rule, unless they already name their own: keep going passes on the clean-up
-    ask (R-stop-jobs) among its own sends."""
-    return words if isinstance(words, Said) else told(id, words)
+class Due:
+    """Which rules are on, from the choices of each repo a step or a note is about (repochoices.get): on when one of
+    their repos has the control on, since one command can merge in several. With none, only the rules a switch turns on
+    and those nothing turns off. A control is read once here, however many rules ask it."""
+
+    def __init__(self, *choices: Mapping[str, object]) -> None:
+        self._repos = choices
+        self._asked: dict[str, bool] = {}
+
+    def rule(self, id: str) -> Yes | None:
+        """The rule's Yes, or None where its control is off. An id the rulebook doesn't have raises KeyError."""
+        rule = BY_ID[id]
+        return Yes(rule) if any(self._on(c) for c in rule.control) else None
+
+    def _on(self, control: str) -> bool:
+        if control not in self._asked:
+            self._asked[control] = self._read(control)
+        return self._asked[control]
+
+    def _read(self, control: str) -> bool:
+        kind, _, key = control.partition(":")
+        if kind == "block":
+            return any(isinstance(b, list) and key in b for b in (c.get("blocks") for c in self._repos))
+        if kind == "switch":
+            import flags
+
+            return flags.person_on(key)
+        if control == "pick:merges":
+            import blocks
+
+            return any(blocks.person_merges(c) for c in self._repos)
+        if control == ALWAYS:
+            return True
+        raise ValueError(f"no control {control}")
+
+
+def due(*folders: object) -> Due:
+    """Due for the repos these folders are in (repotop.choices: the main checkout's choices, whichever checkout each
+    is), as the hooks ask; a folder in no repo the person ticked has no block."""
+    import repotop  # the hooks' own: only they ask
+
+    return Due(*(repotop.choices(str(f or "")) for f in folders))
+
+
+def always(id: str) -> Yes:
+    """The Yes of a rule nothing turns off; ValueError for one that has a control, which due() asks."""
+    rule = BY_ID[id]
+    if rule.control != (ALWAYS,):
+        raise ValueError(f"{id} is on only with {' or '.join(rule.control)}: ask due()")
+    return Yes(rule)

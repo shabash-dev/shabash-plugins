@@ -1,0 +1,95 @@
+"""What each block and pick of the person's holds a step to in a repo, told once a chat before it refuses one and again
+only when it changes, with a to-do list or without and whether Git reminders are on or off. The words are the
+rulebook's (rulebook.HOLDS), so a rule that can refuse can't go untold. Part of the prompt hook (session_event.py)."""
+
+from __future__ import annotations
+
+import agentio, rulebook, standing_rules
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from prompt_note import Prompt
+
+# what counts as a run, read from its exit code (commitchecks._exit_is_its): said before the first hold, once for both
+RUNS = " A run counts on its own or with only `&&` after it; put `set -o pipefail;` before one you pipe."
+HELD = "held here: "  # what each level's lines open with
+BRING_IN = {"merge": "a merge, not a rebase", "rebase": "a rebase, not a merge, until the branch is on GitHub"}
+
+
+def values(root: str, level: str) -> dict[str, str]:
+    """What fills the rulebook's words for the repo at root, where the agent takes git to level; "" where there is
+    nothing to say: no check saved, or a git step or a merge that is the agent's."""
+    import blocks, gates, gitwho, levers, repotop
+
+    c = repotop.choices(root)
+    into = (("the default branch", True), ("the chat's feature branch", False))
+    return {
+        "who": gitwho.HAND_TASK if level == "hand" else gitwho.STOP.get(level, ""),
+        "theirs": " or ".join(name for name, main in into if not blocks.agent_merges(c, into_main=main)),
+        "checks": ", ".join(f"`{x}`" for x in c["checks"]),
+        "checks_main": ", ".join(f"`{x}`" for x in c["checks_main"]),
+        "runs": RUNS,
+        "bring_in": BRING_IN[gitwho.bring_in()],
+        "size": gates.budget_held(gates.repo_rules(root)),
+        "plan": str(levers.PLAN_LINES),
+    }
+
+
+def lines(root: str, agent: str, github: bool) -> list[tuple[rulebook.Yes, str]]:
+    """Each line of rulebook.HOLDS that's on for this agent in the repo at root (on GitHub or not), filled, with the
+    rule it's told for."""
+    import kinds, string, work_level
+
+    due = rulebook.due(root)
+    on = [
+        (yes, needs, words)
+        for ids, needs, words in rulebook.holds()
+        if (github or needs in ("", "local"))
+        and (yes := next((y for y in map(due.rule, ids) if y and agent in y.rule.agents), None))
+    ]
+    if not on:
+        return []
+    level = work_level.who_level(root)
+    v, order = values(root, level), kinds.GIT_LEVELS
+    out: list[tuple[rulebook.Yes, str]] = []
+    for yes, needs, words in on:
+        if needs and order.index(level) < order.index(needs):
+            continue
+        if any(name and not v[name] for _, name, _, _ in string.Formatter().parse(words)):
+            continue
+        told = any(RUNS in w for _, w in out)  # once for both kinds of check
+        out.append((yes, words.format(**{**v, "runs": "" if told else RUNS})))
+    return out
+
+
+def roots(n: Prompt) -> dict[str, bool]:
+    """The repos this chat's steps can be held in, and whether each is on GitHub: the one it's in, or each of the folder
+    of repos it started in."""
+    import gitwho
+
+    at = {r["path"]: bool(r.get("github")) for r in n.start["known"]} if n.start else {}
+    return {**at, **({n.w[1]: gitwho.on_github(n.w[0])} if n.w else {})}
+
+
+def part(n: Prompt) -> str | None:
+    """The note's part: each line this chat hasn't been told, by level, the repos held to the same ones named together
+    where the chat has several."""
+    agent, at = agentio.profile(n.e).id, roots(n)
+    by: dict[tuple[str, ...], tuple[list[rulebook.Yes], list[str]]] = {}
+    for root, github in at.items():
+        new = [
+            (yes, words)
+            for yes, words in lines(root, agent, github)
+            if standing_rules.standing(n.home, n.sid, None, yes.rule.id, words, yes, root)
+        ]
+        if new:
+            by.setdefault(tuple(w for _, w in new), ([y for y, _ in new], []))[1].append(root)
+    out: list[str] = []
+    for words, (rules, held) in by.items():
+        where = f"In {', '.join(f'`{r}`' for r in held)}: " if len(at) > 1 else ""
+        for level in rulebook.LEVELS:
+            said = [(y, w) for y, w in zip(rules, words) if y.rule.level == level]
+            if said:
+                out.append(said[0][0].tell(where + HELD + " ".join(w for _, w in said)))
+                standing_rules.whole(out[-1])
+    return " ".join(out) or None

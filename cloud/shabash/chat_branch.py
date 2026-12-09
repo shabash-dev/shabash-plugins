@@ -40,7 +40,7 @@ def thread_branch(
     task, or None (no list, no repo, the standard off, nothing to say)."""
     if not w or not tid or not chat_place.in_git(w):
         return None
-    import checklist, gitwho
+    import checklist, choices, gitwho
 
     p, root, branch, on_main = w
     lv = work_level.git_level(root)
@@ -76,7 +76,10 @@ def thread_branch(
     # A scope decision of main is independent work: leave it outside the chat branch. Feature work keeps the stacked route.
     # a Continue chat's new thread goes into the branch of the chat whose thread it carries on (checklist.chat_home)
     home_chat = chat_marks.chat_home(home, p["key"], sid) or sid
-    direct = mine.get("route") == "main"
+    # the person chose each thread's PR into main (Workflow → PR; Robin, 9 Dec): no chat branch is kept, so every new
+    # thread takes the independent route; one started before keeps the branch it was told
+    into_main = choices.value("thread_prs") == "main"
+    direct = mine.get("route") == "main" or into_main
     if direct:
         checklist.release_chat_thread(p["key"], tid)
     chat, new_chat = (
@@ -93,7 +96,9 @@ def thread_branch(
     if direct or chat is None:  # an independent task, or a chat whose branch merged, goes to the default
         why = f" Its scope decision: {mine.get('scope')}." if direct and mine.get("scope") else ""
         reason = (
-            f"This task is independent of the chat's other work, so {goes} "
+            f"The person chose each thread's PR into the default branch, with no feature branch for the chat, so {goes} "
+            if into_main
+            else f"This task is independent of the chat's other work, so {goes} "
             if direct
             else f"This chat's branch has merged, so {goes} "
         )
@@ -180,9 +185,9 @@ def has_own_work(home: str, tid: str) -> bool:
 
 def stored(home: str, tid: str) -> "StoreThread":
     """The thread's entry in threadstore, by its ID as resolved, or {} when it has none."""
-    import threadid, threadstore
+    import threadstore
 
-    return threadstore.read(home)["threads"].get(threadid.resolve(tid) or tid) or {}
+    return threadstore.thread(home, tid)
 
 
 IGNORED_DONE = "and its work is in files git ignores: it's done, with nothing to commit or push. "
@@ -197,7 +202,7 @@ BUILT_ON = (
 # BUILT_ON in a repo with no GitHub (gitwho.on_github), whose threads open no PR: merged here, the other one first
 BUILT_ON_HERE = (
     "If this work needs code from another thread that hasn't merged, merge that thread's branch into this one "
-    "(`git merge <its branch>`, not a rebase), and merge that thread's branch into this chat's branch first. "
+    "(`git merge <its branch>`, not a rebase); that thread's branch goes into this chat's branch before this one. "
 )
 
 
@@ -208,8 +213,8 @@ BUILT_ON_SHORT = (
 # BUILT_ON_HERE in one sentence, for a recorded thread's branch note in a repo with no GitHub: no PR merges in order
 # there, so that thread's branch goes into the chat's branch first
 BUILT_ON_HERE_SHORT = (
-    "Needing another thread's unmerged code, merge its branch in (`git merge <its branch>`), never rebase, and merge "
-    "it into this chat's branch first. "
+    "Needing another thread's unmerged code, merge its branch in (`git merge <its branch>`), never rebase; "
+    "it goes into this chat's branch before this one. "
 )
 
 
@@ -415,6 +420,16 @@ def follow_ask(tid: str | None, tool: bool) -> str:
     )
 
 
+# who moves a finished task's branch on where Claude doesn't carry it (gitwho.carried_finish None), by the level
+# Shabash's words say: the person's every step past Claude's own, and at the hand level all of git
+PERSON_FINISHES = {
+    "pr": "the person opens its PR (Shabash's Open PR hands that to you, to do on their yes).",
+    "push": "the person opens its PR (Shabash's Open PR hands that to you, to do on their yes).",
+    "local": "the person pushes it and opens its PR (Shabash's Open PR hands that to you, to do on their yes).",
+    "hand": "don't commit, push or merge it: the person does git.",
+}
+
+
 def finished_note(
     home: str,
     p: Project,
@@ -451,33 +466,62 @@ def finished_note(
         return f'Shabash: every step of "{name}" is ticked, {IGNORED_DONE}' + new
     import gitwho
 
+    who = lv or work_level.told_level(root, p)  # whose the push and the PR are
     elsewhere = task_branch(p, c, root, branch) if away else None
+    if who is None:  # no level said: no push or PR words, only whose a merge is, as every path says (gitwho.unsaid)
+        import blocks, repotop
+
+        where = f", and its work is on branch `{elsewhere}`" if elsewhere else ""
+        said = gitwho.unsaid(blocks.no_merge(repotop.choices(root or "")))
+        return f'Shabash: every step of "{name}" is ticked{where}. {said} ' + new
     # its commits are on a branch of its own (a work copy, say): moved on as the person's git Settings say, the words
     # the stage note uses (Robin, 6 Nov: this one said "the person moves it on" where Claude does all git and merges)
     if elsewhere:
-        move = (
-            gitwho.carried_finish(lv, p)
-            or "the person opens its PR (Shabash's Open PR hands that to you, to do on their yes)."
-        )
+        move = gitwho.carried_finish(who, p) or PERSON_FINISHES[who]
         return f'Shabash: every step of "{name}" is ticked, and its work is on branch `{elsewhere}`: {move} ' + new
     pushed = own_pushed(home, root, tid, branch)
     if pushed is None:  # no commit of it on record: nothing to say about a push (13 Oct: "pushed" was false)
         return (
-            f'Shabash: every step of "{name}" is ticked. ' + commitless(home, c, tid, (p, root, branch, True), lv) + new
+            f'Shabash: every step of "{name}" is ticked. '
+            + commitless(home, c, tid, (p, root, branch, True), who)
+            + new
         )
     # a repo with no GitHub has nowhere to push (gitwho.on_github): its commit on the default branch is its end, and
     # own_pushed reads a branch with no upstream as pushed
     if not gitwho.on_github(p):
         return f'Shabash: every step of "{name}" is ticked and its commit is made. ' + new
-    if pushed:
+    first = pushed and not on_a_remote(root, branch)
+    if pushed and not first:
         return f'Shabash: every step of "{name}" is ticked and its commit is pushed. ' + new
-    # a level that keeps the push for the person says so, as the commit rule does (gitwho.STOP), never "push it"
-    if lv in ("local", "hand"):
+    # a level that keeps the push for the person says so, as the commit rule does (gitwho.STOP), never "push it"; and so
+    # does a repo where merging into the default branch is theirs, since pushgate.py refuses the push: but for the
+    # branch's first, with nothing on the remote to merge into. Git here can't tell that one from a branch on the remote
+    # that was never fetched, and pushgate asks the remote as the push is made, so the note says both. With GitHub off it
+    # can't ask, and refuses
+    import blocks, mergegate, repotop
+
+    merges = blocks.agent_merges(repotop.choices(root or ""), into_main=True)
+    if who in ("local", "hand") or not (merges or (first and mergegate.asks_github(home))):
         return f'Shabash: every step of "{name}" is ticked and its commit is made; the person pushes it. ' + new
+    after = (
+        ", and nothing else for it. "
+        if merges
+        else f". If the remote already has `{branch}`, Shabash refuses that push and the person makes it. "
+    )
     return (
         f'Shabash: every step of "{name}" is ticked and its commit is made, but not pushed yet: push it '
-        "(`git push`), and nothing else for it. " + new
+        f"(`git push{f' -u origin {branch}' if first else ''}`){after}" + new
     )
+
+
+def on_a_remote(root: str, branch: str) -> bool:
+    """Whether a remote has the branch, as git here knows it: it has an upstream, or a remote's copy of its name (pushed
+    with no -u). Also when git can't say."""
+    up = flags.ask_git(root, "rev-parse", "--verify", "-q", f"{branch}@{{u}}", why="chat-tracking", timeout=2)
+    if up is None or up.returncode == 0:
+        return True
+    copies = flags.ask_git(root, "for-each-ref", f"refs/remotes/*/{branch}", why="chat-tracking", timeout=2)
+    return copies is None or copies.returncode != 0 or bool(copies.stdout.strip())
 
 
 def own_pushed(home: str, root: str | None, tid: str | None, branch: str | None = None) -> bool | None:
@@ -485,7 +529,7 @@ def own_pushed(home: str, root: str | None, tid: str | None, branch: str | None 
     the branch's upstream. Only the task's own commits count: on 8 Oct another chat's commit, one ahead on main, read as
     this task's and the note reopened a finished task. None when no commit of it is on record here: that's not a
     push (13 Oct: 93 commits in a work copy went unstamped, and the note said "pushed" of a branch never pushed). No
-    upstream, or git can't say: pushed, since nothing on record is waiting."""
+    upstream, or git can't say: pushed, since nothing on record is waiting (finished_note asks on_a_remote too)."""
 
     import rewrites
 
@@ -521,7 +565,7 @@ DROP_HOW = (
 )
 
 
-# the same for a chat whose list isn't recorded (a chat whose helper isn't ready, agentio.helper_ready, or a cloud
+# the same for a chat whose list isn't recorded (a chat whose helper isn't ready, agentio.helper_here, or a cloud
 # session): it can't call add_decision, so it settles each on the list itself, by the step's spec id, the one way its
 # step is followed (checklist.taken_off): back on the list with its id, unticked to do it or ticked as Not doing
 DROP_ON_LIST = (
@@ -566,8 +610,8 @@ def merged_next(
 def into_main(lv: str | None, p: Mapping[str, object], tid: str | None, default: str | None, home: str) -> str:
     """After a thread merges, the chat's own branch into the default branch once every thread of the chat is in (Robin,
     7 Nov: Claude asked whether to open it, as nothing said to): open its PR where Claude opens PRs, and merge it once
-    its checks pass where no block of the repo holds that merge (blocks.merges_main: neither who-does-git short of
-    "every git step" nor teammate-approves added), else leave it for the person's review, so it never says to take a merge
+    its checks pass where that merge is Claude's (blocks.merges_main: the person lets their agent merge into the default
+    branch, and teammate-approves isn't added), else leave it for the person's review, so it never says to take a merge
     mergestage holds. Its threads are read from their lists on this
     Mac (sessiongate.threads_left); what GitHub has to say (a PR into the chat's branch still open, the branch behind)
     is the merge gate's (mergestage), so nothing is asked of GitHub at each message. "" when any of that doesn't hold,

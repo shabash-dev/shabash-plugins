@@ -8,16 +8,19 @@ session: any error is written down and means no opinion.
                               gh pr command to run instead: mergeroutes.py; checks-before-merge,
                               and for a merge every block that holds one (_routes_held)
   gh pr merge, gh pr ready    wait for the PR's checks (checks-before-merge), its review (review-first) and the
-                              person's merge choices and the PR's stage (mergestage.py: who-does-git, thread-order,
-                              teammate-approves), never for its size; a merge into the default branch, until each of
+                              person's choice of who merges and the PR's stage (mergestage.py: no block for the
+                              first; thread-order, teammate-approves), never for its size; a merge into the default branch, until each of
                               the person's checks before one passed in its chat's last run since its last edit
                               (commitchecks.merge_held; main-checks); a merge with --admin (mergegate.admin_held;
-                              checks-before-merge)
+                              checks-before-merge). A merge that names another ticked repo meets that repo's
+                              holds (_named_held, _routes_named), not the folder's
   git commit, gh pr create    one thread per branch (threadgate.py; own-branch, and right-base for a PR's base); an
   (an agent's git push)       agent's push and PR (agentwork.py, through threadgate; who-does-git)
   a git step past your choice a commit, push or PR past the person's Who does git choice: whogate.py; who-does-git
   a force-push or rebase      a force-push, or a rebase of a branch already on GitHub: historygate.py; no-force-push;
                               against the person's Merge or Rebase, merge-or-rebase
+  a push that merges          one landing work on a branch the person merges into: pushgate.py (who merges, picked
+                              or left to them by who-does-git: blocks.agent_merges)
   gh pr create                a PR past the team's size, counted against the branch it goes into, unless its
                               description says why it can't be split: sizegate.py; pr-size
   git commit                  in a repo with checks before a commit, waits until each passed in its chat's last run
@@ -29,7 +32,7 @@ session: any error is written down and means no opinion.
                               so is changing Claude Code's chat records, where the commit checks read what ran
   a chat Shabash opened       never opens Claude Code's settings files, and one that copies docs writes only the copy
                               (chatlock.py)
-  an edit of a tracked file   with Plan checks on, in a recorded change past levers.PLAN_LINES while an open ask has
+  an edit of a tracked file   with Plan before coding on, in a recorded change past levers.PLAN_LINES while an open ask has
                               no saved plan, or in a recorded question, until it is sized again: _plan_first
   a turn's first step         the prompt's note given back when a rewind cut it out (standing_rules.rewound)
 
@@ -39,10 +42,11 @@ chat's note-given record.
 
 from __future__ import annotations
 
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 
 TYPE_CHECKING = False  # typing is for the type checker only: this runs on every step Claude takes
 if TYPE_CHECKING:
+    from chat_place import OnGitHub
     from session_types import Event
     from typing import Callable, Mapping
 
@@ -51,7 +55,7 @@ os.umask(0o077)  # what this hook writes in ~/.shabash is yours alone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 if TYPE_CHECKING:
-    from rulebook import Said  # a hold's refusal and its rule
+    from rulebook import Said  # a rule that is on, and its refusal
 import agentio  # Codex and Cursor run this hook too
 import blocks  # the blocks the person added for each repo, each refusal of a commit, push, PR or merge
 import flags  # the person's own switches, and the folders they ticked in Setup
@@ -59,6 +63,7 @@ import own  # the data folder's files
 import reads
 import shabash_line  # the line the person sees when Shabash steps in
 import standing_rules  # the prompt's note, given back before a turn's first step when a rewind cut it out
+import whose_chat  # whether this chat is one Shabash is in
 
 EVENT: Event = {}  # the step being checked, normalized (agentio): which agent to answer, and how
 
@@ -73,10 +78,17 @@ def main() -> None:
     if not isinstance(raw, dict):
         raise TypeError("the step Claude sent isn't an object")  # written down by the caller, as any failure here
     e = agentio.normalize(raw)
-    if e.get("hook_event_name") not in (None, "PreToolUse") or agentio.twin(e, "before_tool"):
-        return  # not a step about to run, or Cursor's copy of a step its own entry checks
-    if not agentio.answered(e):
-        return  # a Codex or Cursor not ticked in Setup: never given Shabash's hooks, so nothing is held (rule 1)
+    if e.get("hook_event_name") not in (None, "PreToolUse") or not agentio.refused(e):
+        return  # not a step about to run, or an agent that's off: nothing it does is held (rule 1)
+    global EVENT
+    EVENT = e
+    if not whose_chat.ours(e):
+        outside = held(e, flags.home(), ours=False)
+        if outside and not agentio.twin(e, "before_tool"):
+            refuse(*outside)
+        return
+    if agentio.twin(e, "before_tool"):
+        return  # Cursor's copy of a step its own entry checks
     # Claude Code has this repo's shared-checkout guard in .claude/settings.json. Codex's global hook must invoke the
     # same repo-local guard itself; otherwise its Bash and apply_patch tools can still edit the checkout all sessions
     # start from (Robin, 30 Nov).
@@ -85,16 +97,20 @@ def main() -> None:
         if guarded:
             print(json.dumps(guarded))
             return
-    global EVENT
-    EVENT = e
     why = held(e, flags.home())
     if why:
         refuse(*why)
         return
+    if not agentio.answered(e):
+        return  # a settings file that can't be read: the refusals above hold, and nothing is kept or said
+    _tidy_step(e)
     check_starts(e)
     # the turn's prompt is in the transcript by now: a rewind that cut out the note it got as one line (standing_rules)
     # gives the note back before this first step runs
     back = standing_rules.rewound(e, flags.home(), agentio.session_id(e))
+    import turns
+
+    turns.note_said(e, "PreToolUse", flags.home(), agentio.session_id(e))  # who sent the prompt is known by now too
     said = shabash_line.add(EVENT, agentio.context(EVENT, back), back) if back else shabash_line.alone(EVENT)
     if said:  # else a step let through that Shabash checked (a merge) has its line
         print(json.dumps(said))
@@ -164,73 +180,31 @@ def shared_checkout_answer(e: Event) -> dict[str, object] | None:
         return None
 
 
-def held(e: Event, home: str) -> tuple[Said, str | None] | None:
-    """(the reason for the agent, the line the person sees or None) for a step Shabash holds, else None."""
+def held(e: Event, home: str, ours: bool = True) -> tuple[Said, str | None] | None:
+    """(the reason for the agent, the line the person sees or None) for a step Shabash holds, else None. ours: the chat
+    is one Shabash is in (whose_chat.ours). In any other, only what goes by the repo a command acts on is held (the
+    person's blocks for a ticked repo, which `git -C` reaches from anywhere) and what would change Shabash's own files,
+    which would turn those blocks off."""
+    # what asks GitHub or a remote below ends mergegate.GH_SECONDS from here, not from the hook's own start
+    began = time.monotonic()
     tool = e.get("tool_name") or ""
     inp = e.get("tool_input") or {}
     cmd = inp.get("command") if tool == "Bash" else None
     cmd = cmd if isinstance(cmd, str) else None
+    import chat_place
+
+    github = chat_place.OnGitHub(home, began)
     # a merge made around `gh pr merge` (gh api, curl, GitHub's MCP tool): a few string tests for a step that names none
     routed = tool.startswith("mcp__") or cmd is not None and ("api" in cmd or "curl" in cmd)
-    gated = cmd is not None and ("pr merge" in cmd or "pr ready" in cmd)
-    cwd = e.get("cwd")
-    # every merge goes through `gh pr merge`, where the holds below run: another route is refused (mergeroutes.py;
-    # Robin, 5 Nov), under each block that would hold it there (_routes_held)
-    routes = _routes_held(cmd or "", cwd, agentio.agent_of(e)) if routed else ()
-    if routes:
-        import mergeroutes
-
-        routed_out = mergeroutes.held(tool, inp, routes)  # its refusal, with the line for what the call did
-        if routed_out:
-            return routed_out
-    # a merge waits for its checks (checks-before-merge) and for its review (review-first: the `## Review` part the
-    # reviewer agent writes in its description), each where the person added its block for the repo the command runs
-    # in; the review only Claude Code's, the one tool Setup gives the reviewer agent
-    # and for the person's merge choices and the PR's stage (mergestage.py): a merge only, where one of its blocks is on
-    gates, staged = (
-        _merge_gates(str(cmd), cwd, e.get("agent", "claude"), "pr merge" in str(cmd))
-        if gated
-        else ((False, False), False)
-    )
-    if gates[0] and "pr merge" in str(cmd) and "--admin" in str(cmd):  # past GitHub's own rules (mergegate.admin_held)
-        import mergegate
-
-        admin = mergegate.admin_held(str(cmd))
-        if admin:
-            return admin, f"{shabash_line.HELD_MERGE}: --admin goes past GitHub's rules"
-    if cmd is not None and (any(gates) or staged):
-        import mergegate, rulebook
-
-        gh = flags.find_program("gh")
-        passed: dict[str, str] = {}  # what a merge let through was read for: its line
-        hold = (
-            mergegate.hold(
-                cmd,
-                gh,
-                e.get("cwd"),
-                *gates,
-                stage=home if staged else None,
-                passed=passed,
-                event=e,
-            )
-            if gh
-            else (
-                "gh",
-                rulebook.held(
-                    # the rule of the strictest hold that's waiting on gh, as the words say for its checks
-                    "R-merge-checks" if gates[0] else "R-merge-choices" if staged else "R-pr-review",
-                    "a merge waits until Shabash can read the PR's checks, and it can't find `gh`. Ask the person to "
-                    "add its path in Shabash's Setup (Find them), then try again.",
-                ),
-                "Shabash can't find gh",
-            )
-        )
-        if hold:
-            _, reason, line = hold
-            held = shabash_line.HELD_MERGE if "pr merge" in cmd else shabash_line.HELD_READY
-            return reason, f"{held}: {line}"
-        if "pr merge" in cmd and passed:  # said only of what was read: the checks, the review
-            shabash_line.say("Merge allowed: " + " · ".join(passed[k] for k in MERGE_PASSED if k in passed))
+    around = _around_gh(e, tool, inp, cmd or "", github) if routed else None
+    if around:
+        return around
+    steps = _pr_steps(cmd) if cmd is not None else set()
+    merging = _pr_held(e, home, str(cmd), began, github) if steps else None
+    if not merging and "merge" in steps:
+        merging = _named_held(e, home, str(cmd), began, github)
+    if merging:
+        return merging
     # one thread per branch (threadgate.py)
     if cmd is not None and ("commit" in cmd or "pr create" in cmd or e.get("agent_id") and "push" in cmd):
         import threadgate
@@ -242,13 +216,67 @@ def held(e: Event, home: str) -> tuple[Said, str | None] | None:
             gate = None
         if gate:
             return gate
-    held_step = _step_holds(e, home, cmd)
+    held_step = _step_holds(e, home, cmd, began, github)
     if held_step:
         return held_step
     why = _choices_change(tool, inp, e.get("cwd")) or _thread_files(tool, inp, e.get("cwd"))
     if why:
         return why, None
+    if not ours:
+        return _commit_holds(e, home, cmd, ours) if cmd is not None and "commit" in cmd else None
     return _last_holds(e, home, tool, inp, cmd)
+
+
+def _around_gh(
+    e: Event, tool: str, inp: Mapping[str, object], cmd: str, github: OnGitHub
+) -> tuple[Said, str | None] | None:
+    """The refusal of a merge made another way than `gh pr merge`, where the holds on one run (mergeroutes.py; Robin, 5
+    Nov): under each block that would hold it there (_routes_held), then under those of a ticked repo it names."""
+    cwd, agent = e.get("cwd"), agentio.agent_of(e)
+    here = _routes_held(tool, inp, cmd, cwd, github, agent)
+    return here or (_routes_named(tool, inp, cwd, github, agent) if "merge" in (cmd or tool) else None)
+
+
+def _pr_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> tuple[Said, str | None] | None:
+    """What holds the `gh pr merge` and `gh pr ready` in cmd, by the blocks of the repos they run in: a merge that names
+    another repo isn't theirs to hold (mergegate._steps)."""
+    import mergegate, rulebook
+
+    cwd = e.get("cwd")
+    steps = mergegate.steps_in(cmd, cwd, github)
+    if not steps:
+        return None
+    # a merge waits for its checks (checks-before-merge) and for its review (review-first: the `## Review` part the
+    # reviewer agent writes in its description), each where the person added its block for the repo the command runs
+    # in; the review only Claude Code's, the one tool Setup gives the reviewer agent
+    # and for the person's merge choices and the PR's stage (mergestage.py): a merge only, where one of its blocks is on
+    due = rulebook.due(*mergegate.folders(cmd, cwd, github))  # each folder one may run in, after a `cd`
+    checks = due.rule("R-merge-checks")
+    review = due.rule("R-pr-review") if e.get("agent", "claude") == "claude" else None
+    staged = due.rule("R-merge-choices") if "merge" in steps else None
+    past_rules = due.rule("R-merge-admin") if "merge" in steps and "--admin" in cmd else None
+    if past_rules:  # past GitHub's own rules (mergegate.admin_held)
+        admin = mergegate.admin_held(past_rules, cmd, cwd, github)
+        if admin:
+            return admin, f"{shabash_line.HELD_MERGE}: --admin goes past GitHub's rules"
+    if checks or review or staged:
+        gh = mergegate.gh_path(home)
+        passed: dict[str, str] = {}  # what a merge let through was read for: its line
+        stage = (staged, home) if staged else None
+        if gh:
+            hold = mergegate.hold(cmd, gh, cwd, checks, review, stage, passed, e, began, github)
+            stopped = hold[1:] if hold else None
+        else:
+            stopped = mergegate.unread(cmd, cwd, home, checks, review, staged, github)
+        if stopped:
+            reason, line = stopped
+            held = shabash_line.HELD_MERGE if "merge" in steps else shabash_line.HELD_READY
+            return reason, f"{held}: {line}"
+        if "merge" in steps and passed:  # said only of what was read: the checks, the review
+            allowed = "Merge allowed: " + " · ".join(passed[k] for k in MERGE_PASSED if k in passed)
+            if allowed not in shabash_line.said():  # said once, for a merge asked of the repo it names too
+                shabash_line.say(allowed)
+    return None
 
 
 def _last_holds(
@@ -256,29 +284,33 @@ def _last_holds(
 ) -> tuple[Said, str | None] | None:
     """The holds after the git steps', in order: a chat Shabash opened never opens Claude Code's settings files
     (chatlock.py), a tracked file's edit before its thread's plan (_plan_first), then a commit's (_commit_holds)."""
-    if own.exists(os.path.join(home, "opened-chats.json")) or own.exists(os.path.join(home, "sort-chats.json")):
-        # there once Shabash opened a chat (sort-chats.json until 4 Nov: openedchats moves it on first use)
+    if _opened_chats():
         import chatlock
 
         why = chatlock.refusal(e, tool, inp, e.get("cwd"))
         if why:
             return why, None
-        _tidy_step(e)
     why = _plan_first(e, home, tool, inp)
     if why:
         return why, shabash_line.HELD_PLAN
     return _commit_holds(e, home, cmd) if cmd is not None and "commit" in cmd else None
 
 
+def _opened_chats() -> bool:
+    """Shabash has opened a chat: its record of them is there (sort-chats.json until 4 Nov: openedchats moves it on first
+    use)."""
+    return any(own.exists(os.path.join(flags.home(), f)) for f in ("opened-chats.json", "sort-chats.json"))
+
+
 def _tidy_step(e: Event) -> None:
     """A Tidy up chat is about to change files: how each one it may change is now is kept first, so an edit of the
     person's since the last step is known as theirs (tidystate.before). Never in the step's way."""
-    import openedchats
-
     step = agentio.writes(e)
-    if not step:
+    if not step or not _opened_chats():
         return
     try:
+        import openedchats
+
         tidy = openedchats.tidy_of(agentio.session_id(e))
         if tidy:
             import tidystate
@@ -288,32 +320,32 @@ def _tidy_step(e: Event) -> None:
         agentio.trace("tidystate.before")
 
 
-def _commit_holds(e: Event, home: str, cmd: str) -> tuple[Said, str | None] | None:
+def _commit_holds(e: Event, home: str, cmd: str, ours: bool = True) -> tuple[Said, str | None] | None:
     """The holds a commit meets, each where the person added its block for the repo the commit runs in (blocks.py): the
     person's checks not passed since the last edit (commit-checks: commitchecks.py), a key in the lines it adds
     (no-keys: keygate.py, E11), and a known shortcut in them (no-shortcuts: qualitygate.py), the lines read once for
-    both; and, with Plan checks on, as _plan_first, a commit of a thread none of whose steps is started
-    (_step_first). Each is never in the way when it fails, as the holds above."""
-    import commitchecks, keygate, tool_call
+    both; and, with Plan before coding on, as _plan_first, a commit of a thread none of whose steps is started
+    (_step_first), only in a chat Shabash is in (ours), as no other has a thread. Each is never in the way when it
+    fails, as the holds above."""
+    import commitchecks, keygate, rulebook, tool_call
 
-    folder = tool_call.commit_folder(e) or e.get("cwd")
-    why = commitchecks.held(e, cmd) if blocks.on(folder, "commit-checks") else None
+    due = rulebook.due(tool_call.commit_folder(e) or e.get("cwd"))
+    checks = due.rule("R-commit-checks")
+    why = commitchecks.held(checks, e, cmd) if checks else None
     if why:
         return why, "Held the commit until this repo's checks pass"
-    keys, shortcuts = blocks.on(folder, "no-keys"), blocks.on(folder, "no-shortcuts")
+    keys, shortcuts = due.rule("E11"), due.rule("R-new-shortcuts")
     got, key = None, None
     if keys or shortcuts:
         try:
             got = keygate.added(e, home, cmd)
-            key = (
-                keygate.held(e, home, cmd, got) if got and keys else None
-            )  # no commit, or not ticked: nothing to look at
+            key = keygate.held(keys, got) if got and keys else None  # no commit, or not ticked: nothing to look at
         except Exception:
             agentio.trace("keygate")
             got, key = None, None
     if key:
         return key, "Held a commit with a key in it"
-    step = _step_first(e, home, cmd)
+    step = _step_first(e, home, cmd) if ours else None
     if step:
         return step, shabash_line.HELD_STEP
     if not got or not shortcuts:
@@ -321,18 +353,19 @@ def _commit_holds(e: Event, home: str, cmd: str) -> tuple[Said, str | None] | No
     try:
         import qualitygate
 
-        shortcut = qualitygate.held(got)
+        shortcut = qualitygate.held(shortcuts, got)
     except Exception:
         agentio.trace("qualitygate")
         shortcut = None
     return (shortcut, shabash_line.HELD_SHORTCUT) if shortcut else None
 
 
-def _step_holds(e: Event, home: str, cmd: str | None) -> tuple[Said, str | None] | None:
+def _step_holds(e: Event, home: str, cmd: str | None, began: float, github: OnGitHub) -> tuple[Said, str | None] | None:
     """The holds a git step meets: past the person's Who does git choice (whogate.py), a force-push or a rebase of a
-    branch on GitHub (historygate.py) and a PR past the team's size (sizegate.py; Robin, 5 Nov: a rule that must hold is
+    branch on GitHub (historygate.py), a push that merges what the person merges themselves (pushgate.py) and a PR past the team's size (sizegate.py; Robin, 5 Nov: a rule that must hold is
     refused at its step), each reading its own block where the step runs (blocks.py). Each never in the way: an error
-    is written down and the command goes on."""
+    is written down and the command goes on. began: when held() started, for the one that asks a remote (pushgate). github: for a merge
+    that names another ticked repo (whogate)."""
     if cmd is None:
         return None
     import importlib
@@ -344,6 +377,7 @@ def _step_holds(e: Event, home: str, cmd: str | None) -> tuple[Said, str | None]
             "push" in cmd or "rebase" in cmd or "pull" in cmd or "merge" in cmd,
             shabash_line.HELD_HISTORY,
         ),
+        ("pushgate", "push" in cmd, shabash_line.HELD_PUSH),
         (
             "sizegate",
             "pr create" in cmd,
@@ -353,7 +387,8 @@ def _step_holds(e: Event, home: str, cmd: str | None) -> tuple[Said, str | None]
         if not on:
             continue
         try:
-            why = importlib.import_module(name).held(e, home)
+            gate = importlib.import_module(name)
+            why = gate.held(e, home, *({"pushgate": (began,), "whogate": (github,)}.get(name, ())))
         except Exception:
             agentio.trace(name)
             why = None
@@ -367,25 +402,81 @@ def _step_holds(e: Event, home: str, cmd: str | None) -> tuple[Said, str | None]
 MERGE_PASSED = ("checks", "review")  # the order a merge's line names what it passed (mergegate.hold)
 
 
-def _routes_held(cmd: str, cwd: str | None, agent: str) -> tuple[str, ...]:
-    """What is refused when it's made around `gh`, by the line the person sees (_routes_in), under the blocks of the
-    repo the chat is in and of each repo it runs gh or curl in after a `cd`: no other folder is looked up, as each can
-    cost a git call and a hook has 5 seconds."""
+def _routes_held(
+    tool: str, inp: Mapping[str, object], cmd: str, cwd: str | None, github: OnGitHub, agent: str
+) -> tuple[Said, str] | None:
+    """The refusal of what is made around `gh` under the blocks (_routes_in) of the repo the chat is in, and of each repo
+    it runs gh or curl in after a `cd`: no other folder is looked up, as each can cost a git call and a hook has 5
+    seconds. A merge that names another ticked repo is judged by that one's blocks instead (OnGitHub.judged_there,
+    _routes_named)."""
     folders = [cwd or ""]
     if "cd " in cmd:
         import stepwrites
 
         ran = stepwrites.commands_in(cmd, cwd or "")
         folders += [here for words, here in ran if any("gh" in w or "curl" in w for w in words)]
-    return tuple(dict.fromkeys(line for f in dict.fromkeys(folders) for line in _routes_in(f, agent)))
+    for folder in dict.fromkeys(folders):
+
+        def own(repo: str, folder: str = folder) -> bool:
+            return not repo or not github.judged_there(folder, repo)
+
+        why = _route_refused(tool, inp, folder, _routes_in(folder, agent), own)
+        if why:
+            return why
+    return None
+
+
+def _route_refused(
+    tool: str,
+    inp: Mapping[str, object],
+    folder: str,
+    routes: tuple[str, ...],
+    own: Callable[[str], bool],
+) -> tuple[Said, str] | None:
+    """The refusal, in the repo folder is in, of a call made around `gh` that does one of routes (mergeroutes.held)."""
+    if not routes:
+        return None
+    import mergeroutes, rulebook
+
+    yes = rulebook.due(folder).rule("R-merge-routes")
+    return mergeroutes.held(yes, tool, inp, routes, own) if yes else None
+
+
+def _named_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> tuple[Said, str | None] | None:
+    """What holds a `gh pr merge` in cmd that names a ticked repo and runs outside it (mergegate.outside): each hold the
+    same merge meets when it's run in that repo, with nothing read in the folder it runs in."""
+    import mergegate
+
+    for merge, folder in mergegate.outside(cmd, e.get("cwd"), github):
+        there: Event = {**e, "cwd": folder, "tool_input": {"command": merge}}
+        why = _pr_held(there, home, merge, began, github) or _step_holds(there, home, merge, began, github)
+        if why:
+            return why
+    return None
+
+
+def _routes_named(
+    tool: str, inp: Mapping[str, object], cwd: str | None, github: OnGitHub, agent: str
+) -> tuple[Said, str] | None:
+    """The refusal of a merge made around `gh` that names a ticked repo and isn't made in it (mergegate.named_in), under
+    that repo's blocks (_routes_in). A merge only: never a mark-ready or a PR opened."""
+    import mergegate, mergeroutes
+
+    for repo in mergeroutes.named(tool, inp):
+        for folder in mergegate.named_in(repo, [cwd], github):
+            merge = tuple(line for line in _routes_in(folder, agent) if line == shabash_line.HELD_ROUTE)
+            why = _route_refused(tool, inp, folder, merge, repo.__eq__)
+            if why:
+                return why
+    return None
 
 
 def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
     """What is refused when it's made around `gh` in the repo folder is in, by the line the person sees: a merge, a
     mark-ready and a PR opened with checks-before-merge added, and a merge with any other block that holds one (Robin,
-    7 Dec: yes), since none of them can check a merge Shabash can't read. A block counts only where it holds a
-    `gh pr merge`: who-does-git unless the agent does every git step, review-first in Claude Code, and main-checks in an
-    agent whose record says how a check ended."""
+    7 Dec: yes) or where the person merges one kind of PR themselves, since none of them can check a merge Shabash
+    can't read. A block counts only where it holds a `gh pr merge`: review-first in Claude Code, and main-checks in an
+    agent whose record says how a check ended; who-does-git by who merges (blocks.agent_merges)."""
     import repotop
 
     choices = repotop.choices(folder)
@@ -393,8 +484,6 @@ def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
     if "checks-before-merge" in on:
         return shabash_line.HELD_ROUTE, shabash_line.HELD_MARKED_READY, shabash_line.HELD_OPENED
     on &= {*blocks.MERGE_STAGE, "review-first"}
-    if blocks.who_of(choices) == "all":
-        on.discard("who-does-git")
     if agent != "claude":
         on.discard("review-first")
     if "main-checks" in on:
@@ -402,21 +491,16 @@ def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
 
         if agent not in commitchecks.READS:
             on.remove("main-checks")
-    return (shabash_line.HELD_ROUTE,) if on else ()
+    return (shabash_line.HELD_ROUTE,) if on or blocks.person_merges(choices) else ()
 
 
-def _merge_gates(cmd: str, cwd: str | None, agent: object, merge: bool) -> tuple[tuple[bool, bool], bool]:
-    """((whether a `gh pr merge` or `gh pr ready` in cmd waits for its checks, and for its review), whether a merge
-    asks its stage): where the person added checks-before-merge, review-first for Claude Code's step, and one of
-    blocks.MERGE_STAGE for a merge, for the repo of a folder one of them runs in (mergegate.merges: after a `cd`), so a
-    block added for any repo the command names holds it."""
+def _pr_steps(cmd: str) -> set[str]:
+    """Which of merge and ready cmd runs with `gh pr` (mergegate.steps_in): a few string tests for a command with none."""
+    if not ("pr" in cmd and ("merge" in cmd or "ready" in cmd)):  # gh itself may be in a variable: $GH
+        return set()
     import mergegate
 
-    folders = [f for _, _, f, _ in mergegate.merges(cmd, cwd)] or [cwd]
-    return (
-        any(blocks.on(f, "checks-before-merge") for f in folders),
-        agent == "claude" and any(blocks.on(f, "review-first") for f in folders),
-    ), merge and any(blocks.on(f, b) for f in folders for b in blocks.MERGE_STAGE)
+    return mergegate.steps_in(cmd)
 
 
 # the person's own files of choices, which only they change, in Shabash: Claude changing one could switch off the very
@@ -427,8 +511,8 @@ def _own_files() -> list[tuple[str, str]]:
     return [
         (
             repochoices.file(),
-            "your checks before a commit and before a merge into the default branch, the blocks you added, and which "
-            "repos are yours or a team's",
+            "your checks before a commit and before a merge into the default branch, the blocks you added, who merges "
+            "PRs, and which repos are yours or a team's",
         ),
         (os.path.join(flags.home(), "shabash.config.json"), "your Shabash settings"),
         # whogate reads it for a Save or Restore chat's pass: Claude writing "answered" there could let itself commit
@@ -457,8 +541,9 @@ def _a_chat(p: str, into: bool = False) -> bool:
         return True
     import reads
 
-    # a folder of chats, checked by name only (Claude Code's history, which the person agreed Shabash reads)
-    return into and "/memory" not in low[len(top) :] and reads.at(p, "claude-history").isdir()
+    # a folder of chats the command itself names, checked by name only: part of looking at the step (the yes to the
+    # hooks), and no chat is listed or opened
+    return into and "/memory" not in low[len(top) :] and reads.at(p, "before_tool").isdir()
 
 
 def _choices_change(tool: str, inp: Mapping[str, object], cwd: str | None) -> Said | None:
@@ -480,8 +565,8 @@ def _choices_change(tool: str, inp: Mapping[str, object], cwd: str | None) -> Sa
         import rulebook
 
         if what:
-            return rulebook.held("R-own-files", OWN_REFUSED.format(what=what, where=_shown(f)))
-        return rulebook.held("R-chat-records", CHATS_REFUSED.format(where=_shown(f)))
+            return rulebook.always("R-own-files").refuse(OWN_REFUSED.format(what=what, where=_shown(f)))
+        return rulebook.always("R-chat-records").refuse(CHATS_REFUSED.format(where=_shown(f)))
 
     if tool in agentio.EDITS:
         for p in stepwrites.written(tool, inp):
@@ -502,7 +587,7 @@ def _choices_change(tool: str, inp: Mapping[str, object], cwd: str | None) -> Sa
                 # a target in a variable, in a command that names the records' folder: it can't be read, so held
                 import rulebook
 
-                return rulebook.held("R-chat-records", CHATS_REFUSED.format(where="a path in a variable"))
+                return rulebook.always("R-chat-records").refuse(CHATS_REFUSED.format(where="a path in a variable"))
     return None
 
 
@@ -567,7 +652,7 @@ def _thread_files(tool: str, inp: Mapping[str, object], cwd: str | None) -> Said
     if any(p.startswith(top) and p.endswith(".md") and recorded_file(p, home) for p in named):
         import rulebook
 
-        return rulebook.held("R-thread-files", THREAD_FILES_REFUSED)
+        return rulebook.always("R-thread-files").refuse(THREAD_FILES_REFUSED)
     return None
 
 
@@ -595,16 +680,17 @@ def _plan_first(e: Event, home: str, tool: str, inp: Mapping[str, object]) -> Sa
     to waits for its plan, or None. Read from the thread's log at each step, so the first edit, each one after it and
     an ask added after the plan are one case, and a second chat on the thread is held by the same log. In order:
 
-      Plan checks off, a cloud event, no session id, or a step that isn't an edit or names no file   not held
+      Plan before coding off, a cloud event, no session id, or a step that isn't an edit or names no file   not held
       the chat on no thread (it named no task), or a subagent sent for none                          not held
       each file's thread (_threads_of) isn't typed (an old thread), or waits for nothing (_waits): a fix, or a
       change whose every open ask is in a saved plan                                                 not held
-      the agent can't make the call the refusal names without asking (agentio.helper_ready with it): a refusal
+      the agent can't make the call the refusal names without asking (agentio.helper_here with it): a refusal
       naming a call it can't make would trap it                                                      not held
       none of that thread's files is one git tracks in a ticked folder (_tracked)                    not held
       a change not yet grown (Record.plan_needed) whose branch, counted in that tracked file's folder, is still at
       or under levers.PLAN_LINES changed lines (_grown); past them, a `grown` line is written, and it is held from
       then on                                                                                         not held
+      a chat that may have none of the tools, making the same step again (_held_for)                  not held
       else             held, naming the call: save_plan for a change's asks, save_task for a question
 
     Not seen: a file named through a glob, or written by a program the step runs (python3 -c), as stepwrites says. A
@@ -612,22 +698,38 @@ def _plan_first(e: Event, home: str, tool: str, inp: Mapping[str, object]) -> Sa
     sid = agentio.session_id(e)
     if not sid or e.get("cloud") or (tool not in agentio.EDITS and tool != "Bash"):
         return None
-    if not flags.person_on("design_checks"):
+    import rulebook
+
+    yes = rulebook.due().rule("R-plan-first")
+    if not yes:
         return None
     try:
-        import agents, stepwrites
+        import stepwrites
 
         paths = stepwrites.paths(tool, inp, e.get("cwd"))
         for tid, theirs in _threads_of(e, home, sid, paths).items():
             wait = _waits(home, tid)
-            folder = _tracked(theirs) if wait and agentio.helper_ready(agents.of(e), wait[1]) else None
+            folder = _tracked(theirs) if wait and agentio.helper_here(e, wait[1]) else None
             if wait and folder and (wait[2] or _grown(home, tid, folder)):
-                import rulebook
-
-                return rulebook.held("R-plan-first", wait[0] + (PLAN_FIRST_AGENT if e.get("agent_id") else ""))
+                words = _held_for(e, tid, wait[1], wait[0], "\n".join(sorted(theirs)))
+                if words:
+                    return yes.refuse(words)
     except Exception:  # never in the way: written down, and the step goes on
         agentio.trace("before_tool plan_first")
     return None
+
+
+def _held_for(e: Event, tid: str, call: str, words: str, step: str = "") -> str | None:
+    """A refusal's words that name a call, for this chat, or None when the step goes through: a chat that may not have
+    the tool is told to make the step again, and that one does (chat_tools.lets_by), so no chat is held for a call it
+    can't make."""
+    import chat_tools
+
+    if e.get("agent_id"):
+        words += PLAN_FIRST_AGENT
+    if not chat_tools.may_lack(e):
+        return words
+    return None if chat_tools.lets_by(e, tid, call, step) else words + chat_tools.AGAIN
 
 
 def _threads_of(e: Event, home: str, sid: str, paths: list[str]) -> dict[str, list[str]]:
@@ -674,18 +776,23 @@ def _step_first(e: Event, home: str, cmd: str) -> Said | None:
     """Why an agent's `git commit` is refused while none of the steps of the thread its branch is linked to is
     started (commit_asks.unstarted), naming start_ask, or None. Held only where that thread is, by ID, the one
     start_ask acts on: the chat's current thread (chat_marks.current_task, the session a subagent shares with its
-    chat), so the call the refusal names is one that lets the commit through. Not held: Plan checks off, a cloud
+    chat), so the call the refusal names is one that lets the commit through. Not held: Plan before coding off, a cloud
     event, a commit in a folder whose branch is linked to no thread (_branch_thread: off a thread's branch) or to
     another than the chat's, one finishing a merge, cherry-pick, revert or rebase (it names no step:
     commit_asks.fields' brought), a folder git names no folder of its own for, an old thread, one with no steps or of
     only files git ignores, and an agent that can't call start_ask without asking (a refusal naming a call it can't
-    make would trap it). A subagent is told to go back to its chat. A log or git that fails is written down and the
-    commit goes on."""
+    make would trap it), and the second try of a chat that may not have it (_held_for). A subagent is told to go back to
+    its chat. A log or git that fails is written down and the commit goes on."""
     cwd = e.get("cwd")
-    if not cwd or e.get("cloud") or not flags.person_on("design_checks"):
+    if not cwd or e.get("cloud"):
+        return None
+    import rulebook
+
+    yes = rulebook.due().rule("R-step-first")
+    if not yes:
         return None
     try:
-        import agents, chat_marks, commit_asks, threadgate, threadlog, tool_call
+        import chat_marks, commit_asks, threadgate, threadlog, tool_call
 
         on = chat_marks.current_task(home, agentio.session_id(e))
         chats = on[1] if on else None  # the thread start_ask acts on
@@ -694,12 +801,11 @@ def _step_first(e: Event, home: str, cmd: str) -> Said | None:
             d = tool_call.ran_in(run, m, cwd)
             tid = _branch_thread(home, d) if d else None
             asks = commit_asks.unstarted(threadlog.read(home, tid)) if tid and tid == chats else []
-            if asks and threadgate._underway(d) is False and agentio.helper_ready(agents.of(e), "start_ask"):
-                import rulebook
-
+            if tid and asks and threadgate._underway(d) is False and agentio.helper_here(e, "start_ask"):
                 named = ", ".join(asks[:-1]) + " or " + asks[-1] if len(asks) > 1 else asks[0]
-                words = STEP_FIRST.format(asks=named) + (PLAN_FIRST_AGENT if e.get("agent_id") else "")
-                return rulebook.held("R-step-first", words)
+                words = _held_for(e, tid, "start_ask", STEP_FIRST.format(asks=named), cmd)
+                if words:
+                    return yes.refuse(words)
     except Exception:  # never in the way: written down, and the commit goes on
         agentio.trace("before_tool step_first")
     return None

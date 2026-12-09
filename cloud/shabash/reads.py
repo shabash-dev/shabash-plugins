@@ -65,6 +65,7 @@ if TYPE_CHECKING:
         stdin: Optional[int]  # subprocess.DEVNULL and the like; None, its default
         umask: int
         errors: str
+        start_new_session: bool  # a run with no terminal to ask at
 
     class _TextOn(TypedDict):
         text: Literal[True]  # its output decoded: a CompletedProcess[str]
@@ -265,6 +266,12 @@ def exists(path: str, why: str | None) -> bool:
     return os.path.exists(path)
 
 
+def there(path: str, why: str | None) -> bool:
+    """exists(), but False only when nothing is known to be there: see at.there."""
+    look(path, why)
+    return at(path, why).there()
+
+
 def lexists(path: str, why: str | None) -> bool:
     look(path, why)
     return os.path.lexists(path)
@@ -434,7 +441,7 @@ class at:
 
     and what goes with reading it is part of that line, recorded by its call when the place is only looked at:
 
-      exists, lexists, isdir, isfile, islink, getmtime, getsize, stat, lstat, listdir, scandir, walk, glob
+      exists, there, lexists, isdir, isfile, islink, getmtime, getsize, stat, lstat, listdir, scandir, walk, glob
                                                           a look or a listing made to read the place: no line of
                                                           its own (looked() and listed() record one when that is
                                                           all that happens, as when the place isn't there)
@@ -572,6 +579,15 @@ class at:
     # ---- what goes with reading it: part of its line
     def exists(self, f: str | None = None) -> bool:
         return os.path.exists(self._in(f))
+
+    def there(self, f: str | None = None) -> bool:
+        """Whether something is there, as exists() says, for a caller that acts on there being nothing: what can't be
+        told (a folder above it can't be opened), which exists() answers False, raises OSError."""
+        try:
+            os.stat(self._in(f))
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return True
 
     def lexists(self, f: str | None = None) -> bool:
         return os.path.lexists(self._in(f))

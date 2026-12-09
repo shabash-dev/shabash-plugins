@@ -27,6 +27,7 @@ RUNS = {
         "hash-object",
         "log",
         "ls-files",
+        "ls-remote",
         "ls-tree",
         "merge-base",
         "merge-tree",

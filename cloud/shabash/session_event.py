@@ -33,11 +33,12 @@ import kinds  # the closed sets, the events filed among them (agents loads it al
 import levers  # the product's counts and windows (a copy of the engine's, like flags)
 import own  # the data folder's files
 import shabash_line  # the line the person sees when Shabash steps in
+import whose_chat  # whether this chat is one Shabash is in
 from base import text
 
 # the hook's parts, one concern each: this file is its main() and the events it answers alone. A module is compiled
 # once and kept between runs; the file a hook starts as is compiled on every run
-import after_tool, chat_branch, chat_place, compact_note, day_start, event_log, mark_box, parks, prompt_note
+import after_tool, chat_branch, chat_place, cleanup_ask, compact_note, day_start, event_log, mark_box, parks, prompt_note
 import standing_rules, stop_sends, turns
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
@@ -176,6 +177,7 @@ def chore_event(e: Event, kind: str, ours: bool) -> None:
     home, sid = flags.home(), agentio.session_id(e)
     e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
     mark = os.path.join(home, "asking", sid) if sid else None
+    turns.note_said(e, kind, home, sid)
     if prompt_note.opens_row(e, kind):
         return
     if kind == "PostToolUse":
@@ -207,14 +209,22 @@ def no_thread(e: Event, kind: str, ours: bool) -> bool:
     return False
 
 
-def main() -> None:
+def heard() -> Event | None:
+    """The event on stdin, or None for one this hook does nothing about."""
     e = agentio.event()
     if e is None:
-        return  # Shabash was deleted or is in the Trash, or the input isn't JSON: do nothing
+        return None  # Shabash was deleted or is in the Trash, or the input isn't JSON
+    if not agentio.answered(e) or not whose_chat.ours(e):
+        return None  # an agent that's off, or a chat Shabash isn't in
     # Cursor runs Shabash's own entry in ~/.cursor/hooks.json and the copy in ~/.claude/settings.json: the copy steps
     # aside wherever the entry is there, so each event is counted once
-    if agentio.twin(e, "session_event") or not agentio.answered(e):
-        return  # counted by the other entry, or a Codex or Cursor not ticked in Setup
+    return None if agentio.twin(e, "session_event") else e
+
+
+def main() -> None:
+    e = heard()
+    if e is None:
+        return
     kind = e.get("hook_event_name") or ""
     if kind == "PermissionRequest":
         kind = "Notification"  # Codex is about to ask you: what Claude's permission prompt says
@@ -237,6 +247,7 @@ def main() -> None:
     took = mark_box._take_task(e, kind, home, sid, place)
     mark_box.log_task(home, e.get("session_id"), took)
     turns.note_turn(e, kind, home, sid)
+    turns.note_said(e, kind, home, sid)  # before the event's line is logged: the app reads both at that line
     chat_branch.note_branch(kind, home, sid, place)
     if prompt_note.opens_row(e, kind):
         return
@@ -260,6 +271,7 @@ def main() -> None:
     prompt_note.say_popup(e, home, ours, rec.get("where"))
     if mark:
         _asking(mark, kind, e, rec)
+    cleanup_ask.note_jobs(e, home, sid, rec)
     if kind == "Stop":
         standing_rules.rewound(e, home, sid)  # a turn with no tool step (else checked at its first): nothing to say
         e["stop_hook_active"] = agentio.carried_on(e, home)  # Cursor's is read from its loop_count
@@ -267,9 +279,9 @@ def main() -> None:
     go = stop_sends._stop_send(e, home, sid, rec) if kind == "Stop" else None
     # Claude writes its notes' files itself; Codex saves them with Shabash's helper, so it gets notes once that's set
     # up; Cursor's prompt hook can't carry notes, so Cursor gets them when a chat starts (start_note), and a thread
-    # command's with its first tool step (keep_command)
+    # command's, and a block turned on or off since, with its first tool step (keep_command)
     p = agentio.profile(e)
-    if kind == "UserPromptSubmit" and (not p.helper_file or agentio.helper_ready(p.id)):
+    if kind == "UserPromptSubmit" and (not p.helper_file or agentio.helper_here(e)):
         (_say_notes if p.note_each_prompt else prompt_note.keep_command)(e, home, sid, place)
     event_log.log(home, rec)
     parks._hand_over(kind, home, sid)  # after the turn's last word is logged: the decision is never older than the row
@@ -284,10 +296,11 @@ def _run_step(home: str, sid: str | None) -> None:
     engine makes that file as the run starts and removes it as it ends (runs._background); the hook only counts in a
     file that's there, never makes one, so a session that isn't a running run (one resumed after its run ended, any
     other chat) writes nothing. A count that can't be written is lost, and the rest of the hook goes on."""
-    if not sid or os.path.basename(sid) != sid or sid.startswith("."):
-        return  # a session ID is a name, never a path
+    path = turns.run_steps(home, sid)
+    if not path:
+        return
     try:
-        fd = own.os_open(os.path.join(home, "run-steps", sid), os.O_RDWR)  # no O_CREAT: only a running run's file
+        fd = own.os_open(path, os.O_RDWR)  # no O_CREAT: only a running run's file
     except OSError:
         return  # not a running run's session (the usual case), or its file can't be opened
     try:
@@ -307,16 +320,33 @@ def _run_step(home: str, sid: str | None) -> None:
 def given_again(e: Event) -> None:
     """Claude Code started, resumed, cleared or compacted this chat (SessionStart): the standing rules it was told
     (standing) go in full again. After a compaction they go at once, with the note, since the rest of a turn can
-    run after it before the person's next message; a resumed or cleared chat gets them with its next message."""
+    run after it before the person's next message; a resumed or cleared chat gets them with its next message. A resumed
+    chat still reads what it was told, so which rules that was is kept (standing_rules.due_again)."""
     home, sid = flags.home(), agentio.session_id(e)
     if not sid or not agentio.profile(e).says_compacted:
         return
-    standing_rules.forget_given(home, sid)
+    if e.get("source") in ("compact", "clear"):
+        standing_rules.forget_given(home, sid)
+    else:
+        standing_rules.due_again(home, sid)
+    cleanup_ask.note_resumed(e, home, sid)
+    import chat_tools
+
+    chat_tools.began(e)
     if e.get("source") == "startup":  # once a chat: each chat's records, kept a while, then taken out
         import status_note
 
-        for kind in (standing_rules.GIVEN, standing_rules.NOTE, "keptup", "migrationtold", status_note.GOAL):
+        for kind in (
+            standing_rules.GIVEN,
+            standing_rules.NOTE,
+            "keptup",
+            "migrationtold",
+            chat_tools.KIND,
+            status_note.GOAL,
+        ):
             standing_rules.prune(os.path.join(home, kind), levers.CHAT_RECORDS_KEPT_DAYS)
+        # the app sorts by this one, so a chat left open and quiet keeps it as long as its thread is listed
+        standing_rules.prune(os.path.join(home, turns.SAID), levers.THREAD_QUIET_DAYS)
     # Start of day's chat gets no task note (day_chat_logged), unless Claude named other work there
     if e.get("source") == "compact" and not (
         day_start.day_chat(e, "SessionStart", home, sid) and not mark_box._box_waiting(home, sid)
@@ -341,15 +371,16 @@ def _say_notes(e: Event, home: str, sid: str, place: PlaceFn) -> None:
 
 def start_note(e: Event) -> None:
     """Cursor's chat is starting: logged, so Shabash knows the chat and its folder before its first prompt, and told
-    how to name its task (Cursor takes notes only here, not with each prompt)."""
+    how to name its task (Cursor takes notes here and after a tool step, not with each prompt: keep_command)."""
     import datetime
 
     home = flags.home()
     sid = agentio.session_id(e)
-    if sid and agentio.helper_ready(agentio.profile(e).id):
+    if sid and agentio.helper_here(e):
         ctx = prompt_note.notes(e, home, sid)
         if ctx:
             print(json.dumps(agentio.context(e, ctx)))
+            standing_rules.gave(home, sid, ctx)
     event_log.log(
         home,
         {

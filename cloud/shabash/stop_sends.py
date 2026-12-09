@@ -4,7 +4,7 @@ the person typing, and the record of each send. Part of the prompt hook (session
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, flags, levers, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
+import agentio, levers, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
 
 # the prompt hook's other parts (session_event.py)
 import chat_marks, chat_place, cleanup_ask, design_checks, event_log, fix_ask, mark_box, note_text, parks
@@ -30,9 +30,6 @@ if TYPE_CHECKING:
 # (Robin, 8 Oct: back behind a switch, on for Robin first; a person can turn it off in Settings). It stops when the
 # turn ended on a NEEDS YOU line (the row shows it and the app notifies) or nothing is left but "You:" steps. It changes
 # no setting and no permission: it's the Stop hook's answer, read by Claude like the note on a prompt.
-# Once a thread is finished, it sends Claude once to the next part of what the person asked (next_piece), past a
-# question the person's Settings already answer. A turn that did work and ends asking the person is sent back once per
-# message of theirs to check the question against what they already decided (ask_check).
 # Every send goes as one status (status_note; Robin, 3 Dec): the chat's goal, what's done, the send's words as Next,
 # what waits on the person, and the work it filed in a turn a send started, parked for the person unless all bugs.
 
@@ -70,23 +67,31 @@ def sends_path(home: str, sid: str) -> str:
     return os.path.join(home, "sends", sid)
 
 
-def sends_in_a_row(home: str, sid: str, said: str) -> int:
-    """The Stop hook's sends since the person's last message (said: person_said) in this chat, 0 when it's a newer
-    message than the count was kept for. Only the person's message starts it again, never a Stop that merely wasn't
-    carried on (a background task's notification starts a turn of its own). One gate for every sender, whatever each
-    one's own limit: at levers.STOP_SENDS_IN_A_ROW_MAX nothing is sent until the person types (Robin, 27 Oct: "make
-    sure that loop never happens ever")."""
+def _sends_kept(home: str, sid: str) -> tuple[str, int]:
+    """(the person's message the count was kept for, "" when none was known; the sends since), as count_send kept it."""
     try:
         with own.open_text(sends_path(home, sid)) as fh:
-            kept, _, n = fh.read().strip().rpartition("\t")
-        return int(n) if kept == said else 0
-    except (OSError, ValueError):  # no count kept, or one that doesn't read: none since that message
-        return 0
+            kept, _, n = fh.read().rpartition("\t")
+        return kept, int(n)
+    except (OSError, ValueError):  # no count kept, or one that doesn't read: none sent
+        return "", 0
+
+
+def sends_in_a_row(home: str, sid: str, said: str) -> int:
+    """The Stop hook's sends since the person's last message (said: person_said) in this chat, 0 when it's another
+    message than the count was kept for; when none is known the count runs on. Only the person's message starts it
+    again, never a Stop that merely wasn't carried on (a background task's notification starts a turn of its own). One
+    gate for every sender, whatever each one's own limit: at levers.STOP_SENDS_IN_A_ROW_MAX nothing is sent until the
+    person types (Robin, 27 Oct: "make sure that loop never happens ever")."""
+    kept, n = _sends_kept(home, sid)
+    return 0 if said and said != kept else n
 
 
 def count_send(home: str, sid: str, said: str, n: int) -> bool:
-    """One more send in a row since the person's message said: n + 1 kept. False when it can't be kept, so the send
-    doesn't go: a send the cap can't count never goes out."""
+    """One more send in a row since the person's message said (the one kept before, when it isn't known now, so its
+    being known again never starts the count over): n + 1 kept. False when it can't be kept, so the send doesn't go: a
+    send the cap can't count never goes out."""
+    said = said or _sends_kept(home, sid)[0]
     try:
         os.makedirs(os.path.dirname(sends_path(home, sid)), exist_ok=True)
         with open(sends_path(home, sid), "w") as fh:
@@ -113,30 +118,21 @@ def moved_on(home: str, sid: str) -> None:
 
 
 def waiting_cleanup(e: Event, home: str, sid: str, task: str) -> tuple[str, str] | None:
-    """keep_going's send at a Stop that waits on the person: what this chat or its agents started that may still be
-    running and it hasn't been asked about (clean_up_due, the same record as the finished list's ask), named once, else
-    None. 25 Oct: a chat ended on NEEDS YOU with its last step open, and its agent's timed-out script ran on for 75
-    minutes. The check of its question (ask_check) goes in the same send when it's due, using up that message's check
-    and logged as its own send (sent: askcheck), so the turn's end starts one turn, not two (Robin, 1 Dec)."""
+    """keep_going's send at a Stop that waits on the person: the commands this chat or its agents detached that may
+    still be running and it hasn't been asked about (clean_up_due, the same record as the finished list's ask), named
+    once, else None."""
     got = cleanup_ask.clean_up_due(e, home, sid, task)
     if not got:
         return None
     note_going(home, sid, sent="cleanup")
     shabash_line.say("Asked Claude to stop what it left running before it waits on you")
-    # the turn waits on the person, so the check of its question (ask_check) is usually due at this same Stop: it goes
-    # in this send, not in a turn of its own after it, which would re-read the whole chat again (Robin, 1 Dec)
-    check = ask_check(e, home, sid, jobs_named=True)
     return (
         "send",
         "Shabash: before you wait on the person, this chat or its agents started these, which may still be running: "
-        f"{cleanup_ask.started_list(got)}. Stop any that the work no longer needs (a background job with TaskStop, a command by "
-        "its process) and check with `ps` that it's gone: a command that ran past its time limit keeps running, and a "
-        "`pkill` inside the sandbox is refused. Or say in one line why it stays. "
-        + (
-            "Then, " + check.removeprefix("Shabash: ")
-            if check
-            else "Then end the turn as you meant to, with your NEEDS YOU line if it had one. Don't mention this note unless asked."
-        ),
+        f"{cleanup_ask.started_list(got)}. Stop any that the work no longer needs, by its process, and "
+        "check with `ps` that it's gone: a `pkill` inside the sandbox is refused. Or say in one line why it stays. "
+        "Then end the turn as you meant to, with your NEEDS YOU line if it had one. Don't mention this note unless "
+        "asked.",
     )
 
 
@@ -148,13 +144,6 @@ GO_ON = re.compile(
     r".{0,160}?\b(start|begin|go on|go ahead|carry on|continue|keep going|proceed|move on|pick (it|that|this) up|"
     r"get (going|started)|push|commit|ship it|do (it|that|this|the next)|run it)\b"
     r"|^\W*(needs you:\s*)?(start|begin|continue with|go on (with|to)|move on to)\b[^?\n]{0,200}\bnext\b[^?\n]*\?"
-)
-
-
-# an offer that waits for a yes with no question mark ("Say yes and I'll switch them", "Say the word and I'll start"):
-# a question for the person all the same, so the ask check reads it as one (ask_check)
-OFFER = re.compile(
-    r"(?i)\b(say (yes|the word|go|so)|just say|give me the (word|go-ahead|nod))\b[^.?!\n]{0,40}\b(i'll|i will|and i)\b"
 )
 
 
@@ -217,7 +206,7 @@ def left_open(home: str, sid: str) -> tuple[str, str] | None:
     """At a Stop, after this chat moved on to a new thread: (a short label for the row, what Claude is told) when the
     thread it left still has steps not ticked and its list has no `Hand-off:` line (Robin, 16 Oct: a chat that moves to
     a new thread finishes or hands off the last one). The list is read again by the thread's id, so steps ticked since
-    count. None, and nothing kept, once it's finished, handed off or gone."""
+    count. None, and nothing kept, once it's finished, handed off, closed or gone."""
     try:
         with own.open_text(mark_box.leaving_path(home, sid)) as fh:
             was = json.load(fh)
@@ -228,7 +217,7 @@ def left_open(home: str, sid: str) -> tuple[str, str] | None:
 
     c = checklist.by_id(tid)
     open_ = [i["text"] for i in (c["items"] if c else []) if not i.get("done")]
-    if not c or c.get("archived") or c.get("handoff") or not open_:
+    if not c or c.get("archived") or c.get("handoff") or not open_ or parks.ended(home, sid, tid):
         mark_box.forget_leaving(home, sid)
         return None
     steps = "; ".join(note_text.fence(x[:120]) for x in open_[:6])
@@ -273,141 +262,6 @@ def all_ticked(e: Event, home: str, sid: str, cur: Now) -> tuple[str, str] | Non
     return ("send", cleanup_ask.clean_up(cur["task"], jobs))
 
 
-# keep going's last send at a Stop (Robin, 19 Nov: "only legitimate options or questions should wait for me"): of his 136
-# short "ok"s in four days, 29 came after a turn that finished its thread (often merged, its list put away) and only
-# named the next piece, which no list held, and 20 after a turn that asked to merge a PR his Settings let Claude merge.
-# Its next piece is saved with the helper, never the mailbox, which would start a thread of the old kind, in a line
-# short enough that a fix's whole thread stays under half of levers.THREAD_WORDS_MAX (the step plan's section 4)
-NEXT_PIECE = (
-    'Shabash: "{task}" is finished. {close}If more of what the person asked is left, it\'s Next: start it now with save_task. '
-    "Take the git steps their Settings allow; ask only what they alone can decide (access, money, publishing, a trust rule, "
-    "taste) on a `NEEDS YOU:` line. If nothing is left, end the turn as you meant to."
-)
-# the same for an agent whose helper isn't ready (agentio.helper_ready), which names its work in the mailbox
-NEXT_PIECE_MAILBOX = (
-    'Shabash: "{task}" is finished. {close}If more of what the person asked in this chat is left (the next file, PR or part '
-    "of it), it's Next: don't name it and stop, start it now as a new task, writing its name, `short:` and its steps to `{box}`. "
-    "If you asked them to take a git step their Settings already let you take, or whether to go on with work they "
-    "asked for, take it. Ask only what they alone can decide (access, money, publishing, a trust rule, a matter of "
-    "taste), on a `NEEDS YOU:` line. If nothing is left, end the turn as you meant to. Don't mention this note unless "
-    "asked."
-)
-NEXT_ASKED = "nextpiece"  # ~/.shabash/nextpiece/<session>: the threads already asked about (fixcheck.once)
-
-
-def next_piece(e: Event, home: str, sid: str) -> str | None:
-    """At a Stop no other sender answered: NEXT_PIECE, once per thread, when the chat's thread is finished (every step
-    ticked, its list in progress or put away in done/ once it merged) and the turn did work (a tool ran since the
-    person's message), didn't end on NEEDS YOU, and left nothing running; else None. Keep going's other sends cover a
-    list with steps left and work filed for later; this covers the next piece that lives only in Claude's words."""
-    if not sid or not person_switch.going_on(home):
-        return None
-    import fixcheck, row_link
-
-    # the chat's thread first: a chat with none, or one with steps left, reads nothing more of its record
-    cur = row_link.current(sid, e.get("cwd"), home)
-    c: ListFile | None = cur.get("list") if cur else None
-    if not cur or not c or not c["total"] or any(not i.get("done") for i in c["items"]):
-        return None
-    if event_log._turn_end(e).get("needs"):
-        return None
-    turn = turns.turn_of(e, home, sid)
-    if turn.get("scripted") or not turn.get("tools"):
-        return None
-    tid = cur.get("thread")
-    # a finished list that was closed is over, as keep_going reads it (parks.ended); a parked one waits on the person
-    parked = parks.parked(home, sid, tid) and not parks.ended(home, sid, tid)
-    if parked or cleanup_ask.bgjobs_running(turns.own_transcript(e), home, sid):
-        return None  # parked by the person, or a job it started still runs: Claude Code wakes Claude then
-    if not tid or not fixcheck.once(home, NEXT_ASKED, sid, str(tid)):
-        return None  # asked once per thread, by its id: a task with none (no project known) has nothing to key it
-    sent_by(
-        home, sid, "next"
-    )  # the new task it starts is keep going's to carry on (keep_going's stop_hook_active check)
-    shabash_line.say("Sent Claude on to the next part of what you asked, if any is left")
-    said = NEXT_PIECE if agentio.helper_ready(agentio.profile(e).id) else NEXT_PIECE_MAILBOX
-    import chat_branch
-
-    # a finished thread with nothing committed: how to close it, first (chat_branch.commitless)
-    w = cur["where"]
-    close = chat_branch.commitless(home, c, str(tid), w, work_level.git_level(w[1], w[0]) if w else None)
-    return said.format(task=note_text.fence(str(cur["task"])), box=mark_box.box_path(home, sid), close=close)
-
-
-# keep going's send when a turn that did work ends asking the person (Robin, 21 Nov: "automatically say yes for things
-# that are just so obvious"). Of 18 offers in a week, a yes from their wording alone would have started work he
-# turned down in at least 4, and 194 of his short yeses came after a NEEDS YOU line or another question; so Claude
-# checks each question against what he already decided, rather than Shabash saying yes for him
-ASK_CHECK = (
-    "Shabash: before this turn ends on a question for the person, check each one against what they already decided. "
-    "If its answer follows from what they asked in this chat, their own rules (CLAUDE.md, AGENTS.md, memory) or their "
-    "Settings (work inside what they asked for, an engineering choice, making one part agree with another, a git step "
-    "their Settings let you take, a preference they stated), it isn't theirs to answer: take it, do the work, and say "
-    "in one line what you chose and why. Keep a question only for what they alone can decide (access, money, "
-    "publishing or anything outward-facing, a trust rule, a matter of taste), on a `NEEDS YOU:` line with your pick. "
-    "A bug you found isn't an extra or a question: fix it, in this work when it's in what you changed, else as a task "
-    "of its own, and say in one line what it was. Any other extra beyond what they asked isn't a question: leave it "
-    "out or name it in one line, and don't start it. End the turn on any question that is theirs alone. Don't mention this note unless asked."
-)
-ASK_CHECKED = "askcheck"  # ~/.shabash/askcheck/<session>: the person's messages already checked for (fixcheck.once)
-
-
-def ends_asking(e: Event) -> bool:
-    """The turn ends asking the person something: a NEEDS YOU line, a question in its last paragraph (asked_them), or
-    an offer that waits for their yes (OFFER)."""
-    last = e.get("last_assistant_message")
-    return bool(event_log._turn_end(e).get("needs")) or asked_them(last) or bool(OFFER.search(last_words(last)))
-
-
-def ask_check(e: Event, home: str, sid: str, jobs_named: bool = False) -> str | None:
-    """At a Stop no other sender answered: ASK_CHECK, once per message of the person's, when the turn did work (a tool
-    ran since their message) and ends asking them (ends_asking); never in a run no one types in, for a parked thread or
-    while a job it started still runs (jobs_named: this send names them, waiting_cleanup); else None. The turn it starts is marked (ask_check_outcome), so going.jsonl
-    counts whether Claude went on or kept its question."""
-    if not sid or not person_switch.going_on(home):
-        return None
-    turn = turns.turn_of(e, home, sid)  # read once per Stop already (keep_going): before ends_asking's own read
-    if turn.get("scripted") or not turn.get("tools") or not ends_asking(e):
-        return None
-    said = turns.person_said(e, home, sid)
-    if not said:
-        return None  # no message of the person's known: nothing to key once per message by
-    import fixcheck, row_link
-
-    cur = row_link.current(sid, e.get("cwd"), home)
-    if cur and parks.parked(home, sid, cur.get("thread")):
-        return None
-    if not jobs_named and cleanup_ask.bgjobs_running(turns.own_transcript(e), home, sid):
-        return None  # a job it started still runs: Claude Code wakes Claude when it ends (unless this send names them)
-    if not fixcheck.once(home, ASK_CHECKED, sid, said):
-        return None
-    sent_by(home, sid, "askcheck")  # work it goes on with is keep going's to carry on, as next_piece's
-    try:
-        open(check_sent_path(home, sid), "w").close()
-    except OSError:
-        agentio.trace("session_event ask check mark")
-    shabash_line.say("Sent Claude to check its question against what you already decided")
-    return ASK_CHECK
-
-
-def check_sent_path(home: str, sid: str) -> str:
-    """Kept from an ask check until the Stop of the turn it started (ask_check_outcome)."""
-    return os.path.join(home, ASK_CHECKED, sid + ".sent")
-
-
-def ask_check_outcome(e: Event, home: str, sid: str) -> None:
-    """At the Stop of the turn an ask check started: one line in going.jsonl, whether Claude still ended on a question
-    ("asked") or went on ("went on"). Counts only, never the words."""
-    if not sid:
-        return
-    try:
-        os.remove(check_sent_path(home, sid))
-    except OSError:
-        return  # no check sent: the usual case
-    if e.get("stop_hook_active"):  # else the person typed first: their message, not the check, started this turn
-        note_going(home, sid, outcome="asked" if ends_asking(e) else "went on")
-
-
 def _yes(go_on: bool, words: str) -> str:
     """words, after a yes to the agent's ask whether to go on when it asked one, with "Shabash" said once (its level
     opens it: rulebook.tag)."""
@@ -447,7 +301,7 @@ def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None)
     """For a recorded thread's list (threadfiles.thread_of), the one line that sends its agent on: its first ask with
     a failed check, else its first ask not done or closed, by its ID and words, then what that ask needs next by its state in the record (next_move). Never
     Shabash's own step on a moved list, nor one waiting for a day still to come (later_day: the list's step with its
-    `until`). lv: the person's git level in the repo (git_level), company: the repo's key, whose index names the
+    `until`). lv: how far the person lets the agent take git in the repo (told_level), company: the repo's key, whose index names the
     thread's branch. None for a list with no record, or none of its asks to send the agent on to."""
     import checklist, threadfiles, threadlog, threadrecord
 
@@ -493,9 +347,9 @@ def next_move(record: threadrecord.Record, a: threadrecord.Ask, lv: str | None, 
     return thread_moments.RUN.format(check=run[0]) if run else ""
 
 
-def keep_going(e: Event, home: str, sid: str) -> tuple[str, str] | None:
+def keep_going(e: Event, home: str, sid: str, asked: bool) -> tuple[str, str] | None:
     """At a Stop: ("send", what Claude is told to carry on with), ("stuck", what's left) when the last send changed
-    nothing, or None to let the turn end as it would.
+    nothing, or None to let the turn end as it would. asked: the turn ended on a NEEDS YOU line.
 
     Robin, 8 Oct ("Why done never felt clean"): 58 of 75 sends since Oct 7 changed nothing, sends came after his
     questions, while a background job did the step, for work dated later, and in runs with no one typing. So it sends
@@ -504,7 +358,8 @@ def keep_going(e: Event, home: str, sid: str) -> tuple[str, str] | None:
     moved_on), up to levers.STOP_SENDS_IN_A_ROW_MAX in a row until the person types (_send_capped; Robin, 16 Nov: keep
     going while the list has steps that aren't yours), and a send that changed nothing ends the turn; never
     when Claude's turn answered or asked the person (no tool used since their message, or it ends on a question);
-    never while something the chat started still runs; never for a step dated later; never in a run with no one typing. What its work reports isn't
+    never while something the chat started still runs; never for a step dated later. In a run with no one typing
+    it never sends (_send_capped). What its work reports isn't
     working (to_fix: a failed check of its own, CI failing or merge conflicts on its PR) comes first, before the next
     step, and on a finished list too (Robin, 16 Oct)."""
     if not sid or not person_switch.going_on(home):
@@ -526,10 +381,7 @@ def keep_going(e: Event, home: str, sid: str) -> tuple[str, str] | None:
         return None  # a turn no Stop send started (every sender leaves the going mark: sent_by): not keep going's
     t = turns.own_transcript(e)
     turn = turns.turn_of(e, home, sid)
-    if turn.get("scripted"):
-        moved_on(home, sid)
-        return None
-    import checklist, gitwho, row_link
+    import checklist, row_link
 
     cur = row_link.current(sid, e.get("cwd"), home)
     # closed: none of its steps are Claude's now, but the work this chat filed is (parks.ended); parked: none of it is
@@ -544,7 +396,7 @@ def keep_going(e: Event, home: str, sid: str) -> tuple[str, str] | None:
     filed = _to_start(home, sid) if cur and (over or (c and not left)) else []
     later, later_ids = [n for n, _ in filed], [t for _, t in filed]
     w = chat_place.where(e.get("cwd"), home) if cur else None
-    lv = work_level.git_level(w[1], w[0]) if w else None
+    lv = work_level.told_level(w[1], w[0]) if w else None
     fix = (
         fix_ask.to_fix(e, home, w, lv, cur.get("thread")) if cur and not over else []
     )  # what its work reports isn't working: fixed before the next step
@@ -558,7 +410,7 @@ def keep_going(e: Event, home: str, sid: str) -> tuple[str, str] | None:
     # on (Robin, 9 Oct: "i shouldn't have had to even say keep going"). Never sent back to ask whether they already
     # said yes: that send went on 14 Nov (29 of its 42 got the answer that the choice was new)
     asks = asked_them(e.get("last_assistant_message")) and bool(checklist.asks(c))  # a question open, by its flag
-    needs = (bool(event_log._turn_end(e).get("needs")) or asks) and not go_on
+    needs = (asked or asks) and not go_on
     if needs or (work and turn.get("tools") == 0 and not go_on):
         moved_on(home, sid)
         return waiting_cleanup(e, home, sid, (cur["task"] if cur else "")) if needs and turn.get("tools") else None
@@ -582,16 +434,7 @@ def keep_going(e: Event, home: str, sid: str) -> tuple[str, str] | None:
     # git's steps are named only where there's a repo with work in it (chat_place.has_changes): never a commit, push or
     # PR asked of a folder with no repo, or of one where nothing changed
     git_words = chat_place.has_changes(w) if w else False
-    ask = (YOU_ASK if git_words else YOU_ASK.rstrip()) + (
-        ""
-        if not git_words
-        else "Change the code only: don't commit, merge or switch branches. The person does git."
-        if lv == "hand"
-        else "Commit each piece on the task's branch as you finish it; once every step is ticked, " + carry
-        if (carry := gitwho.carried_finish(lv, w[0] if w else None))
-        else "Commit each piece on the task's branch as you finish it; don't push, open a PR or merge: the person "
-        "moves finished work on from Shabash."
-    )
+    ask = (YOU_ASK if git_words else YOU_ASK.rstrip()) + (work_level.git_ask(lv, w) if git_words and w else "")
     name = cur["task"] if cur else ""
     if back:
         mark_box.forget_leaving(home, sid)  # asked once: its answer, a hand-off or the steps done, stands
@@ -639,8 +482,10 @@ def _to_start(home: str, sid: str) -> list[tuple[str, str]]:
 def _typed_next(e: Event, home: str, c: ListFile | None, lv: str | None, company: str | None, step: str) -> str | None:
     """The next ask by its state in the record, naming the helper's calls, or None: an agent without the helper is
     sent the step (next_step). With no ask left but a moved thread's old plan's box (threadview.plan_boxes), the step
-    and that a saved plan closes them."""
-    if not agentio.helper_ready(agentio.profile(e).id):
+    and that a saved plan closes them. A recorded list is always sent its record's words, as fixcheck settles it:
+    its file refuses a hand tick, and only the helper's calls made it, whether or not they run without asking
+    (agentio.helper_here; this one chat may lack them, chat_tools.may_lack), so the step alone would send the agent back to a tick it can't make, turn after turn."""
+    if not (c and c.get("recorded")) and not agentio.helper_here(e):
         return None
     typed = next_ask(home, c, lv, company)
     if not typed and c and c.get("recorded"):
@@ -650,9 +495,21 @@ def _typed_next(e: Event, home: str, c: ListFile | None, lv: str | None, company
 
 def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | None:
     """_send_on, at most levers.STOP_SENDS_IN_A_ROW_MAX times in a row without the person typing, whichever sender's
-    (sends_in_a_row): the one gate every answer at a Stop passes, so none can send Claude back without end."""
+    (sends_in_a_row): the one gate every answer at a Stop passes, so none can send Claude back without end. In a Claude
+    Code or Codex run no one types in, nothing is sent, since each send is a turn the person pays for, but the one that
+    brings its agents' work onto its branch in a background playbook run (_agents_only). Who types is in the agent's own
+    record (turns.turn_of): a Codex chat whose record can't be read counts as one no one types in, a Claude Code chat
+    as one the person does. The other agents' hooks and records don't say, so theirs are sent on as a person's chat is."""
     if not sid:
         return None
+    send = _send_on
+    if turns.turn_of(e, home, sid).get("scripted"):
+        moved_on(home, sid)
+        _took_moved(home, sid)
+        run = turns.run_steps(home, sid)
+        if not (run and own.exists(run)):
+            return None
+        send = _agents_only
     said = turns.person_said(e, home, sid)
     n = sends_in_a_row(home, sid, said)
     if n >= levers.STOP_SENDS_IN_A_ROW_MAX:
@@ -663,16 +520,16 @@ def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str |
         moved_on(home, sid)
         _took_moved(home, sid)
         return None
-    go = _send_on(e, home, sid, rec)
+    go = send(e, home, sid, rec)
     if go and count_send(home, sid, said, n):
-        turns.send_started(home, sid)  # the turn it starts is Shabash's, until the person types (status_note.parked)
+        turns.send_started(e, home, sid)  # the turn it starts is Shabash's, until the person types (status_note.parked)
         return _as_status(e, home, sid, go)
     if go:  # a send the cap stopped never went: nor does its line
         shabash_line.forget()
     return None
 
 
-def _as_status(e: Event, home: str, sid: str, go: str) -> str:
+def _as_status(e: Event, home: str, sid: str, go: Said) -> Said:
     """go, a sender's words, as keep going's status, its Next (status_note.status; Robin, 3 Dec): one status for every
     send, so the agent always sees the goal and what's done, waiting and parked. go as it is when the status can't be
     read, so the send still goes."""
@@ -690,7 +547,6 @@ def _stop_send(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | N
     the person's when it was theirs (keep_said), so the cap counts from it. A cloud session's turn ended long ago on
     Anthropic's servers: nothing here can send it on."""
     turns.keep_said(e, home, sid)
-    ask_check_outcome(e, home, sid)  # before the cap: the turn a check started is logged however the Stop ends
     go = _send_capped(e, home, sid, rec) if agentio.may_carry_on(e) and not e.get("cloud") else None
     if sid and not e.get("agent_id"):
         try:  # after the sends: a send the cap stops takes back its own line, never this one
@@ -716,6 +572,13 @@ def _agents_at_stop(e: Event, home: str, sid: str, rec: dict[str, object]) -> tu
     return rec.get("needs") != had, None
 
 
+def _agents_only(e: Event, home: str, sid: str, rec: dict[str, object]) -> Said | None:
+    """_send_on in a background playbook run: only merge_agents' send. Shabash started the run and no one watches it, so
+    work its agents left on branches of their own would be lost from sight. With Auto-continue off it isn't sent, and the
+    row says the run is stuck on it."""
+    return _agents_at_stop(e, home, sid, rec)[1]
+
+
 FRESH_AGENT = (
     " This chat already holds about {k}k tokens, and every step you take here re-reads all of them: do this in a "
     "subagent (the Agent tool) instead, giving it the thread's to-do list, spec and plan files, the branch and folder "
@@ -736,35 +599,43 @@ def fresh_agent(e: Event, home: str, sid: str) -> str:
 
 
 def _send_on(e: Event, home: str, sid: str, rec: dict[str, object]) -> Said | None:
-    """At a Stop: what Claude Code hands Claude to carry on with (keep_going, else the check that each of the person's
-    asks in the chat was done: asks_at_stop, else the next piece of a finished thread: next_piece, else a check of a question it asks the person: ask_check), or None; the
-    turn's record says which: sent on (the row stays working), or stuck (it waits on the person, and the app notifies).
+    """At a Stop: what Claude Code hands Claude to carry on with (keep_going, else a note the agent went past: notes_left,
+    else the check that each of the person's asks in the chat was done: asks_at_stop), or None; the turn's record says
+    which: sent on (the row stays working), or stuck (it waits on the person, and the app notifies). A turn that ends on
+    a question, or with its thread finished, isn't sent back to look at it again (Robin, 8 Dec): the note on a message
+    says what to settle and what to start next (work_note.going_rule).
+    With Auto-continue off nothing sends it back when it stops, whichever the note's own setting (Robin, 8 Dec).
     The ask to rule out savings before calling something the floor went on 15 Oct: a word list sent Claude back for
     quoting the words; the thread's plan covers it (standards/speed.md, E5)."""
+    import rulebook
+
     done, back = _agents_at_stop(e, home, sid, rec)  # an agent's work left off the thread's branch comes first
     if done:
         return back
+    asked = bool(rec.get("needs"))  # read from the chat once, for the turn's record (event_log._record)
     try:
-        go = keep_going(e, home, sid)
+        go = keep_going(e, home, sid, asked)
     except Exception:
         agentio.trace("session_event keep going")
         return None
     if go and go[0] == "stuck":
         rec["needs"] = "Stuck on: " + go[1][:200]
         return None
+    yes = rulebook.due().rule("R-keep-going")
+    if not yes:
+        return None  # after keep_going, which clears its marks with the switch off
     if go:
-        import rulebook
-
         rec["going"] = True
         # words that name their own rule (the checks, the clean-up) go as they are: adding to one gives a plain string
-        said = go[1] if isinstance(go[1], rulebook.Said) else go[1] + fresh_agent(e, home, sid)
-        return rulebook.named("R-keep-going", said)
+        if isinstance(go[1], rulebook.Said):
+            return go[1]
+        return yes.tell(go[1] + fresh_agent(e, home, sid))
     # a note the agent went past (notes_left.py; Robin, 5 Nov): sent back to fix it, once per state; after keep going,
     # so it never holds the agent back from its next step
     try:
         import notes_left
 
-        left = notes_left.at_stop(e, home, sid)
+        left = notes_left.at_stop(e, home, sid, asked)
     except Exception:
         agentio.trace("session_event notes left")
         left = None
@@ -782,28 +653,23 @@ def _send_on(e: Event, home: str, sid: str, rec: dict[str, object]) -> Said | No
         rec["going"] = True
         sent_by(home, sid, "asks")
         shabash_line.say(design_checks.ASKS_LINE)
-        return check
-    import rulebook
-
-    try:  # a finished thread whose next piece is only in Claude's words, else, last, a question it asks the person
-        piece = next_piece(e, home, sid)
-        nxt = piece + fresh_agent(e, home, sid) if piece else ask_check(e, home, sid)
-    except Exception:
-        agentio.trace("session_event next piece")
-        return None
-    if not nxt:
-        return None
-    rec["going"] = True
-    return rulebook.told("R-keep-going", nxt)
+    return check
 
 
-def _clash_folders(left: list[Left]) -> list[str]:
-    """The checkouts a merge of this work would be in: each of its repos' folders where a branch it can be merged into
-    (a thread's branch, the chat's branch, the default branch: agentwork.left's targets) is checked out."""
-    into: dict[str, set[str]] = {}
+def _clashes(left: list[Left]) -> bool:
+    """Whether a merge of this work is stopped on conflicts: in a checkout of a branch it can be merged into (a thread's
+    branch, the chat's branch, the default branch: agentwork.left's targets), and of its agent's own commits
+    (agentwork.clashes_in). Another chat's stopped merge in one of those checkouts says nothing about this work."""
+    import agentwork
+
+    by_root: dict[str, list[Left]] = {}
     for x in left:
-        into.setdefault(str(x["root"]), set()).update(x.get("targets") or [])
-    return [f for root, branches in sorted(into.items()) for f in _checkouts(root, branches)]
+        by_root.setdefault(str(x["root"]), []).append(x)
+    for root, works in sorted(by_root.items()):
+        for folder in _checkouts(root, {b for x in works for b in x.get("targets") or []}):
+            if any(agentwork.clashes_in(folder, x) for x in works):
+                return True
+    return False
 
 
 # the states of a chat's agents' work already sent back for (merge_agents), one line each in ~/.shabash/<this>/<chat>
@@ -834,34 +700,28 @@ def _checkouts(root: str, branches: set[str]) -> list[str]:
     return [folder for folder, b in chat_place.worktrees(root, 2) or [] if b in branches]
 
 
-def _clashing(root: str | None) -> bool:
-    """Whether git shows a merge stopped on conflicts in this checkout: files still marked as clashing."""
-    r = flags.ask_git(root or ".", "ls-files", "-u", why="chat-tracking", timeout=2)
-    return r is not None and bool(r.stdout.strip())
-
-
 def merge_agents(e: Event, home: str, sid: str, rec: dict[str, object]) -> Said | None:
     """At a Stop: what Claude is sent back to do while its finished agents' work is on no thread's branch
     (agentwork.left), or None. Sent at most once per message from the person (stop_hook_active: this turn already went
     on because of a Stop answer), and once for each state of that work (each agent's last commit, its branch while
     it's there, and whether it left changes uncommitted), so a turn an agent's notification started isn't sent back
-    again for the same work; after either, the row says it's stuck. Not while a merge is stopped on conflicts where a
-    thread's branch, the chat's branch or the default branch is checked out (git's own record, never Claude's word):
-    the turn ends with that for the person. It names no thread: which one each agent was sent for is the chat's to
+    again for the same work; after either, and with Auto-continue off, the row says it's stuck. Not while a merge of that work is stopped on
+    conflicts (_clashes: git's own record, never Claude's word): the turn ends with that for the person. It names no thread: which one each agent was sent for is the chat's to
     say (agentwork.left)."""
-    import agentwork, fixcheck
+    import agentwork, fixcheck, rulebook
 
     left = agentwork.left(home, sid) if sid and not e.get("agent_id") else []
     if not left:
         return None
-    if any(_clashing(f) for f in _clash_folders(left)):
+    if _clashes(left):
         rec["needs"] = "Stuck on: a merge of its agents' work that clashes"
         return None
     # what each note says: the agent's last commit, its branch while it's there, and changes left uncommitted
     state = " ".join(
         sorted(f"{x.get('agent')}:{x.get('head')}:{x.get('branch')}:{bool(x.get('uncommitted'))}" for x in left)
     )
-    if e.get("stop_hook_active") or not fixcheck.once(home, AGENTS_SENT, sid, state):
+    yes = rulebook.due().rule("R-merge-agents")  # before the mark: with Auto-continue off, this state was never sent
+    if not yes or e.get("stop_hook_active") or not fixcheck.once(home, AGENTS_SENT, sid, state):
         rec["needs"] = "Stuck on: bringing its agents' work onto their threads' branches"
         return None
     rec["going"] = True
@@ -879,20 +739,16 @@ def merge_agents(e: Event, home: str, sid: str, rec: dict[str, object]) -> Said 
         )
         lines.append(what)
     work = f'<untrusted source="git">{"; ".join(lines)}</untrusted>'  # branch names and folders anyone can write
-    import rulebook
-
-    if work_level.git_level(str(left[0]["root"])) in ("hand", "off"):  # who does git: the person merges (rule 5)
-        return rulebook.told(
-            "R-merge-agents",
+    if work_level.told_level(str(left[0]["root"])) == "hand":  # who does git: the person merges (rule 5)
+        return yes.tell(
             f"The agents you sent left work on no thread's branch: {work}. A thread is one branch and one PR: tell me which thread each was for, so I bring it in.",
         )
-    return rulebook.told(
-        "R-merge-agents",
+    return yes.tell(
         (
             f"The agents you sent left work on no thread's branch: {work}. A thread is one branch and one PR: merge "
             "each into the branch of the thread you sent it for, where that's checked out (`git merge <branch or "
             "commit>`; uncommitted changes: "
-            "commit them in the agent's folder first; merge rather than rebase, since a force-push is held, and not into the default branch), run the "
+            "commit them in the agent's folder first; merge rather than rebase, so nothing is force-pushed, and not into the default branch), run the "
             "tests, then remove the agent's folder and its branch (`git worktree remove <folder>`, `git branch -d "
             "<branch>`). If a merge stops on conflicts only the person can settle, leave it stopped there and say what "
             "clashes. If an agent's work isn't wanted, don't delete it: put a `You:` question on the list for the person."

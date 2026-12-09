@@ -106,10 +106,10 @@ def _not_the_copy(e: Event, tool: str, inp: Mapping[str, object], cwd: str | Non
     if tool == "Bash":
         if _only_reads(str(inp.get("command") or "")):
             return None
-        return rulebook.held("R-docs-copy", SHELL_ONLY_READS.format(", ".join(SHELL_READS), tilde(copy)))
+        return rulebook.always("R-docs-copy").refuse(SHELL_ONLY_READS.format(", ".join(SHELL_READS), tilde(copy)))
     for p in stepwrites.paths(tool, inp, cwd):
         if p != copy:
-            return rulebook.held("R-docs-copy", COPY_ONLY.format(tilde(copy), tilde(p)))
+            return rulebook.always("R-docs-copy").refuse(COPY_ONLY.format(tilde(copy), tilde(p)))
     return None
 
 
@@ -126,17 +126,17 @@ def refusal(e: Event, tool: str, inp: Mapping[str, object], cwd: str | None) -> 
         s = _settings(p, cwd) if isinstance(p, str) and p else None
         s = s or (_folder(p, cwd) if tool == "Grep" else None) or _named(str(inp.get("glob") or ""))
         if s:
-            return rulebook.held("R-settings-files", REFUSED.format(s))
+            return rulebook.always("R-settings-files").refuse(REFUSED.format(s))
     if tool in agentio.EDITS:
         for p in agentio.edited_paths(tool, inp):
             s = _settings(p, cwd)
             if s:
-                return rulebook.held("R-settings-files", REFUSED.format(s))
+                return rulebook.always("R-settings-files").refuse(REFUSED.format(s))
     if tool == "Bash" and inp.get("command"):
         for w in cmdwords.commands(str(inp["command"])):
             for a in cmdwords.files_read(w):
                 a = re.sub(r"^['\"]|['\"]$", "", a)
                 s = _settings(a, cwd) or _folder(a, cwd) or _named(a)
                 if s:
-                    return rulebook.held("R-settings-files", REFUSED.format(s))
+                    return rulebook.always("R-settings-files").refuse(REFUSED.format(s))
     return None

@@ -1,6 +1,6 @@
 """How far the person lets their agent take git in a repo holds at the step (Robin, 5 Nov: "we need to make sure you
 can't 'ignore' shabash"). How far Claude takes work in a repo is gitwho.who_level: the who-does-git block's value
-for the repo (commit, push, pr or all, picked in Repos → Workflow: blocks.git_who), capped by what Claude Code's
+for the repo (commit, push or pr, picked in Repos → Workflow: blocks.who_of), capped by what Claude Code's
 permissions allow. The notes said it; now a step past it is refused, naming who takes it:
 
   step                                                      the least level that allows it
@@ -12,24 +12,26 @@ permissions allow. The notes said it; now a step past it is refused, naming who 
 
 Each step is judged by the repo it runs in: its own -C, else the last `cd` before it, else the chat's folder; what
 `bash -c` runs is read too. Backing out a stopped step (`--abort`, `--quit`) goes on. A step the level allows goes on,
-and with the value pr (the default) or all nothing is refused here (a merge into the default branch with pr is
-mergestage's). Nothing is held in a folder Shabash doesn't know
+and with the value pr (the default) nothing is refused here (who merges each PR is mergestage's). Nothing is held in a
+folder Shabash doesn't know
 or where the person hasn't added the who-does-git block for the repo (blocks.py; Robin, 3 Dec: none until added). One step passes where the person does git themselves, the
 one its chat's mark names: a `git commit` in a chat Shabash opened from their Save, Restore or Start saving versions
 press, or a `git push` that neither forces (historygate._forces) nor deletes (_deletes) in one from their Back up
 press (its subagents too), only in the one turn their first message after the agent's ask starts
 (openedchats.may_save; Robin, 22 Nov: no git step unless the agent asks and the person says yes; 23 Nov: Back up's
-push). The hook knows that a message came, not what it says: the job's words tell the agent to save only on a yes. A refusal, never a permission rule: no setting changes
+push), and only when Claude Code's record says the person sent it (turns.persons_turn). The hook knows that a message
+came, not what it says: the job's words tell the agent to save only on a yes. A refusal, never a permission rule: no setting changes
 (AGENTS.md rules 3 and 5). Shabash's own notes ask for no step the level refuses (agentwork tells no agent to commit
 where the person does git). before_tool.held runs this for a command that names git or gh; mergeroutes refuses a
-merge through the API that can't be read as `gh pr merge`, under this block too unless its value is all
-(before_tool._routes_held).
+merge through the API that can't be read as `gh pr merge` where a merge is the person's, as both are under a value
+short of pr (before_tool._routes_held).
 """
 
 from __future__ import annotations
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from chat_place import OnGitHub
     from session_types import Event
     from typing import Iterator
     from rulebook import Said
@@ -54,22 +56,28 @@ PAST = (
 )
 
 
-def held(e: Event, home: str) -> Said | None:
-    """Why this command's git step is past the person's choice for the repo it runs in, or None."""
-    import rulebook, tool_call
-
-    import agentio
+def held(e: Event, home: str, github: OnGitHub | None = None) -> Said | None:
+    """Why this command's git step is past the person's choice for the repo it runs in, or None. github: whose merge a
+    `gh pr merge` that names a repo is (mergegate._steps)."""
+    import tool_call
 
     cmd, cwd = tool_call.command(e), e.get("cwd")
-    why = _in(cmd, str(cwd), home, agentio.session_id(e)) if cmd and cwd else None
-    return rulebook.held("R-who-does-git", why) if why else None
+    return _in(cmd, str(cwd), home, e, github) if cmd and cwd else None
 
 
-def _in(cmd: str, cwd: str, home: str, session: object = None) -> str | None:
+def _in(cmd: str, cwd: str, home: str, e: Event, github: OnGitHub | None) -> Said | None:
     """Why a command line's git step is refused, each judged where it runs (cd, -C), into what `bash -c` runs."""
     for words, here in commands_in(cmd, cwd):
         step, where = _step(words, here)
-        why = _past(step, where, home, session, _forced(words, here)) if step else None
+        why = _past(step, where, home, e, _forced(words, here)) if step else None
+        if why:
+            return why
+    if "merge" not in cmd and "ready" not in cmd:
+        return None
+    import mergegate
+
+    for verb, folder in mergegate.placed(cmd, cwd, github):  # however they're written (Robin, 8 Dec)
+        why = _past(f"gh pr {verb}", str(folder or cwd), home, e, forced=False)
         if why:
             return why
     return None
@@ -107,25 +115,35 @@ def _deletes(arg: str) -> bool:
     return ("d" in arg[1:]) if arg.startswith("-") else arg.startswith(":")
 
 
-def _past(step: str, where: str, home: str, session: object = None, forced: bool = False) -> str | None:
+def _past(step: str, where: str, home: str, e: Event, forced: bool) -> Said | None:
     """The refusal when step, run in the folder where, is past the who-does-git value for that repo; else None."""
-    import blocks, chat_place, openedchats, work_level
+    import chat_place, rulebook, work_level
 
     w = chat_place.repo_at(where, home)
-    lv = work_level.who_level(w[1]) if w and blocks.git_who(w[1]) else None
-    if lv not in WHO or ORDER.index(_needs(step)) <= ORDER.index(lv):
+    yes = rulebook.due(w[1]).rule("R-who-does-git") if w else None
+    lv = work_level.who_level(w[1]) if w and yes else None
+    if not yes or lv not in WHO or ORDER.index(_needs(step)) <= ORDER.index(lv):
         return None  # not a folder Shabash knows, the block not added, Claude takes it all the way, or it's allowed
-    if lv == "hand" and step == "git commit" and openedchats.may_save(session, "commit"):
+    if lv == "hand" and step == "git commit" and _answered(e, "commit"):
         return None  # a Save or Restore chat, answering the person's reply to its ask
-    if lv == "hand" and step == "git push" and not forced and openedchats.may_save(session, "push"):
+    if lv == "hand" and step == "git push" and not forced and _answered(e, "push"):
         return None  # a Back up chat, answering the person's reply to its ask
-    return PAST.format(step=step, who=WHO[lv])
+    return yes.refuse(PAST.format(step=step, who=WHO[lv]))
+
+
+def _answered(e: Event, step: str) -> bool:
+    """Whether this turn answers the person's reply to its chat's ask to take step (openedchats.may_save), by a message
+    that was theirs (turns.persons_turn): a wake-up the agent scheduled starts a turn too, and is no yes."""
+    import agentio, openedchats, turns
+
+    return openedchats.may_save(agentio.session_id(e), step) and turns.persons_turn(e)
 
 
 def _step(words: list[str], here: str) -> tuple[str | None, str]:
-    """(the git step a command's words take, "git commit", "gh pr create"..., or None; the folder it runs in)."""
+    """(the git step a command's words take, "git commit", "gh pr create"..., or None; the folder it runs in). Not a
+    `gh pr merge` or `gh pr ready`, which mergegate.placed finds."""
     if len(words) >= 3 and words[0].rsplit("/", 1)[-1] == "gh" and words[1] == "pr":
-        return (f"gh pr {words[2]}" if words[2] in ("create", "ready", "merge") else None), here
+        return (f"gh pr {words[2]}" if words[2] == "create" else None), here
     got = git_args(words, here)
     if not got:
         return None, here

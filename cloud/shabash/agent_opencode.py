@@ -37,6 +37,11 @@ PROFILE: dict[str, object] = dict(
     id="opencode",
     name="OpenCode",
     short="OpenCode",
+    # where Shabash follows it (kinds.RUNS_IN), and its cloud as the page names it ("Open in …"), None for none
+    runs_in=("terminal",),
+    cloud=None,
+    # its logo, the page's #i-ag-opencode (tools/gen_agents.py writes web/agent-logos.html)
+    logo=('<svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="M16 6H8v12h8V6zm4 16H4V2h16v20z"></path></svg>'),
     home="~/.config/opencode",
     # OpenCode loads each .js file in its plugins folder (opencode.ai/docs/plugins): Shabash's is a file of its own, so
     # Install and Remove touch only it

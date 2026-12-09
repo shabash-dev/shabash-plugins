@@ -21,6 +21,9 @@ TYPE_CHECKING = (
     False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import); mypy reads it the same
 )
 
+# how the list step that names the person's commands starts (repo_rules.checks_step, checklist.rewrite_end)
+CHECKS_PASS = "Checks pass: "
+
 # ---------- All work: a row ----------
 CODEX_CLOUD_DONE = ("ready", "applied", "error")
 
@@ -205,12 +208,19 @@ def saves_shown(agent: str, added: Mapping[str, object]) -> dict[str, bool | Non
 # ---------- Git: who does it, and how far Claude takes the work ----------
 
 # How far the person lets their agent take git in a repo, once they add its who-does-git block (Repos → Workflow, kept
-# per repo: repochoices.set_git_who; Robin, 3 Dec), least first: commit; commit and push; commit, push and open PRs;
-# every git step, a merge into the default branch included (blocks.LEVEL has each one's level)
+# per repo: repochoices.set_git_who; Robin, 3 Dec), least first: commit; commit and push; commit, push and open PRs
+# (blocks.LEVEL has each one's level). "all" is a value saved before 7 Dec, which the page no longer offers: as far as
+# "pr", and a merge into the default branch is the agent's until the person picks who merges (blocks.agent_merges)
 GIT_WHO_CHOICES = ("commit", "push", "pr", "all")
-# how the default branch is brought into a branch (Settings → Git; Robin, 11 Nov): a merge commit, or a rebase while the
+# who merges, picked per repo in Setup and Repos → Workflow for a PR into the feature branch (a chat's) and for one into
+# the default branch (Robin, 7 Dec; repochoices.set_merges): the person's agent, or the person
+MERGE_WHO_CHOICES = ("agent", "you")
+# how the default branch is brought into a branch (Workflow → Push; Robin, 11 Nov): a merge commit, or a rebase while the
 # branch is only on this Mac (on GitHub it merges, so nothing is force-pushed)
 BRING_IN_CHOICES = ("merge", "rebase")
+# where each thread's PR goes (Workflow → PR; Robin, 9 Dec: "some users don't want their agents making feature branches"):
+# into its chat's feature branch, which reaches the default branch in one PR of its own, or straight into the default branch
+THREAD_PR_CHOICES = ("feature", "main")
 # why a repo is the person's own or a team's (gitwho.repo_kind, docs/SETTINGS.md §4.4), first that applies first: their
 # press in Settings, their Shabash team's list, a fork, who GitHub gave access ("access" when someone else has it,
 # "only_you" when no one does), and only where GitHub hasn't said, others committing to the default branch; else
@@ -223,12 +233,13 @@ PRIVATE_BY = ("company", "you")
 TASK_ROUTES = ("main", "feature", "none")
 # How far Claude takes the work in git, least first (gitwho.py).
 GIT_LEVELS = ("hand", "local", "push", "pr")
-# How far a job's text takes it (srv_job.git_level, loop.py): one of those, or "off": the git standard switched off.
+# How far a job's text takes it (srv_job.git_level, loop.py): one of those, or "off": Git reminders off, and
+# who-does-git not added in the repo.
 JOB_GITS = GIT_LEVELS + ("off",)
 # How far work goes before Claude stops, least first (finish.git_who).
 GIT_ENDINGS = ("hand", "local", "push", "pr", "automerge")
 # How a row's work ends (finish.finish_mode), each with its last to-do (gitwho.LAST_STEP, in this order).
-FINISH_MODES = ("pr", "commit", "merge", "automerge", "push", "local", "hand")
+FINISH_MODES = ("pr", "commit", "merge", "yours", "automerge", "push", "local", "hand")
 # How a program Shabash started ended (common.run_outcome): it ran (its exit code is the caller's to read), it
 # couldn't start (not there, or macOS refused), or it ran past its time limit and was stopped
 RUN_ENDS = ("ran", "not_started", "timed_out")
@@ -310,6 +321,11 @@ def is_git_who_choice(x: object) -> TypeGuard[GitWhoChoice]:
     return isinstance(x, str) and x in GIT_WHO_CHOICES
 
 
+def is_merge_who_choice(x: object) -> TypeGuard[MergeWhoChoice]:
+    """x is who merges (MERGE_WHO_CHOICES): a saved choice or the page's."""
+    return isinstance(x, str) and x in MERGE_WHO_CHOICES
+
+
 def is_run_mode(x: object) -> TypeGuard[RunMode]:
     """x is one of the ways a run runs (RUN_MODES). Looked up before its type is checked, as runs.config always has:
     a value that can't be looked up (a list in runs.json) raises TypeError there, as before."""
@@ -345,8 +361,10 @@ def is_decision_state(kind: DecisionKind, x: object) -> TypeGuard[DecisionState]
 
 RUN_MODES = frozenset({"interactive", "background"})  # in a terminal you see, or in the background
 RUN_CADENCES = frozenset({"daily", "weekly", "manual"})
-# A run's draft, as you move it along: waiting for you, approved, let go, sent, posted.
-DRAFT_STATUSES = frozenset({"waiting", "approved", "dropped", "sent", "posted"})
+# A run's draft, as you move it along with its buttons: waiting for you, approved, let go, sent, posted.
+DRAFT_CHOICES = frozenset({"waiting", "approved", "dropped", "sent", "posted"})
+# And as its file can say: stale is a run's own word for a draft it retired because it waited too long unsent.
+DRAFT_STATUSES = DRAFT_CHOICES | {"stale"}
 
 # ---------- Codex (codex.py, and the Stop hook) ----------
 
@@ -360,6 +378,9 @@ CODEX_UNTYPED = CODEX_SCRIPTED | {"subagent", "internal"}
 # The coding agents Shabash works with, in Setup's order (Claude Code first). What each one is, where its files are and
 # what it can't do is agents.py's: this is only the words, for the type checker and the page's types.
 AGENTS = ("claude", "codex", "cursor", "grok", "copilot", "goose", "opencode")
+# where Shabash follows an agent's chats (agents.Profile.runs_in): its terminal program, its Mac app, an editor's panel,
+# its cloud
+RUNS_IN = ("terminal", "app", "editor", "cloud")
 
 # ---------- a session's head: where its branch stands against the default branch ----------
 
@@ -483,6 +504,7 @@ def is_test_result(x: object) -> TypeGuard[TestResult]:
 # (shabash.config.json → "setup_answered"). When it ends, everything the person ticked works (Robin, 3 Dec): What do
 # you use? (history) ticks every agent, local and cloud, and its one Allow reads their history, adds their hooks and
 # finds the programs; Programs (tools) shows only when one isn't found; Choose your repos (folders) also allows GitHub;
+# Who merges? (merging; Robin, 7 Dec) asks who merges PRs in the repos chosen there;
 # Sign in carries gh's own sign-in when gh is signed out. After it, one guided screen for each ticked tool that needs a
 # step, its Done greyed until Shabash sees the tool working: Codex's hooks trusted (trust), Claude cloud sessions
 # (cloud), Codex Cloud (codexcloud), Cursor's and Copilot's cloud agents (cursorcloud, copilotcloud: a PR of the
@@ -492,6 +514,7 @@ SETUP_STEPS = (
     "welcome",
     "history",
     "folders",
+    "merging",
     "tools",
     "signin",
     "trust",
@@ -592,7 +615,9 @@ SETS = {
     "RowReason": ROW_REASONS,
     "ApprovedReason": APPROVED_REASONS,
     "GitWhoChoice": GIT_WHO_CHOICES,
+    "MergeWhoChoice": MERGE_WHO_CHOICES,
     "BringInChoice": BRING_IN_CHOICES,
+    "ThreadPrChoice": THREAD_PR_CHOICES,
     "RepoWhy": REPO_WHY,
     "PrivateBy": PRIVATE_BY,
     "GitLevel": GIT_LEVELS,
@@ -622,6 +647,7 @@ SETS = {
     "FeedKind": FEED_KINDS,
     "PageGithubDue": PAGE_GITHUB_DUES,
     "Agent": AGENTS,
+    "RunsIn": RUNS_IN,
     "NightLine": NIGHT_LINES,
     "NightTurn": NIGHT_TURNS,
     "NightStage": NIGHT_STAGES,
@@ -674,6 +700,7 @@ if TYPE_CHECKING:
     FeedKind = Literal["opened", "draft", "failing", "merged", "branch", "pushed"]
     PageGithubDue = Literal["looked", "opened"]
     Agent = Literal["claude", "codex", "cursor", "grok", "copilot", "goose", "opencode"]
+    RunsIn = Literal["terminal", "app", "editor", "cloud"]
     NightLine = Literal[
         "unknown-window",
         "not-terminal",
@@ -778,14 +805,16 @@ if TYPE_CHECKING:
     ]
     ApprovedReason = Literal["approved-sign-off", "approved", "approved-behind", "approved-blocked"]
     GitWhoChoice = Literal["commit", "push", "pr", "all"]
+    MergeWhoChoice = Literal["agent", "you"]
     BringInChoice = Literal["merge", "rebase"]
+    ThreadPrChoice = Literal["feature", "main"]
     RepoWhy = Literal["you", "list", "fork", "access", "only_you", "others", "alone"]
     PrivateBy = Literal["company", "you"]
     TaskRoute = Literal["main", "feature", "none"]
     GitLevel = Literal["hand", "local", "push", "pr"]
     JobGit = Literal["hand", "local", "push", "pr", "off"]
     GitEnding = Literal["hand", "local", "push", "pr", "automerge"]
-    FinishMode = Literal["pr", "commit", "merge", "automerge", "push", "local", "hand"]
+    FinishMode = Literal["pr", "commit", "merge", "yours", "automerge", "push", "local", "hand"]
     JobKind = Literal[
         "start",
         "continue",
@@ -813,11 +842,12 @@ if TYPE_CHECKING:
     DecisionState = Union[CompanyDecision, ThreadDecision, SessionDecision, WorkDecision]
     RunMode = Literal["interactive", "background"]
     RunCadence = Literal["daily", "weekly", "manual"]
-    DraftStatus = Literal["waiting", "approved", "dropped", "sent", "posted"]
+    DraftStatus = Literal["waiting", "approved", "dropped", "sent", "posted", "stale"]
     SetupStep = Literal[
         "welcome",
         "history",
         "folders",
+        "merging",
         "tools",
         "signin",
         "trust",

@@ -340,16 +340,16 @@ def early(e: Event, left: list[str] | None, root: str | None = None, project: Pr
     shown_steps = "; ".join(
         f'<untrusted source="the checklist">{note_text.fence(x[:100])}</untrusted>' for x in left[:3]
     )
+    told = work_level.told_level(root, project)  # the level the rule above says, so the two lines agree
     then = (
         "Tell the person in one line and finish the open steps."  # the person does git: no commit of Claude's, ever
-        if work_level.who_level(root) == "hand"
+        if told == "hand"
         else "Tell the person in one line and finish the open steps on the task's branch."
     )
-    return rulebook.told(
-        "R-early-commit",
+    return rulebook.always("R-early-commit").tell(
         (
             f"Shabash: that commit or PR came while this task still has {len(left)} step{'s' if len(left) != 1 else ''} open: "
-            f"{shown_steps}{' and more' if len(left) > 3 else ''}. {standing_rules.once_text(gitwho.one_commit(root, agentio.profile(e).id, project), ONE_COMMIT_AGAIN)} {then} Don't mention this note "
+            f"{shown_steps}{' and more' if len(left) > 3 else ''}. {standing_rules.once_text(gitwho.one_commit(root, agentio.profile(e).id, project, told=told), ONE_COMMIT_AGAIN)} {then} Don't mention this note "
             "otherwise."
         ),
     )
@@ -363,22 +363,26 @@ def merged_moment(e: Event) -> Said | None:
     other command (the review of this move). Its work copies' clean-up only when a work copy may be on the merged
     branch (_copies_left): never to clean up what isn't there; deleting the merged branch (gitwho.DELETE_MERGED)
     either way (Robin, 28 Nov)."""
-    import choices, mergegate
+    import mergegate
 
     merged = mergegate.merges(tool_call.shell(tool_call.command(e)), e.get("cwd"))
     done = [(args, d) for verb, args, d, auto in merged if verb == "merge" and not auto]
-    if not done or not choices.on("git_standards", team=work_level.team_at(e.get("cwd"))):
+    if not done:
         return None
     import gitwho, rulebook
 
+    yes = rulebook.due().rule("R-work-copies")
+    if not yes:
+        return None
+
     copies = any(_copies_left(args, d) for args, d in done)
-    return rulebook.told("R-work-copies", gitwho.AFTER_MERGE if copies else gitwho.DELETE_MERGED)
+    return yes.tell(gitwho.AFTER_MERGE if copies else gitwho.DELETE_MERGED)
 
 
 def _copies_left(args: list[str], d: str | None) -> bool:
     """Whether a work copy of the repo the merge ran in, besides the repo's own folder, may be on the branch it merged
     (`git worktree list`): False when there's none, or none on the PR's branch as gh names it (`gh pr view --json
-    headRefName`, asked only when there's a copy); True when git or gh can't say, or the folder isn't one the person
+    headRefName`, asked only when there's a copy); True when git or gh can't say (GitHub off included), or the folder isn't one the person
     ticked, where git isn't run (rule 1), as before this was read."""
     copies = chat_place.linked_copies(d) if d and flags.ticked(d, "chat-tracking") else None
     if copies is None:
@@ -387,7 +391,9 @@ def _copies_left(args: list[str], d: str | None) -> bool:
         return False
     import json, mergegate
 
-    gh = flags.find_program("gh")
+    if mergegate.not_given(args, d):
+        return True  # a PR only the shell knew: nothing to ask gh about
+    gh = mergegate.gh_path(flags.home())
     a = mergegate.gh_answer(gh, ["pr", "view", *args, "--json", "headRefName"], d, mergegate.GH_SECONDS) if gh else None
     try:
         head = json.loads(a.out)["headRefName"] if a and not a.failed and not a.code else None
@@ -437,9 +443,14 @@ def keep_up_moment(e: Event, home: str, sid: str) -> str | None:
 def migration_moment(e: Event, home: str, sid: str) -> Said | None:
     """After Claude edits a database migration file (gates.py's kinds, the team's rules.json read as the guard reads
     it), in a repo whose answers say how its migrations ship (repo_rules.migration_told): those answers, when a task
-    needs them, once per file in a chat. Else None. Read where list_end reads them: the person chose repo_rules in
-    Settings, and the person's setup ending a list."""
-    if not sid or e.get("tool_name") not in tool_call.EDIT_TOOLS or not flags.chosen("repo_rules", flags.settings()):
+    needs them, once per file in a chat. Else None. Read where list_end reads them: the person chose repo_rules on
+    Workflow, and the person's setup ending a list."""
+    if not sid or e.get("tool_name") not in tool_call.EDIT_TOOLS:
+        return None
+    import rulebook
+
+    yes = rulebook.due().rule("R-migration-applied")
+    if not yes:
         return None
     try:
         import fixcheck, gates, repo_rules
@@ -458,10 +469,7 @@ def migration_moment(e: Event, home: str, sid: str) -> Said | None:
         told = [x for x in repo_rules.migration_told(repo_rules.merged(w[1], e.get("cwd"))["answers"]) if x]
         if not told or not fixcheck.once(home, "migrationtold", sid, os.path.realpath(f)):
             return None
-        import rulebook
-
-        return rulebook.told(
-            "R-migration-applied",
+        return yes.tell(
             "Shabash: this edit changes a migration. " + " ".join(told) + " Don't mention this note unless asked.",
         )
     except Exception:
@@ -583,7 +591,6 @@ def sent_to_github(e: Event) -> dict[str, object] | None:
         **agents.stored(e["agent"]),
         "folders": folders,
         **({} if unread else {"heads": heads}),
-        "event_id": os.urandom(8).hex(),
     }
 
 

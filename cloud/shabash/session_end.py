@@ -17,12 +17,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agentio, agents, flags
 import own  # Shabash's own programs
 import reads  # what this looks at and runs, and why (a copy of the engine's)
+import whose_chat  # whether this chat is one Shabash is in
 
 
 def main() -> None:
     event = agentio.event()
-    if event is None or agentio.twin(event, "session_end") or not agentio.answered(event):
-        return  # Shabash deleted or in the Trash, input that isn't JSON, Cursor's second copy, or an agent not ticked
+    if event is None or not agentio.answered(event) or not whose_chat.ours(event) or agentio.twin(event, "session_end"):
+        # Shabash deleted or in the Trash, not JSON, an agent that's off, a chat Shabash isn't in, or Cursor's second copy
+        return
     home = flags.home()
     os.makedirs(home, exist_ok=True)
     record = {
@@ -60,9 +62,9 @@ def main() -> None:
     except Exception:
         agentio.trace("tidystate.turn")
     path = event.get("transcript_path")
-    if (
-        path and reads.exists(path, "claude-history") and agentio.profile(event).archived_at_end
-    ):  # Codex and Cursor chats are kept by archive.py
+    p = agentio.profile(event)
+    # Codex and Cursor chats are kept by archive.py; a copy of the history only with a yes to it, which the hooks' isn't
+    if path and p.archived_at_end and flags.history_yes(p.id) and reads.exists(path, "claude-history"):
         bg = agentio.background()
         here = os.path.dirname(os.path.abspath(__file__))
         # the app's hooks are one compiled program, run by each one's name; from a checkout, the script with python3

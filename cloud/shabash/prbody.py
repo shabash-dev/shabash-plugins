@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 
-import reads
+import flags, reads
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (the hooks carry a copy); mypy reads it the same
 if TYPE_CHECKING:
@@ -43,14 +43,19 @@ LAYOUT = (
 )
 
 
+def _there(path: str, why: str) -> bool:
+    """Whether the repo has it, and it isn't the person's own with Claude Code history off (flags.held)."""
+    return not flags.held(path) and reads.exists(path, why)
+
+
 def find(root: str | None, why: str) -> PrGuide | None:
     """The team's format or PR template in the repo at root, {"path": its path in the repo, "kind"}; None for none."""
     if not root:
         return None
-    if reads.exists(os.path.join(root, FORMAT), why):
+    if _there(os.path.join(root, FORMAT), why):
         return {"path": FORMAT, "kind": "format"}
     for t in TEMPLATES:
-        if reads.exists(os.path.join(root, t), why):
+        if _there(os.path.join(root, t), why):
             return {"path": t, "kind": "template"}
     return None
 

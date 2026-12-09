@@ -97,7 +97,7 @@ def _claude_first(t: str, until: float) -> str | None:
             for line in fh:
                 if time.monotonic() > until:
                     return None
-                if not (asks._could_be(line) or "<local-command-stdout>" in line):
+                if not (asks.could_be(line) or "<local-command-stdout>" in line):
                     continue
                 d = base.json_object(line)
                 if d is None:
@@ -299,10 +299,10 @@ def _key(words: str) -> str:
     return f"{SAID_KEY}\t{hashlib.sha1(words.encode()).hexdigest()[:16]}"
 
 
-def status(e: Event, home: str, sid: str, said: str) -> Said:
-    """The status the agent is sent on with, said as its sender's rule (said's own, else keep going's), Next being
+def status(e: Event, home: str, sid: str, said: Said) -> Said:
+    """The status the agent is sent on with, said as its sender's rule (said's own), Next being
     said's words; each other line only when it says what the chat doesn't (the module's docstring)."""
-    import chat_place, checklist, fixcheck, rulebook, row_link, standing_rules
+    import chat_place, checklist, fixcheck, row_link, standing_rules
 
     cur = row_link.current(sid, e.get("cwd"), home) if sid else None
     c: ListFile | None = cur.get("list") if cur else None
@@ -334,5 +334,4 @@ def status(e: Event, home: str, sid: str, said: str) -> Said:
         lines.append(CARRY)
     for key in given if sid else []:
         fixcheck.once(home, standing_rules.GIVEN, sid, key)
-    rule = getattr(said, "rule", None) or rulebook.BY_ID["R-keep-going"]
-    return rulebook.Said(rule, "\n".join(lines))
+    return said.again("\n".join(lines))

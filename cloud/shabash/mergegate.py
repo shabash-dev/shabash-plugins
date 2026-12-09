@@ -35,14 +35,17 @@ from functools import partial
 
 TYPE_CHECKING = False  # typing is for the type checker only: this runs on every merge Claude makes
 if TYPE_CHECKING:
-    from typing import Callable, Literal
+    from chat_place import OnGitHub
+    from typing import Callable, Iterable, Literal
 
-    from rulebook import Said
+    from rulebook import Said, Yes
     from session_types import Event
 
     GhFailure = Literal["", "timeout", "start"]  # gh answered; it didn't in the time it had; it couldn't start
 
+import ghsteps  # the `gh pr` steps a command runs
 import reads  # the gh runs, and why (a copy of the engine's)
+from ghsteps import NOWHERE, XARGS
 import shwords  # a command's words as shlex reads them, in one pass (a copy of the engine's)
 
 # Claude's command split into the commands it runs, wherever one starts: after ;, &&, ||, a pipe or a new line
@@ -51,7 +54,7 @@ SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
 WAIT = {"fail": "failed", "cancel": "was cancelled", "pending": "hasn't finished"}
 READY_WAIT = ("fail", "cancel")
 BUCKETS = {*WAIT, "pass", "skipping"}
-# gh's flags for `pr merge` / `pr ready` that take a value, so the PR named after them isn't mistaken for one
+# gh's flags for `pr merge` and `pr ready`: those that take a value, so it isn't mistaken for the PR, and the others
 VALUED = {
     "-R",
     "--repo",
@@ -65,6 +68,9 @@ VALUED = {
     "-A",
     "--author-email",
 }
+ALONE = {"-d", "-m", "-r", "-s", "-h", "--delete-branch", "--merge", "--rebase", "--squash", "--help", "--admin", "--auto", "--disable-auto", "--undo"}  # fmt: skip
+WRITTEN = re.compile(r"[\w.-]+/[\w.-]+")  # owner/name written out
+ANY_FOLDER = re.compile(r"https?://")  # a PR's link: the same PR from any folder
 GH_SECONDS = 4  # Claude Code gives a hook 5 seconds; reading the checks is one call to GitHub, this is its backstop
 # the review's part in a PR's description, as the reviewer agent writes it: its own heading line
 REVIEWED = re.compile(r"^## Review[ \t]*$", re.M)
@@ -85,50 +91,175 @@ def segment_words(command: str) -> list[list[str]]:
     return out
 
 
+def _steps(command: str, cwd: str | None, github: OnGitHub | None) -> list[tuple[list[str], tuple[str | None, ...]]]:
+    """(its words from the verb on; the folders it may run in) for each `gh pr merge` and `gh pr ready` a command line
+    runs, however it's written (ghsteps.py): the one reading of them. github: given by a hold, which judges each step by
+    the folder it runs in: a merge whose own command names another ticked repo is left out there
+    (OnGitHub.judged_there), as that repo's own blocks judge it (outside). Any other stays, and so does one with a word
+    that isn't understood, as it may name the folder's own repo. A GH_REPO set anywhere but right before gh may be gone
+    when the merge runs, so it never leaves one out, and the PR it would name in another ticked repo isn't taken as the
+    merge's."""
+    out = []
+    for words, places, repos in ghsteps.steps(command, cwd):
+        if github and words[0] == "merge":
+            own = [words[0], *words[2:]] if repos else words
+            pick, repo, _, _ = _arguments(own) if _understood(own) else ([], [], False, None)
+            named = repo_named(pick + repo)
+            set_before = None if named or not repos else repo_named(words[1:2])
+            there = [f for f in places if _judged_there(github, cwd if _unknown(f) else f, named or set_before)]
+            if there and set_before:
+                words = [words[0], f"--repo={ghsteps.ANY_REPO}", *words[2:]]
+            elif there:
+                places = tuple(f for f in places if f not in there)
+        if places:
+            out.append((words, places))
+    return out
+
+
+def _judged_there(github: OnGitHub, folder: str | None, repo: str | None) -> bool:
+    return repo is not None and github.judged_there(folder, repo)
+
+
+def pr_steps(
+    command: str, cwd: str | None = None, github: OnGitHub | None = None
+) -> list[tuple[list[str], str | None]]:
+    """(its words from the verb on, ["merge", "55", "-R", "o/r"]; the folder it runs in, NOWHERE when that may be one of
+    several) for each `gh pr merge` and `gh pr ready` a command line runs (_steps)."""
+    return [(words, places[0] if len(places) == 1 else NOWHERE) for words, places in _steps(command, cwd, github)]
+
+
+def steps_in(command: str, cwd: str | None = None, github: OnGitHub | None = None) -> set[str]:
+    """Which of merge and ready a command line runs (_steps)."""
+    return {step[0] for step, _ in _steps(command, cwd, github)} & {"merge", "ready"}
+
+
+def not_given(args: list[str], folder: str | None) -> bool:
+    """Whether which PR a step is for is something only the shell knows as it runs: a loop's $n, a $(...), what xargs
+    adds, or a `cd` to a folder in a variable or one that may not have run."""
+    return any("$" in a or "`" in a for a in args) or _unknown(folder)
+
+
+def _unknown(folder: str | None) -> bool:
+    return folder == NOWHERE
+
+
+def placed(command: str, cwd: str | None, github: OnGitHub | None = None) -> list[tuple[str, str | None]]:
+    """(verb, folder) for each folder a command's merges and readies may run in, the command's own for one only the shell
+    knows: what the person chose for any of those repos holds it. github: as _steps."""
+    found = ((words[0], places) for words, places in _steps(command, cwd, github) if words[0] in ("merge", "ready"))
+    return list(dict.fromkeys((verb, cwd if _unknown(p) else p) for verb, places in found for p in places))
+
+
+def folders(command: str, cwd: str | None, github: OnGitHub | None = None) -> list[str | None]:
+    """Each folder a command's merges and readies may run in (placed); the command's own for a command with none."""
+    return [f for _, f in placed(command, cwd, github)] or [cwd]
+
+
+def repo_named(args: list[str]) -> str | None:
+    """The repo on GitHub, owner/name, that a step's arguments name (pinned): in its PR's link, else in its -R or GH_REPO,
+    written any way gh takes one. None where they name none, or one only the shell knows (dana/$R)."""
+    import ghrepo
+
+    said = args[0] if args and ANY_FOLDER.match(args[0]) else ""
+    if not said and any(a.startswith(("-R", "--repo")) for a in args):
+        said = re.sub(r"^(--repo=|-R=?)", "", args[-1])
+    if said and "://" not in said and "@" not in said:
+        said = ("https://github.com/" if said.count("/") == 1 else "https://") + said
+    named = ghrepo.parse_github(said)
+    return named if named and WRITTEN.fullmatch(named) else None
+
+
+def named_in(repo: str | None, runs: Iterable[str | None], github: OnGitHub) -> list[str]:
+    """The ticked folders whose blocks hold a merge that names repo, for one that may run in runs (Robin, 8 Dec: yes to a
+    merge by name from another folder): each ticked copy of it, so the stricter choices win. None where it runs in a
+    copy of that repo, whose own blocks hold it there, nor for a repo no ticked folder is of."""
+    import chat_place
+
+    there = github.folders(repo) if repo else []
+    places = [chat_place.repo_at(f, github.home) for f in runs] if there else []
+    return [] if all(w and os.path.realpath(w[1]) in there for w in places) else there
+
+
+def outside(command: str, cwd: str | None, github: OnGitHub) -> list[tuple[str, str]]:
+    """(the merge alone, a folder whose blocks hold it) for each `gh pr merge` in a command that names a
+    ticked repo on GitHub and runs outside it (named_in), or may: by a GH_REPO that may not be the one it gets."""
+    import shlex
+
+    out: list[tuple[str, str]] = []
+    for words, places, repos in ghsteps.steps(command, cwd):
+        runs = [cwd if _unknown(f) else f for f in places]
+        for each in repos or [""] if words[0] == "merge" else []:
+            alone = [f"--repo={each}" if each and w == f"--repo={ghsteps.ANY_REPO}" else w for w in words]
+            pick, repo, _, _ = _arguments(alone)
+            out += [(f"gh pr {shlex.join(alone)}", f) for f in named_in(repo_named(pick + repo), runs, github)]
+    return list(dict.fromkeys(out))
+
+
 def merges(command: str, cwd: str | None = None) -> list[tuple[str, list[str], str | None, bool]]:
     """[(verb, arguments to name the same PR, the folder it runs in, whether it's --auto)] for each `gh pr merge` or
-    `gh pr ready` in a shell command: the PR's number, URL or branch if given, -R/--repo if given, and the folder after
-    any `cd` before it in the same command."""
+    `gh pr ready` in a shell command (pr_steps): the PR's number, URL or branch if given, -R/--repo if given, and the
+    folder after any `cd` before it in the same command."""
     return [m[:4] for m in pinned(command, cwd)]
 
 
-def pinned(command: str, cwd: str | None = None) -> list[tuple[str, list[str], str | None, bool, str | None]]:
-    """merges(), each with the commit its --match-head-commit names, or None."""
+def pinned(
+    command: str, cwd: str | None = None, github: OnGitHub | None = None
+) -> list[tuple[str, list[str], str | None, bool, str | None]]:
+    """merges(), each with the commit its --match-head-commit names, or None. github: as _steps."""
     out = []
-    for words in segment_words(command):
-        if len(words) == 2 and words[0] == "cd":
-            cwd = os.path.join(cwd or "", os.path.expanduser(words[1]))
+    for words, folder in pr_steps(command, cwd, github):
+        if words[0] not in ("merge", "ready"):
             continue
-        if len(words) < 3 or not words[0].endswith("gh") or words[1] != "pr" or words[2] not in ("merge", "ready"):
-            continue
-        pick: list[str] = []
-        repo: list[str] = []
-        auto = False
-        head: str | None = None
-        i = 3
-        while i < len(words):
-            w = words[i]
-            if w in ("-R", "--repo") and i + 1 < len(words):
-                repo = [w, words[i + 1]]
-                i += 2
-                continue
-            if w == "--match-head-commit" and i + 1 < len(words):
-                head = words[i + 1]
-                i += 2
-                continue
-            if w.startswith("--repo="):
-                repo = [w]
-            elif w.startswith("--match-head-commit="):
-                head = w.split("=", 1)[1]
-            elif w == "--auto":
-                auto = True
-            elif w in VALUED:
-                i += 1  # its value
-            elif not w.startswith("-") and not pick:
-                pick = [w]
-            i += 1
-        out.append((words[2], pick + repo, cwd, auto, head))
+        pick, repo, auto, head = _arguments(words)
+        named = pick and (ANY_FOLDER.match(pick[0]) or repo and pick[0].isdigit())
+        out.append((words[0], pick + repo, cwd if named and _unknown(folder) else folder, auto, head))
     return out
+
+
+def _read(words: list[str]) -> tuple[list[tuple[str, str, list[str]]], list[str], bool]:
+    """A merge's or ready's words, after its verb, as gh reads them: each flag, with its value and how it's written; the
+    words that are no flag's; and whether every flag is one of gh's. Short flags can be joined (-sd), the last with its
+    value after it or joined to it (-sR o/r, -sRo/r, -sR=o/r)."""
+    flags: list[tuple[str, str, list[str]]] = []
+    given: list[str] = []
+    known = True
+    rest = iter(words[1:])
+    for w in rest:
+        if w == "--":
+            given += rest
+        elif w.startswith("--"):
+            name, eq, value = w.partition("=")
+            known = known and name in VALUED | ALONE
+            after = [next(rest, "")] if name in VALUED and not eq else []
+            flags.append((name, after[0] if after else value, [w, *after]))
+        elif w.startswith("-") and len(w) > 1:
+            n = next((n for n, letter in enumerate(w[1:], 1) if f"-{letter}" not in ALONE), len(w))
+            flags += [(f"-{letter}", "", [f"-{letter}"]) for letter in w[1:n]]
+            name, value = "-" + w[n : n + 1], w[n + 1 :]
+            if name in VALUED:
+                after = [] if value else [next(rest, "")]
+                flags.append((name, after[0] if after else value.removeprefix("="), [name + value, *after]))
+            known = known and (name in VALUED or n == len(w))
+        else:
+            given.append(w)
+    return flags, given, known
+
+
+def _understood(words: list[str]) -> bool:
+    """Whether a merge's words can only name the repo they seem to: none is the shell's to fill in, or a flag gh hasn't (it
+    may take the next word), and one at most is the PR."""
+    _, given, known = _read(words)
+    return known and len(given) < 2 and not not_given(words, None)
+
+
+def _arguments(words: list[str]) -> tuple[list[str], list[str], bool, str | None]:
+    """(which PR, which repo, each [] where a merge's or ready's words don't say; whether it's --auto; the commit its
+    --match-head-commit names). The last of a flag given twice is gh's."""
+    flags, given, _ = _read(words)
+    last = {name: (value, written) for name, value, written in flags}
+    repo = next((written for name, _, written in reversed(flags) if name in ("-R", "--repo")), [])
+    head = last["--match-head-commit"][0] if "--match-head-commit" in last else None
+    return [XARGS] if XARGS in given else given[:1], repo, last.get("--auto", ("", []))[1] == ["--auto"], head
 
 
 ADMIN_REFUSED = (
@@ -137,44 +268,37 @@ ADMIN_REFUSED = (
 )
 
 
-def admin_held(command: str) -> Said | None:
+def admin_held(yes: Yes, command: str, cwd: str | None = None, github: OnGitHub | None = None) -> Said | None:
     """The refusal of a `gh pr merge --admin` anywhere in a shell command (Robin, 21 Nov: docs/SETTINGS.md Y1), else None;
     before_tool runs it where the person added the checks-before-merge block for the repo (blocks.py). Read without
-    GitHub: the flag alone says it. Each command is read as the other holds read one (cmdwords.commands: wrappers such
-    as env off, a shell's -c read inside), with gh's -R/--repo before `pr`."""
-    import cmdwords
-
-    for words in cmdwords.commands(command):
-        inner = cmdwords.shell_c(words)
-        if inner is not None:
-            said = admin_held(inner)
-            if said:
-                return said
-            continue
-        if _admin_merge(cmdwords.plain(words)):
-            import rulebook
-
-            return rulebook.held("R-merge-admin", ADMIN_REFUSED)
-    return None
+    GitHub: the flag alone says it."""
+    if not any(_admin_merge(step) for step, _ in pr_steps(command, cwd, github)):
+        return None
+    return yes.refuse(ADMIN_REFUSED)
 
 
 ADMIN_OFF = {"false", "f", "0"}  # the values gh (Go's ParseBool) reads as false: `--admin=false` merges as usual
 
 
-def _admin_merge(words: list[str]) -> bool:
-    """Whether these words are `gh pr merge` with --admin on: --admin, or --admin=<a value gh reads as true>."""
-    if not words or os.path.basename(words[0]) != "gh":
+def _admin_merge(step: list[str]) -> bool:
+    """Whether a pr_steps step is a merge with --admin on: --admin, or --admin=<a value gh reads as true>."""
+    if step[0] != "merge":
         return False
-    rest, i = words[1:], 0
-    while i < len(rest) and rest[i].startswith("-"):  # gh's own options before the command: -R a/b, --repo=a/b
-        i += 2 if rest[i] in ("-R", "--repo") else 1
-    if " ".join(rest[i : i + 2]) != "pr merge":
-        return False
-    for w in rest[i + 2 :]:
+    for w in step[1:]:
         name, eq, value = w.partition("=")
         if name == "--admin" and (not eq or value.lower() not in ADMIN_OFF):
             return True
     return False
+
+
+NOT_GIVEN = (
+    "Shabash has to read this PR on GitHub first, and the command doesn't say which PR: the shell fills it in as it runs. "
+    "Run `gh pr {verb} <the PR's number>` on its own for each PR, with the number written out, from the repo's folder."
+)
+NOT_WHERE = (
+    "Shabash has to read this PR on GitHub first, and the command doesn't say for sure which repo the PR is in. "
+    "Run `gh pr {verb} <the PR's number> -R <owner/repo>`, or run it on its own from the repo's folder."
+)
 
 
 class GhAnswer:
@@ -191,7 +315,7 @@ class GhAnswer:
     def why(self) -> str:
         """Why gh gave no answer, in the words the merge holds say it ("" when it answered)."""
         if self.failed == "timeout":
-            return f"GitHub didn't answer within {GH_SECONDS} seconds"
+            return f"GitHub didn't answer within {GH_SECONDS} seconds, which all the merges in one command share"
         return f"`gh` couldn't start ({self.strerror})" if self.failed == "start" else ""
 
     def said(self) -> str:
@@ -200,8 +324,28 @@ class GhAnswer:
         return lines[0] if lines else ""
 
 
+def asks_github(home: str) -> bool:
+    """Whether a hook may ask GitHub anything: the person's yes in Setup, not taken back in Settings. That yes is for this
+    Mac's Shabash and never leaves it, so a cloud session or their own server, whose home has the choices the cloud hook
+    fetched (cloud_hook.CHOICES_KEPT), isn't held to it."""
+    import flags, own
+
+    return flags.github_yes(home) or own.exists(os.path.join(home, "choices.json"))
+
+
+def gh_path(home: str) -> str | None:
+    """The gh a hook may run, or None: GitHub is off (asks_github), or gh isn't where Setup saved it. Every hook that
+    runs gh gets its path here, so none runs it once the person turned GitHub off (Robin, 8 Dec)."""
+    import flags
+
+    return flags.find_program("gh") if asks_github(home) else None
+
+
 def gh_answer(gh: str, argv: list[str], cwd: str | None, seconds: float) -> GhAnswer:
-    """gh run once with argv in cwd (none: the hook's folder), recorded as a GitHub read, given seconds to answer."""
+    """gh run once with argv in cwd (none: the hook's folder), recorded as a GitHub read, given seconds to answer:
+    with none left, gh isn't run."""
+    if seconds <= 0:
+        return GhAnswer(failed="timeout")
     try:
         r = reads.run_process([gh, *argv], "github", cwd=cwd or None, capture_output=True, text=True, timeout=seconds)
     except subprocess.TimeoutExpired:
@@ -281,11 +425,11 @@ def fresh(gh: str, args: list[str], cwd: str | None, seconds: float = GH_SECONDS
     return None
 
 
-def head_of(gh: str, args: list[str], cwd: str | None) -> tuple[str | None, str]:
-    """The commit the PR's branch is at on GitHub, else (None, why it couldn't be read)."""
+def head_of(gh: str, args: list[str], cwd: str | None, seconds: float) -> tuple[str | None, str]:
+    """The commit the PR's branch is at on GitHub, else (None, why it couldn't be read). seconds: as checks()."""
     import json
 
-    a = gh_answer(gh, ["pr", "view", *args, "--json", "headRefOid"], cwd, GH_SECONDS)
+    a = gh_answer(gh, ["pr", "view", *args, "--json", "headRefOid"], cwd, seconds)
     if a.failed:
         return None, a.why()
     try:  # gh's answer whatever its exit code: an error isn't JSON
@@ -310,12 +454,12 @@ def unpinned(named: str, pin: str | None, head: str) -> str | None:
     return f"{named}'s checks passed on {head}. {again}, so GitHub merges that commit and refuses if the branch moves first."
 
 
-def unreviewed(gh: str, args: list[str], cwd: str | None) -> tuple[bool, str] | None:
+def unreviewed(gh: str, args: list[str], cwd: str | None, seconds: float) -> tuple[bool, str] | None:
     """None when the PR's description has its `## Review` part, else (read, why): read is True when the description was
-    read and has none, False when it couldn't be read (a result not seen isn't a pass)."""
+    read and has none, False when it couldn't be read (a result not seen isn't a pass). seconds: as checks()."""
     import json
 
-    a = gh_answer(gh, ["pr", "view", *args, "--json", "body"], cwd, GH_SECONDS)
+    a = gh_answer(gh, ["pr", "view", *args, "--json", "body"], cwd, seconds)
     if a.failed:
         return False, a.why()
     try:  # gh's answer whatever its exit code: an error isn't JSON
@@ -384,39 +528,45 @@ def _beside(
     return answer
 
 
-def _checks_held(words: str) -> tuple[str, Said, str]:
+def _checks_held(yes: Yes, words: str) -> tuple[str, Said, str]:
     """A merge or mark-ready held for its PR's checks: the status line's words, what Claude is told, the person's line."""
-    import rulebook
-
-    return "checks", rulebook.held("R-merge-checks", words), CHECKS_LINE
+    return "checks", yes.refuse(words), CHECKS_LINE
 
 
 def _unreviewed_hold(
-    verb: str, named: str, args: list[str], gh: str, where: str | None, passed: dict[str, str] | None = None
+    yes: Yes,
+    verb: str,
+    named: str,
+    args: list[str],
+    gh: str,
+    where: str | None,
+    until: float,
+    passed: dict[str, str] | None = None,
 ) -> tuple[str, Said] | None:
     """(the status line's words, what Claude is told) while the PR's description has no `## Review` part, else None,
-    with passed told the review was read."""
-    import rulebook
+    with passed told the review was read. until: the hook's deadline (hold)."""
+    import time
 
-    gap = unreviewed(gh, args, where)
+    gap = unreviewed(gh, args, where, until - time.monotonic())
     if gap:
-        return "it hasn't been reviewed", rulebook.held("R-pr-review", review_ask(verb, named, args, gap))
+        return "it hasn't been reviewed", yes.refuse(review_ask(verb, named, args, gap))
     if passed is not None:
         passed["review"] = "review written"
     return None
 
 
 def _checks_say(
+    yes: Yes,
     gh: str,
     merge: tuple[str, list[str], str | None, bool, str | None],
     head_read: tuple[str | None, str],
     read: tuple[list[dict[str, str]] | None, bool, str],
-    began: float,
+    until: float,
     passed: dict[str, str] | None,
 ) -> tuple[str, Said, str] | None:
     """What hold() says of one merge or mark-ready (merge: as pinned() reads it) from its checks as read (checks():
     found, required, why) and, for a merge, its head (head_of: the commit, or None and why it couldn't be read), or None to
-    let it run, with passed told what passed. began: when the hook started reading, for the time left."""
+    let it run, with passed told what passed. until: the hook's deadline (hold)."""
     import time
 
     verb, args, where, auto, pin = merge
@@ -425,23 +575,25 @@ def _checks_say(
     head, head_why = head_read
     if verb == "merge" and head is None:
         return _checks_held(
+            yes,
             f"`gh pr {verb}` waits until Shabash can see which commit {named}'s checks ran on, and it couldn't read "
-            f"its head: {head_why}. Run `gh pr view {named}` and fix what it says, then try again."
+            f"its head: {head_why}. Run `gh pr view {named}` and fix what it says, then try again.",
         )
     if found == [] and verb == "merge":
-        early = fresh(gh, args, where, max(0.5, GH_SECONDS - (time.monotonic() - began)))
+        early = fresh(gh, args, where, until - time.monotonic())
         if early:
-            return _checks_held(f"`gh pr {verb}` waits for {named}'s checks: {early} Then try again.")
+            return _checks_held(yes, f"`gh pr {verb}` waits for {named}'s checks: {early} Then try again.")
         loose = unpinned(named, pin, str(head))
         if loose:
-            return _checks_held(loose)
+            return _checks_held(yes, loose)
         if passed is not None:
             passed["checks"] = "the PR has no checks"
         return None
     if found is None:
         return _checks_held(
+            yes,
             f"`gh pr {verb}` waits until Shabash can see {named}'s checks pass, and it couldn't read them: "
-            f"{why}. Run `gh pr checks {named}` and fix what it says, then try again."
+            f"{why}. Run `gh pr checks {named}` and fix what it says, then try again.",
         )
     if verb == "merge" and auto and required:
         if passed is not None:
@@ -451,66 +603,142 @@ def _checks_say(
     waiting = [f"{c['name']} {WAIT[c['bucket']]}" for c in found if c["bucket"] in holds]
     if waiting:
         return _checks_held(
+            yes,
             f"`gh pr {verb}` waits for {named}'s checks: {', '.join(waiting)}. A failed check is fixed on the "
             f"branch and pushed; for one still running, run `{' '.join(['gh pr checks', *args, '--watch'])}` "
-            "in the background, since checks can take longer than a command is allowed to run. Then try again."
+            "in the background, since checks can take longer than a command is allowed to run. Then try again.",
         )
     loose = unpinned(named, pin, head) if head else None
     if loose:
-        return _checks_held(loose)
+        return _checks_held(yes, loose)
     if passed is not None and found:
         passed["checks"] = "checks passed"
     return None
+
+
+def unread(
+    command: str,
+    cwd: str | None,
+    home: str,
+    waits: Yes | None,
+    review: Yes | None,
+    stage: Yes | None,
+    github: OnGitHub | None = None,
+) -> tuple[Said, str] | None:
+    """(why, as the agent is told; the status line's few words) for a command hold() would ask GitHub about, when gh_path
+    has no gh to ask with: refused, never let through unread (Robin, 8 Dec). None when nothing in it would be asked about:
+    no merge or ready in it (steps_in), or only the stage's holds, in a folder Shabash doesn't know (mergestage.held).
+    github: as _steps."""
+    steps = steps_in(command, cwd, github)
+    asked = stage if stage and "merge" in steps and _known(command, cwd, home, github) else None
+    if not steps:
+        return None
+    strictest = _strictest(waits, asked, review)
+    if not strictest:
+        return None
+    if asks_github(home):
+        why = (
+            "Shabash has to read this PR on GitHub first, and it can't find `gh`. Ask the person to add its path in "
+            "Shabash's Setup (Find them), then try again."
+        )
+        line = "Shabash can't find gh"
+    else:
+        why = (
+            "Shabash has to read this PR on GitHub first, and GitHub is off in Settings → Connections. Ask the person to "
+            "turn it on there, then try again, or to do this step themselves."
+        )
+        line = "GitHub is off in Settings → Connections"
+    return strictest[1].refuse(why), line
+
+
+def _known(command: str, cwd: str | None, home: str, github: OnGitHub | None) -> bool:
+    """Whether one of command's `gh pr` steps runs in a repo Shabash knows."""
+    import chat_place
+
+    return any(chat_place.repo_at(f, home) for f in folders(command, cwd, github))
+
+
+def _strictest(waits: Yes | None, stage: Yes | None, review: Yes | None) -> tuple[str, Yes] | None:
+    """(what holds it, as hold() names it; its rule's yes) for a PR that can't be read: the strictest of those on."""
+    if waits:
+        return "checks", waits
+    if stage:
+        return "stage", stage
+    return ("review", review) if review else None
+
+
+def _not_given_held(
+    verb: str, args: list[str], waits: Yes | None, stage: Yes | None, review: Yes | None
+) -> tuple[str, Said, str] | None:
+    """hold()'s answer for a command that doesn't say which PR, or which repo: None with no rule on."""
+    strictest = _strictest(waits, stage, review)
+    if not strictest:
+        return None
+    which = not args or not_given(args[:1], None)  # args' first is the PR; given, only its repo isn't known
+    why, short = (NOT_GIVEN, "which PR") if which else (NOT_WHERE, "which repo")
+    return strictest[0], strictest[1].refuse(why.format(verb=verb)), "the command doesn't say " + short
 
 
 def hold(
     command: str,
     gh: str,
     cwd: str | None,
-    waits: bool = True,
-    review: bool = False,
-    stage: str | None = None,
+    waits: Yes | None,
+    review: Yes | None = None,
+    stage: tuple[Yes, str] | None = None,
     passed: dict[str, str] | None = None,
     event: Event | None = None,
+    began: float | None = None,
+    github: OnGitHub | None = None,
 ) -> tuple[str, Said, str] | None:
     """(what holds it, "checks", "review" or "stage"; why, as Claude is told; and the status line's few words) when this
     command must wait, or None to let it run: every `gh pr merge` or `gh pr ready` in it is held, with
-    waits (the checks-before-merge block), while that PR's checks (the required ones, where the repo sets them) failed or were cancelled,
-    a merge also while they haven't finished, and either while they couldn't be read; and, with review (the review-first block),
+    waits (R-merge-checks' yes), while that PR's checks (the required ones, where the repo sets them) failed or were cancelled,
+    a merge also while they haven't finished, and either while they couldn't be read; and, with review (R-pr-review's),
     while its description has no `## Review` part. A --auto merge on a repo with required checks goes through the
-    checks: GitHub waits for them itself. With stage (the home folder, given for every merge), a merge is also held
+    checks: GitHub waits for them itself. With stage (R-merge-choices' yes and the home folder), a merge is also held
     as "stage" when the person's Settings or the PR's stage keep it from Claude, or, into the default branch, while the
     chat (event: the hook's) hasn't passed the person's checks before a merge there since its last edit
     (mergestage.py), each by its own block; the checks wait only with waits (the checks-before-merge block). Neither is held for the PR's size: that's asked once, at create (sizegate.py).
-    passed, for a merge let through: what was read and passed, by kind ("checks", "review"), for its line."""
+    passed, for a merge let through: what was read and passed, by kind ("checks", "review"), for its line.
+    began: when before_tool.held started (monotonic seconds), now where it isn't given: every read of every PR in the command
+    ends GH_SECONDS after it, since past the 5 seconds Claude Code gives the hook the command runs with nothing held.
+    github: as _steps."""
     import time
 
-    for verb, args, where, auto, pin in pinned(command, cwd):
-        staged = stage is not None and verb == "merge"
-        waits_here = waits  # the checks-before-merge block alone: the stage's blocks don't wait for checks (blocks.py)
-        began = time.monotonic()
+    until = (time.monotonic() if began is None else began) + GH_SECONDS
+    for verb, args, where, auto, pin in pinned(command, cwd, github):
+        staged = stage if verb == "merge" else None
+        if not_given(args, where):
+            # the stage holds nothing in a folder Shabash doesn't know (mergestage.held)
+            asked = staged[0] if staged and _known(command, cwd, staged[1], github) else None
+            unsaid = _not_given_held(verb, args, waits, asked, review)
+            if unsaid:
+                return unsaid
+            continue
         named = " ".join(args) or "this branch's PR"
-        # the review and the stage are read while the checks are, their reads ending by the same deadline:
-        # the hook stays inside the 5 seconds Claude Code gives it, past which the command would run unheld
+        # the review and the stage are read while the checks are, their reads ending by the same deadline
         side: list[tuple[str, Callable[[], tuple[str, Said] | None]]] = []
         if staged:
             import mergestage
 
-            side.append(("stage", partial(mergestage.held, args, gh, where, str(stage), began + GH_SECONDS, event)))
+            side.append(("stage", partial(mergestage.held, args, gh, where, staged[1], until, event)))
         if review:
-            side.append(("review", partial(_unreviewed_hold, verb, named, args, gh, where, passed)))
+            side.append(("review", partial(_unreviewed_hold, review, verb, named, args, gh, where, until, passed)))
         beside = _beside(side)
-        pins = waits_here and verb == "merge"
+        pins = waits is not None and verb == "merge"
         # the head before the checks: the checks then read are for it or a later commit, which the pin keeps from merging
-        head, head_why = head_of(gh, args, where) if pins else (None, "")  # a mark-ready merges nothing: no pin
-        left = max(0.5, GH_SECONDS - (time.monotonic() - began))
-        found, required, why = checks(gh, args, where, left) if waits_here else ([], False, "")
+        # a mark-ready merges nothing: no pin
+        head, head_why = head_of(gh, args, where, until - time.monotonic()) if pins else (None, "")
+        found, required, why = checks(gh, args, where, until - time.monotonic()) if waits else ([], False, "")
         held_beside = beside()
         if held_beside:
             return held_beside
-        if not waits_here:
+        if not waits:  # R-merge-checks' control alone: the stage's blocks don't wait for checks
             continue
-        said = _checks_say(gh, (verb, args, where, auto, pin), (head, head_why), (found, required, why), began, passed)
+        said = _checks_say(
+            waits, gh, (verb, args, where, auto, pin), (head, head_why), (found, required, why), until, passed
+        )
         if said:
             return said
     return None

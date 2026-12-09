@@ -19,7 +19,7 @@ TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's
 import levers
 
 if TYPE_CHECKING:
-    from typing import Callable, Iterable
+    from typing import Callable, Iterable, Mapping
     from typing_extensions import TypeGuard  # typing's own from 3.10
     from records import Gate, GhPR, TeamRules
 
@@ -136,7 +136,7 @@ def receipts_said(root: str | None) -> bool | None:
     """What this repo's .shabash/rules.json says of Shabash's PR receipts ("work": {"receipts": …}), for everyone
     working in it: False, a repo that writes its own PR descriptions takes none (Robin, 3 Nov); True, a team's repo
     takes them from each person whether or not they turned receipts on for themselves (Robin, 26 Nov); None, it says
-    nothing, or something that is neither."""
+    nothing, something that is neither, or can't be read: what it says isn't known then, so it decides nothing."""
     work = repo_rules(root).get("work")
     said = work.get("receipts") if isinstance(work, dict) else None
     return said if isinstance(said, bool) else None
@@ -149,7 +149,7 @@ def receipts_on(root: str | None) -> bool:
 
 def receipts_written(root: str | None, person: bool) -> bool:
     """Whether a PR from this repo gets its receipt: what the repo says for everyone in it (receipts_said), else the
-    person's own choice in Settings (person: flags.person_on("pr_receipts")). The one rule for the hook and for
+    person's own choice on Workflow (person: flags.person_on("pr_receipts")). The one rule for the hook and for
     receipt.py --pr. GitHub's yes in Setup, the folder ticked and the repo's own checks are asked apart, by each."""
     said = receipts_said(root)
     return person if said is None else said
@@ -224,8 +224,8 @@ def gates_in(paths: Iterable[str], cfg: object = None) -> list[Gate]:
     # the kinds rules.json decides, said as set in it, never Shabash's default: the hold while it can't be read (its
     # fix is in that file), and the kinds its protected_paths name
     team: set[str] = set()
-    if rules.get("_unreadable") and paths:
-        unread = "changes while .shabash/rules.json can't be read (fix it, often a stray comma)"
+    unread = unread_kind(rules)
+    if unread and paths:
         found.setdefault(unread, []).extend(paths)
         team.add(unread)
     for pat, what in rules["protected_paths"].items():
@@ -237,6 +237,19 @@ def gates_in(paths: Iterable[str], cfg: object = None) -> list[Gate]:
     rank: Callable[[str], int] = lambda k: ORDER.index(k) if k in ORDER else len(ORDER)
 
     return [_gate(k, v, k in team) for k, v in sorted(found.items(), key=lambda kv: rank(kv[0]))]
+
+
+def unread_kind(rules: Mapping[str, object]) -> str:
+    """The kind every change is while the team's file can't be read, with its fix, or ""."""
+    return (
+        f"changes while {RULES_FILE} can't be read ({UNREAD_FIX[_unread(rules)]})" if rules.get("_unreadable") else ""
+    )
+
+
+def _unread(rules: Mapping[str, object]) -> str:
+    """Why a team's file that can't be read can't be, one of UNREAD_FIX: damaged, whatever else a hand-written one says."""
+    why = str(rules.get("_unreadable"))
+    return why if why in UNREAD_FIX else "damaged"
 
 
 def _gate(what: str, paths: list[str], team: bool) -> Gate:
@@ -263,7 +276,9 @@ WAITS = {
     "review": "Waiting on a person: GitHub requires a review",
     "changes": "Changes requested",
     "unread": "GitHub didn't say whether a review is needed",
-    "unparsed": "{}'s .shabash/rules.json doesn't parse",
+    "damaged": "{}'s .shabash/rules.json doesn't parse",
+    "shut": "{}'s .shabash/rules.json can't be opened",
+    "held": "{}'s .shabash/rules.json can't be read while Claude Code history is off",
     "rules": "Waiting on a person: changes the team's rules",
     "touches": "Waiting on a person: touches {}",
     "files": "Waiting on a person: GitHub listed {} of its {} files",
@@ -271,12 +286,14 @@ WAITS = {
     "reviews": "GitHub's reviews couldn't be read",
 }
 # who gets each wait past, as Claude is told it: GitHub's own review ends with a review there; a path wait
-# stays after an approval, so the person merges it on GitHub; a file that doesn't parse is fixed (gates_in's words)
+# stays after an approval, so the person merges it on GitHub; a file that can't be read is fixed (gates_in's words)
 PAST = {
     "review": "it goes on once a review on GitHub passes",
     "changes": "it goes on once the changes asked for on GitHub are made and the review passes",
     "unread": "run `gh pr view` and fix what it says, then try again",
-    "unparsed": "fix .shabash/rules.json (often a stray comma), then try again",
+    "damaged": "fix .shabash/rules.json (often a stray comma), then try again",
+    "shut": "fix .shabash/rules.json (check its permissions, and that it's a file and not a folder), then try again",
+    "held": "the person turns on Claude Code history in Settings → Access, then try again",
     "rules": "the person merges it on GitHub",
     "touches": "the person merges it on GitHub",
     "files": "the person merges it on GitHub",
@@ -285,6 +302,12 @@ PAST = {
 }
 TEAM_MARK = "{} (marked in {}'s team file)"
 WORKFLOWS = ".github/workflows/"  # a CI workflow file, by the name GitHub lists for it
+# what to do about one that can't be read (flags.repo_json's why), as the Sign-off line says it
+UNREAD_FIX = {
+    "held": "turn on Claude Code history in Settings → Access",
+    "shut": "check its permissions, and that it's a file and not a folder",
+    "damaged": "fix it, often a stray comma",
+}
 RULES_FILE = ".shabash/rules.json"  # read from the working copy (repo_rules), so a PR that changes it waits
 DECISIONS = {"REVIEW_REQUIRED": "review", "CHANGES_REQUESTED": "changes"}  # GitHub's reviewDecision that asks a person
 # where GitHub's own decision isn't one of those, a team's PR into the default branch still needs an approval
@@ -367,14 +390,15 @@ def person_waits(
     decision: str, paths: Iterable[str], rules: object, repo: str, changed: int | None = None
 ) -> list[tuple[str, str]]:
     """[(its key in WAITS and PAST, its phrase)] for each reason a PR into the default branch waits for a person, none
-    when it needs none: GitHub's reviewDecision asks for one (decision, "" for none), the team's rules.json doesn't
-    parse or the PR changes it, a changed path is in the team's needs-a-person list (the folder gates, GATE_DIRS, and
+    when it needs none: GitHub's reviewDecision asks for one (decision, "" for none), the team's rules.json can't
+    be read or the PR changes it, a changed path is in the team's needs-a-person list (the folder gates, GATE_DIRS, and
     its protected_paths, as gates_in reads them) or is a CI workflow file, or GitHub listed fewer paths than the PR
     changes (changed: its changedFiles), so a path may be missed. repo: the folder's name."""
     out = [(DECISIONS[decision], WAITS[DECISIONS[decision]])] if decision in DECISIONS else []
     cfg = clean(rules)
     if isinstance(rules, dict) and rules.get("_unreadable"):
-        out.append(("unparsed", WAITS["unparsed"].format(repo)))
+        key = _unread(rules)
+        out.append((key, WAITS[key].format(repo)))
     paths = [p for p in paths if p]
     if any(p.lower() == RULES_FILE for p in paths):
         out.append(("rules", WAITS["rules"]))
@@ -412,6 +436,34 @@ def budget(rules: object) -> int:
         except ValueError:
             return levers.PR_LINES  # text that isn't a whole number ("300.5", "abc"): the default
     return levers.PR_LINES  # a budget that isn't a number: the default
+
+
+def broken(rules: TeamRules) -> str:
+    """What the page says while the team's file can't be read (flags.mend), or ""."""
+    import flags
+
+    return str(flags.mend("read this repo's rules", _unread(rules), RULES_FILE)) if rules.get("_unreadable") else ""
+
+
+def budget_said(rules: TeamRules) -> tuple[str, str]:
+    """The size budget gives as a note names it, and a sentence for after it: "" unless the team's file can't be read.
+    Their number isn't known then, so the default stands and isn't called theirs."""
+    import flags
+
+    n = budget(rules)
+    if not rules.get("_unreadable"):
+        return f"the team's {n}", ""
+    return str(n), (
+        f" {n} is Shabash's own size: the team's, which may be smaller, can't be read "
+        f"{flags.until(_unread(rules), RULES_FILE)}."
+    )
+
+
+def budget_held(rules: TeamRules) -> str:
+    """The size budget gives as the line on what's held names it (hold_words): whose it is when the team's file can't be
+    read. Said the same in the cloud (cloud_hook.mjs budgetHeld); what to do about the file comes with the size itself
+    (budget_said)."""
+    return f"{budget(rules)}" + (" (Shabash's own size: the team's can't be read)" if rules.get("_unreadable") else "")
 
 
 def skipped(path: str) -> bool:
@@ -495,25 +547,18 @@ def inflated_words(base: str, default: str, n: int, lines: int) -> str:
     return (
         f"its {lines:,} changed lines against `{base}` include {n:,} commit{'s' if n != 1 else ''} of `{default}` that "
         f"`{base}` doesn't have yet: merge `origin/{default}` into `{base}` and push it (merge rather than "
-        "rebase, since a force-push is held), then the count is this work's alone."
+        "rebase, so nothing is force-pushed), then the count is this work's alone."
     )
 
 
 def repo_rules(root: str | None) -> TeamRules:
-    """The team's .shabash/rules.json in this repo, or {} when there is none. One that exists but can't be read, or
-    isn't an object, is {"_unreadable": True}: never treated as no rules, which would turn the team's gates off."""
-    import reads
+    """The team's .shabash/rules.json in this repo, or {} when there is none. One that's there but can't be read is
+    {"_unreadable": why} (flags.repo_json): never treated as no rules, which would turn the team's gates off."""
+    import flags
 
-    p = os.path.join(root or "", ".shabash", "rules.json")
     if not root:
         return {}
-    rules = reads.at(p, "team")
-    if not rules.exists():
-        rules.looked()
-        return {}
-    try:
-        with rules.open_text() as fh:
-            d = json.load(fh)
-    except (OSError, ValueError):  # can't be read: every change waits for a person (gates_in), never no rules
-        return {"_unreadable": True}
-    return clean(d) if isinstance(d, dict) else {"_unreadable": True}
+    got, unread = flags.repo_json(os.path.join(root, RULES_FILE), "team")
+    if unread:
+        return {"_unreadable": unread}
+    return {} if got is None else clean(got)
