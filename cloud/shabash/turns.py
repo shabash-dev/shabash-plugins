@@ -4,7 +4,7 @@ record of their tool calls, and when the person last typed. Part of the prompt h
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, flags, own, reads  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, base, flags, own, reads  # the hooks' shared modules, most of them copies of the engine's
 from base import at
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -79,7 +79,7 @@ def _said_at_prompt(e: Event) -> dict[str, object]:
 
 
 def _start(said: str) -> str:
-    """How a message starts, cut as the event log cuts a prompt (event_log._record)."""
+    """How a message starts, cut as the event log cuts a prompt (event_log.record)."""
     return said.strip()[:120]
 
 
@@ -129,8 +129,10 @@ def person_turn(e: Event, home: str, sid: str) -> None:
         return
     try:
         os.remove(sent_turn_path(home, sid))
-    except OSError:  # no send since the person's last message: the usual case
+    except FileNotFoundError:  # no send since the person's last message: the usual case
         pass
+    except OSError:
+        base.log_failure("turns.person_turn")  # anything else is a failure, said; the same fallback follows
 
 
 def own_transcript(e: Event) -> str | None:
@@ -592,8 +594,10 @@ def turn_of(e: Event, home: str, sid: str) -> TurnFacts:
     try:
         with own.open_text(said_path(home, sid)) as fh:
             out["said_at"] = fh.read().partition("\n")[0].strip()  # its words, where kept, follow the time
-    except OSError:
+    except FileNotFoundError:
         pass  # no message of the person's timed yet (a chat from before this was kept)
+    except OSError:
+        base.log_failure("turns.turn_of")  # anything else is a failure, said; the same fallback follows
     return out
 
 

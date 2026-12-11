@@ -24,7 +24,7 @@ One that can't be asked, or not in the hook's time, is refused, saying so.
 
 Goes on: every other push, an agent's own branch above all; one to a branch its remote doesn't have yet (a new repo's
 first push: nothing is there to merge into); one to another repo (a fork's own copy, a host that deploys from a push);
-a dry run, a delete, tags alone; Back up's one push after the person's own yes (whogate._answered), never a forced one;
+a dry run, a delete, tags alone; Back up's one push after the person's own yes (whogate.answered), never a forced one;
 and any push in a repo whose default branch Shabash can't tell, for the first row.
 
 Not read: another host that stands for the project's (ghrepo.same_address), a refspec the shell makes ($BRANCH, $(...)), a push inside a script, GitHub's API writing a branch itself
@@ -131,7 +131,7 @@ class Asked:
 def held(e: Event, home: str, began: float) -> Said | None:
     """Why this command's push would be a merge that's the person's, or None. began: when before_tool.held started
     (monotonic seconds), for how long a remote can be asked."""
-    import repotop, rulebook, tool_call, whogate
+    import repotop, tool_call, whogate
 
     cmd, cwd = tool_call.command(e), e.get("cwd")
     if not cmd or not cwd:
@@ -150,9 +150,9 @@ def held(e: Event, home: str, began: float) -> Said | None:
         if sub != "push":
             moved[top] = _moved(sub, args, where, on)
             continue
-        if whogate._answered(e, "push") and not whogate._forced(words, here):
+        if whogate.answered(e, "push") and not whogate.forces_or_deletes(words, here):
             continue
-        yes = rulebook.due(where).rule("R-push-merges")
+        yes = repotop.due(where).rule("R-push-merges")
         into = _merges(args, words, where, on, home, asked) if yes else None
         if yes and into:
             return yes.refuse(_why(*into))
@@ -172,7 +172,7 @@ def _git(where: str, *argv: str) -> str | None:
     """git's answer in the folder, or None when it has none."""
     import historygate
 
-    return historygate._git(where, *argv)
+    return historygate.git(where, *argv)
 
 
 def _moved(sub: str, args: list[str], where: str, on: str) -> str:
@@ -211,7 +211,7 @@ def _read(args: list[str]) -> Push | None:
     for a in args:
         if skip:
             skip, remote = False, a if named and not remote else remote
-        elif a in gitcmd._PUSH_VALUED:
+        elif a in gitcmd.PUSH_VALUED:
             skip, named = True, named or a == "--repo"
         elif a.startswith("--repo="):
             remote, named = a.partition("=")[2], True
@@ -219,7 +219,7 @@ def _read(args: list[str]) -> Push | None:
             plain.append(a)
         elif a.startswith("-o"):
             continue  # -o with its value joined (-oci.skip)
-        elif a == "--dry-run" or whogate._deletes(a) or a[1] != "-" and "n" in a:
+        elif a == "--dry-run" or whogate.deletes(a) or a[1] != "-" and "n" in a:
             return None
         else:
             every, tags = every or a in EVERY, tags or a == "--tags"
@@ -241,7 +241,7 @@ def _merges(args: list[str], words: list[str], where: str, on: str, home: str, a
     if not (main_yours or feature_yours):
         return None
 
-    given = historygate._settings_given(words)
+    given = historygate.settings_given(words)
 
     def setting(key: str) -> str | None:
         """A git setting as this command has it: its -c, else git's own files."""
@@ -250,7 +250,7 @@ def _merges(args: list[str], words: list[str], where: str, on: str, home: str, a
     remote = push.remote or (
         on and (setting(f"branch.{on}.pushRemote") or setting("remote.pushDefault") or setting(f"branch.{on}.remote"))
     )
-    to = _own_remote(remote or "origin", w, where, historygate._options_given(words))
+    to = _own_remote(remote or "origin", w, where, historygate.options_given(words))
     if not to:
         return None  # another repo's copy: its branches aren't the ones the person merges into
     default = chat_place.default_of(w[0])

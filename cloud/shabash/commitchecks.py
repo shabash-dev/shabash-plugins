@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 import json, os, re, shlex, sqlite3
 from typing import Callable, List, Literal, Optional
 
-import agent_goose, agent_opencode, agentio, agents, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
+import agent_goose, agent_opencode, agentio, agents, base, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
 import cmdwords, mergegate, repotop, tool_call  # a checkout's top and its choices, a command's words and folders
 from tool_call import EDIT_TOOLS as EDITS  # the tools that edit a file
 
@@ -86,15 +86,8 @@ def _read(path: str) -> tuple[List[Call], dict[str, str], dict[str, bool]]:
     notices: dict[str, bool] = {}
     try:
         with reads.open_text(path, WHY, errors="ignore") as fh:
-            for line in fh:
-                if not any(mark in line for mark in ('"tool_use"', '"tool_result"', "<task-notification>")):
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:  # a line cut off mid-write: the rest still counts
-                    continue
-                if not isinstance(d, dict):
-                    continue
+            marks = ('"tool_use"', '"tool_result"', "<task-notification>")
+            for d in base.json_records(line for line in fh if any(mark in line for mark in marks)):
                 results.update(_result(d))
                 notices.update(_notice(d))
                 # Claude Code's own calls only: an `api-request-blob` line copies messages already in the file, with no
@@ -103,7 +96,8 @@ def _read(path: str) -> tuple[List[Call], dict[str, str], dict[str, bool]]:
                 if d.get("type") != "assistant":
                     continue
                 cwd, at = str(d.get("cwd") or ""), str(d.get("timestamp") or "")
-                content = (d.get("message") or {}).get("content")
+                message = d.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
                 for b in content if isinstance(content, list) else []:
                     if not (isinstance(b, dict) and b.get("type") == "tool_use"):
                         continue
@@ -198,14 +192,8 @@ def _copilot(e: Event) -> List[Judged]:
     cwd = ""
     try:
         with reads.open_text(path, WHY, errors="ignore") as fh:
-            for line in fh:
-                if '"tool.execution_' not in line and '"session.' not in line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:  # a line cut off mid-write: the rest still counts
-                    continue
-                data = d.get("data") if isinstance(d, dict) else None
+            for d in base.json_records(line for line in fh if '"tool.execution_' in line or '"session.' in line):
+                data = d.get("data")
                 if not isinstance(data, dict):
                     continue
                 kind, when, tid = d.get("type"), str(d.get("timestamp") or ""), str(data.get("toolCallId") or "")

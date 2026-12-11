@@ -13,6 +13,10 @@ Standard library only, and nothing of Shabash's: reads.py imports it, and the ho
 
 from __future__ import annotations
 
+TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (kinds.py's way); mypy reads it the same
+if TYPE_CHECKING:
+    from kinds import ReadKind
+
 
 class Reason:
     """One reason Shabash reads anything: a code each caller passes (reads.look(path, "git")), and its words."""
@@ -104,7 +108,7 @@ REASONS = {
     "setup": Reason("what's on this Mac, for Setup", "the Setup steps you said yes to"),
     "chat-tracking": Reason("following what your chats do", HOOKS),
     "git-guidance": Reason(
-        "how far Claude takes git", "the Your agent may menu and the two merge rows on Repos → Workflow"
+        "how far Claude takes git", "the Your agent may menu and the two Merged by choices on Repos → Workflow"
     ),
     "cited-docs": Reason(
         "whether docs you added changed since your agent copied them, and whether each docs folder your team's "
@@ -194,7 +198,7 @@ STANDING = next(k for k, r in REASONS.items() if r.standing)
 
 # what a line's "kind" can be: one per function of reads.py's that makes it
 TIMES = ("time", "times")
-KINDS = {
+KINDS: dict[ReadKind, Kind] = {
     "look": Kind(
         "Looked for by name, without opening it",
         TIMES,
@@ -220,7 +224,7 @@ KINDS = {
 }
 
 
-def did(kind: str, why: str | None, program: str | None, listed: bool) -> str:
+def did(kind: ReadKind, why: str | None, program: str | None, listed: bool) -> str:
     """What a report row says was done: a program run, looks by name for one folder (in its reason's words when it
     has its own), a folder with its files read, a listing, a file read or looked for."""
     k = KINDS[kind]
@@ -230,7 +234,7 @@ def did(kind: str, why: str | None, program: str | None, listed: bool) -> str:
     return k.did.format(program=program)
 
 
-def doing(kind: str, has_path: bool, program: str | None) -> str:
+def doing(kind: ReadKind, has_path: bool, program: str | None) -> str:
     """The live line's words for a look, read or run, the program filled in and {path} left for the page to show
     as code: a run says the folder it ran in only when it ran in one."""
     k = KINDS[kind]

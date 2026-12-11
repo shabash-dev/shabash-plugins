@@ -49,29 +49,33 @@ def unquoted(cmd: str) -> str:
     return QUOTED.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], cmd)
 
 
-def held(e: Event, home: str) -> tuple[Said, str] | None:
+def held(e: Event, home: str, ours: bool = True) -> tuple[Said, str] | None:
     """(why this step is refused, as the agent is told, with its rule: an agent's push, PR or commit on the default
     branch (R-agent-pushes, R-agent-commits), else a commit outside its thread's one branch (R-one-branch) or a PR into
-    another than its thread's base (R-right-base); the line the person sees), or None."""
+    another than its thread's base (R-right-base); the line the person sees), or None. ours: the chat is one Shabash is
+    in (whose_chat.ours). Any other has no thread and is no chore chat, so nothing of it is read: only a PR it opens
+    from a ticked repo's branch linked to a thread is held, by that repo."""
     import agentio, chat_marks, tool_call  # the prompt hook's parts (session_event.py), beside it on the path before_tool set
 
     raw, cwd, sid = tool_call.command(e), e.get("cwd"), agentio.session_id(e)
     run = unquoted(tool_call.shell(raw))
     agent = e.get("agent_id")
-    why = _agent(home, run, cwd, sid) if agent else None
+    why = _agent(home, run, cwd, sid) if agent and ours else None
     if why:
         return why
     commits = list(tool_call.COMMIT_CMD.finditer(run))
     pr = tool_call.PR_CMD.search(run)
     if not cwd or not sid or not (commits or pr):
         return None
+    if not ours:
+        return _pr(home, run, pr, cwd) if pr else None
     tasks = chat_marks.session_tasks(home, sid)
     # an agent is held for the thread its chat sent it for (agentwork), whatever the chat is on now; its commit on
     # another thread's branch counts for that thread (_commit)
-    chat = _sent_for(home, sid, str(agent)) if agent else tasks[-1][1] if tasks else None
+    chat = sent_for(home, sid, str(agent)) if agent else tasks[-1][1] if tasks else None
     for m in commits:
         d = tool_call.ran_in(run, m, cwd)
-        why = _agent_on_default(home, d, chat) if agent and chat and not _underway(d) else None
+        why = _agent_on_default(home, d, chat) if agent and chat and not underway(d) else None
         if why:
             return why
         why = _commit(home, d, chat, bool(agent)) if chat else _chore_commit(home, d, sid)
@@ -82,9 +86,9 @@ def held(e: Event, home: str) -> tuple[Said, str] | None:
 
 def _on(w: Place, rule: str) -> Yes | None:
     """The rule's yes in the repo of the place w (rulebook.due)."""
-    import rulebook
+    import repotop
 
-    return rulebook.due(w[1]).rule(rule)
+    return repotop.due(w[1]).rule(rule)
 
 
 def _agent(home: str, run: str, cwd: str | None, sid: str | None) -> tuple[Said, str] | None:
@@ -136,7 +140,7 @@ def _linked(home: str, d: str | None, rule: str, branch: str | None = None) -> t
     return (yes, w[0], br, tid) if tid else None
 
 
-def _sent_for(home: str, sid: str, agent: str) -> str | None:
+def sent_for(home: str, sid: str, agent: str) -> str | None:
     """The thread an agent was sent for, as written when it started (agentwork), or None."""
     import agentwork
 
@@ -156,7 +160,7 @@ def _chore_commit(home: str, d: str | None, sid: str) -> tuple[Said, str] | None
     import chat_place, openedchats
 
     got = _linked(home, d, "R-one-branch") if openedchats.chore_chat(sid) else None
-    if not got or _underway(d):
+    if not got or underway(d):
         return None
     yes, p, branch, linked = got
     names = _names(p)
@@ -179,9 +183,9 @@ def _commit(home: str, d: str | None, chat: str, agent: bool = False) -> tuple[S
     import checklist
 
     got = _linked(home, d, "R-one-branch")
-    if not got and not agent and not _underway(d):
+    if not got and not agent and not underway(d):
         return _off_thread(home, d, chat)
-    if not got or got[3] == chat or agent or _underway(d):
+    if not got or got[3] == chat or agent or underway(d):
         return None  # an agent's commit on another thread's branch counts for that thread
     yes, p, branch, linked = got
     names = _names(p)
@@ -223,7 +227,7 @@ def _off_thread(home: str, d: str | None, chat: str) -> tuple[Said, str] | None:
     c = checklist.by_id(chat) if mine and w[2] not in mine else None
     if not c or c.get("archived"):
         return None
-    here = len(mine) == 1 and chat_branch._branch_here(w[1], mine[0])
+    here = len(mine) == 1 and chat_branch.branch_here(w[1], mine[0])
     if not here and commit_stamps.takes_unmade(home, w, chat, c):
         # the thread's branch was named and never made, and the linker will make this branch the thread's once the
         # commit lands (commit_stamps.takes_unmade, the one test both use): the commit goes. Nothing is written here,
@@ -336,7 +340,7 @@ def _pr(home: str, run: str, m: re.Match[str], cwd: str) -> tuple[Said, str] | N
     return None  # its thread is stamped by its number once gh prints it (commit_stamps.stamp_pr; Robin, 6 Nov)
 
 
-def _underway(d: str | None) -> bool | None:
+def underway(d: str | None) -> bool | None:
     """Whether git is finishing a merge, cherry-pick, revert or rebase in the checkout at d; None when git names no
     folder of its own there (the holds here read that as not underway; before_tool._step_first holds nothing)."""
     import flags, reads

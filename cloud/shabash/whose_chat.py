@@ -101,8 +101,8 @@ def _copies(home: str, allowed: list[object]) -> list[tuple[str, str]]:
     import chat_place
 
     try:
-        known = [x for p in chat_place._projects(home) for x in p.get("paths") or []]
+        known = [x for p in chat_place.data_projects(home) for x in p.get("paths") or []]
     except (OSError, ValueError):  # no data.json yet, or mid-write
         known = []
-    known += [r["path"] for r in chat_place._places_repos(home)]
+    known += [r["path"] for r in chat_place.places_repos(home)]
     return list(chatfolders.copies(known, "chat-tracking", allowed))

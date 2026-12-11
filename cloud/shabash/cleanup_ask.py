@@ -68,7 +68,7 @@ def end_ticked(e: Event, home: str, sid: str) -> str | None:
     step can be ticked from memory. Either answer, even none, stands in for the clean-up asked at a Stop."""
     import checklist, fixcheck, standards
 
-    real = checklist.listed(fixcheck._tool_input(e).get("file_path"))
+    real = checklist.listed(fixcheck.tool_input(e).get("file_path"))
     if not real:
         return None
     c = checklist.read_file(real)

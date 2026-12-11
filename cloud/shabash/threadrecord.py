@@ -60,6 +60,7 @@ if TYPE_CHECKING:
         file: Callable[[str], bool]  # whether the thread's repo tracks a file of that name (`theme.json`), anywhere
         folder: Callable[[str], bool]  # whether a folder at the top of the thread's repo holds a tracked file (`web`)
         sections: Callable[[], list[str]]  # the repo's docs sections a plan may name, asked only on a wrong one
+        rules: Callable[[], list[str]]  # the guide's standards a plan may name, by id, asked only on a wrong one
         repos: list[str]  # in a chat started in a folder of repos, the thread's repos, by folder name: a plan's
         # folder starts with one of them there (`api/db`). None for a chat inside a repo
 
@@ -1402,9 +1403,13 @@ def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
     own: list[str] = []  # the plan's own parts it lacks, a missing standards told where they're named
     _plan_parts(args, record, work, own)
     out += [f"standards: the ids of the rules you read in {facts['guide']}" if p == "standards" else p for p in own]
-    out += [
-        f"standard {s} isn't in {facts['guide']}" for s in _words(args.get("standards")) if not facts["standard"](s)
-    ]
+    named = _words(args.get("standards"))
+    wrong = [s for s in named if not facts["standard"](s)]
+    if wrong:  # never matched to a near one: the ids it has, whose titles save_task's answer gave
+        has = ", ".join(facts["rules"]())
+        out += [f"standard {s} isn't in {facts['guide']} (it has: {has})" for s in wrong]
+    if len(named) > levers.PLAN_STANDARDS_MAX:
+        out.append(f"standards: at most {levers.PLAN_STANDARDS_MAX}, the ones this change most needs, best first")
     unknown = [s for s in _words(args.get("docs")) if not facts["doc"](s)]
     if unknown:
         have = facts["sections"]()

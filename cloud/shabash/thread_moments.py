@@ -3,7 +3,7 @@ it: a decision for a commit outside the plan, the check to run once an ask has i
 and, in Claude Code, its own plan mode ended with no plan saved (docs/THREAD-RECORD.md step 4, the step plan's section 3). One
 function a moment, each -> one short line naming its call (a Said), or None. Only for a typed thread: an old thread, a
 chat with no task and a subagent are told nothing here, and early stays an old thread's. Part of the prompt hook
-(after_tool._after_tool calls each one where it stamps); none is behind a switch but the plan-mode line, which
+(after_tool.after_tool calls each one where it stamps); none is behind a switch but the plan-mode line, which
 speaks for the hold before an edit (R-plan-first) and is under Plan before coding as it is."""
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ SPEED = (
     "queries, calls or memory) at the size that showed the problem and at ten times it, and don't call it fast, "
     "linear or fixed at scale without those numbers."
 )
-SAID = "thread-moments"  # ~/.shabash/thread-moments/<session>: each commit and PR already told (fixcheck.once)
+SAID = "thread-moments"  # ~/.shabash/thread-moments/<session>.jsonl: each commit and PR already told (fixcheck.once)
 
 
 def record_of(home: str, tid: str | None) -> Record | None:
@@ -227,9 +227,9 @@ def plan_ended(e: Event, home: str, sid: str) -> Said | None:
     hold's rule. Claude Code alone has the tool."""
     if e.get("tool_name") != "ExitPlanMode" or agents.of(e) != "claude":
         return None
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-plan-first")
+    yes = repotop.due().rule("R-plan-first")
     got = chat_record(e, home, sid) if yes else None
     if not yes or not got or not got[1]["plan_needed"] or not got[1]["unplanned"]:
         return None

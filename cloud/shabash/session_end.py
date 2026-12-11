@@ -14,7 +14,7 @@ os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, promp
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # agentio: Codex and Cursor end sessions through this hook too; agents: whose transcript it copies, and the agent field
 # it writes; flags: the data folder
-import agentio, agents, flags
+import agentio, agents, base, flags
 import own  # Shabash's own programs
 import reads  # what this looks at and runs, and why (a copy of the engine's)
 import whose_chat  # whether this chat is one Shabash is in
@@ -37,14 +37,14 @@ def main() -> None:
     record.update(agents.stored(event["agent"]))
     with open(os.path.join(home, "ended.jsonl"), "a") as f:
         f.write(json.dumps(record) + "\n")
-    try:  # it isn't asking anything any more
-        os.remove(
-            os.path.join(
-                home, "asking", "".join(c for c in str(record["session_id"] or "") if c.isalnum() or c == "-")[:80]
-            )
-        )
-    except OSError:
+    sid = "".join(c for c in str(record["session_id"] or "") if c.isalnum() or c == "-")[:80]
+    try:  # it isn't asking anything any more (session_event marks only a session with an id)
+        if sid:
+            os.remove(os.path.join(home, "asking", sid))
+    except FileNotFoundError:
         pass  # no marker: the session wasn't asking
+    except OSError:
+        base.log_failure("session_end.asking")  # anything else is a failure, said; the same fallback follows
     try:  # nor waiting on a marked check's step: what its starts still keep goes (check_runs.started)
         import check_runs
 
@@ -79,8 +79,13 @@ def main() -> None:
         own.detached(bg + run + [path], env={**os.environ, "SHABASH_HOME": home})
 
 
-if __name__ == "__main__":
+def program_main() -> None:
+    """The hook for a session's end, started by name (mac/shabash_engine.py) or as a script."""
     try:
         main()
     except Exception:
         agentio.trace("session_end")  # a hook must never get in the way of ending a session
+
+
+if __name__ == "__main__":
+    program_main()

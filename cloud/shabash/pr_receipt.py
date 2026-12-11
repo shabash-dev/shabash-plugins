@@ -103,8 +103,13 @@ def main() -> None:
     own.detached(bg + run + ["--repo", top, "--pr"] + (["--chat", chat] if chat else []))
 
 
-if __name__ == "__main__":
+def program_main() -> None:
+    """The hook for a PR's receipt, started by name (mac/shabash_engine.py) or as a script."""
     try:
         main()
     except Exception:
         agentio.trace("pr_receipt")  # a hook must never get in the way
+
+
+if __name__ == "__main__":
+    program_main()

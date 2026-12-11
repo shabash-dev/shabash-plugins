@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os, re, time
 
-import levers, own, reads, turns  # the hooks' shared modules, most of them copies of the engine's
+import base, levers, own, reads, turns  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -155,8 +155,10 @@ def goal(e: Event, home: str, sid: str) -> str | None:
     try:
         with own.open_text(goal_path(home, sid)) as fh:
             return fh.read() or None
-    except OSError:  # not found yet in this chat
+    except FileNotFoundError:  # not found yet in this chat
         pass
+    except OSError:
+        base.log_failure("status_note.goal")  # anything else is a failure, said; the same fallback follows
     p = agentio.profile(e)
     until = time.monotonic() + levers.ASKS_READ_SECONDS
     if p.id == "codex":

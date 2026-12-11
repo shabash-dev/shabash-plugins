@@ -157,8 +157,12 @@ def add(c: Crash) -> bool:
     try:
         if own.getsize(p) >= levers.REPORTS_INBOX_BYTES_MAX:
             return False
-    except OSError:
+    except FileNotFoundError:
         pass  # no inbox yet: this line starts it
+    except OSError:
+        import base
+
+        base.log_failure("crashes.inbox_size")  # anything else is a failure, said; the same fallback follows
     line = json.dumps({"at": now_utc(), **c}, separators=(",", ":")) + "\n"
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:

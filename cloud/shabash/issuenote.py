@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os, re
 
-import chatlog, note_text, openissues, own, rulebook, tool_call
+import base, chatlog, note_text, openissues, own, rulebook, tool_call
 
 TYPE_CHECKING = False  # never true when it runs
 if TYPE_CHECKING:
@@ -240,8 +240,10 @@ def take_file(home: str, sid: str) -> str | None:
     finally:
         try:
             checklist.unlink_below(top, p)
-        except OSError:
+        except FileNotFoundError:
             pass  # gone already
+        except OSError:
+            base.log_failure("issuenote.take_file")  # anything else is a failure, said; the same fallback follows
     f = _fields(text)
     pr = f.get("pr", "")
     try:

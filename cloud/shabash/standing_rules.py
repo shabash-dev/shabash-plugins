@@ -4,7 +4,7 @@ Claude Code compacts the chat. Part of the prompt hook (session_event.py)."""
 from __future__ import annotations
 
 import os  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import own  # the hooks' shared modules, most of them copies of the engine's
+import base, own  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -91,9 +91,9 @@ def taken_back(home: str, sid: str, root: str) -> str | None:
             of.setdefault(cells[3], []).append(key)
     if not of:
         return None
-    import rulebook
+    import repotop, rulebook
 
-    due = rulebook.due(root) if root else rulebook.due()
+    due = repotop.due(root) if root else repotop.due()
     # a rule an older Shabash gave and this one doesn't have is no rule now either, with no words left to name it by
     off = [rulebook.BY_ID[r] for r in of if r in rulebook.BY_ID and not due.rule(r)]
     if not off:
@@ -382,5 +382,7 @@ def prune(folder: str, days: float) -> None:
         try:
             if time.time() - own.getmtime(os.path.join(folder, f)) > days * 86400:
                 os.remove(os.path.join(folder, f))
-        except OSError:
+        except FileNotFoundError:
             pass  # another session tidied it first
+        except OSError:
+            base.log_failure("standing_rules.prune")  # anything else is a failure, said; the same fallback follows

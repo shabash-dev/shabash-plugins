@@ -3,9 +3,9 @@ the agent actually read the stuff and use it while working is crucial"). A rule 
 went unread: on 12 Oct a thread id was built from a slug of a name the day after "Match by ID, never by a guess" was
 written down, and nothing checked it. So:
 
-  a new list                    Claude writes the thread's plan first (doc_ask), the plan's first line
-                                naming the rules it read by id (`Standards read:`, DOC_READ); a recorded thread's
-                                plan names them in save_plan's `standards` (threadrecord.PLAN_NEEDS)
+  a recorded thread             Claude saves its plan first, naming the rules it read by id in save_plan's
+                                `standards` (threadrecord.PLAN_NEEDS); a cloud session's plan names them on its
+                                first line (`Standards read:`, DOC_READ; DOCS_SHAPE)
   lists from before 15 Oct      their last step, `Stopped everything I started`, names the jobs Shabash still sees
                                 (end_ticked)
 
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os, re
 from base import GUIDE_PAGES, tilde  # where the guide is written in the data folder; a path as Shabash shows one
+from base import log_failure  # a failure a step carries on past, in errors.log
 
 import own
 
@@ -213,14 +214,14 @@ def overlay(data: str | None = None) -> dict[str, str]:
 
 PART = re.compile(r"(?<![\w-])([a-z][a-z0-9_-]*\.md)\b")  # a part's file name in a first page, as `speed.md` or bare
 # pages a step sends Claude to by path, or gives it whole, not through the first page's table (/pr's review; every
-# step's tests, base.tests_way; the plan ask, doc_ask)
+# step's tests, base.tests_way; the copy brief and plan format the Docs page shows first, docs.md)
 NAMED_BY_PATH = ("review.md", "tests.md", "git.md", "docs.md")  # git.md: its top (GIT_SHAPE) is never left out
 # the top of git.md, above Shabash's style lines or a team's or person's own: route tasks by independence and dependency;
 # the merge method isn't in it until a squash-merged thread is seen to land (thread 80cc89d8d4f36db6)
 GIT_SHAPE = (
     "# Git\n\nShabash builds your threads from these, whatever the rest of this page says:\n"
     "- Choose each task's PR route by scope: independent work can go to the default branch; coordinated work stays on the chat's feature branch.\n"
-    "- How far your agent takes git (merges, a PR left for review, a push, a commit or none) is set on Repos → Workflow: Your agent may, under Push, and who merges, under Merge.\n\n"
+    "- How far your agent takes git (merges, a PR left for review, a push, a commit or none) is set on Repos → Workflow: Your agent may, under Push, and Merged by, under Merge.\n\n"
 )
 
 
@@ -264,12 +265,11 @@ def _written(p: str, want: str) -> None:
         with own.open_text(p, encoding="utf-8") as fh:
             if fh.read() == want:
                 return
-    except OSError:  # not written yet: the usual first time
+    except FileNotFoundError:  # not written yet: the usual first time
         pass
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(want)
-    os.replace(tmp, p)
+    except OSError:
+        log_failure("standards.written_read")  # anything else is a failure, said; the same fallback follows
+    own.replace_through_temp(p, want, 0o666)  # a temp file of this write's own: two hooks at once never share one
 
 
 def guide_dir(root: str) -> str:
@@ -295,7 +295,7 @@ def guide(root: str) -> str:
         if own.isfile(old):  # the checklists folder's guide
             os.remove(old)
     except OSError:  # a full disk or a read-only folder: the step still names the path, written next time
-        pass
+        log_failure("standards.write")
     return os.path.join(d, "index.md")
 
 
@@ -325,6 +325,16 @@ def rule_pages(data: str | None = None) -> dict[str, str]:
     return {n: text for n, text in _pages(mine).items() if n not in skip}
 
 
+# the guide's page whose rules are each a codebase audit's checklist (E59 to E75 in Shabash's)
+AUDITS_PAGE = "audits.md"
+
+
+def audits() -> dict[str, tuple[str, str]]:
+    """The rules of the audits page of the guide Claude is given (rule_pages: a team's in its place), {} with none."""
+    page = rule_pages().get(AUDITS_PAGE)
+    return rules({AUDITS_PAGE: page}) if page else {}
+
+
 def named(t: object, known: dict[str, tuple[str, str]] | None = None) -> list[str]:
     """The guide's rule ids a step names, in order, once each; ids the guide (known, else Shabash's) doesn't have are
     left out."""
@@ -335,6 +345,21 @@ def named(t: object, known: dict[str, tuple[str, str]] | None = None) -> list[st
         if k in known and k not in out:
             out.append(k)
     return out
+
+
+def index(known: dict[str, tuple[str, str]]) -> str:
+    """Every rule of a guide (rules: in their numbers' order) on one line each, `E9: <its title>`, for the agent to pick a plan's
+    standards from. One level, every entry, is what the routing eval picked (tools/route_eval/RESULTS.md, on branch
+    worktree-route-eval): at 3,250 entries the agent's pick from such an index had the right entry in its top 5 for
+    0.75 of Set A's problems, where word matching had 0.12, at about 45 tokens an entry. Past about 600 entries
+    (about 27,000 tokens a plan) move to two levels, a list of groups and then the entries of the groups picked (C7
+    there): it found as many (0.75) at 29,200 tokens against this one's 145,000."""
+    return "\n".join(f"{k}: {rule}" for k, (rule, _) in known.items())
+
+
+def texts(ids: list[str], known: dict[str, tuple[str, str]]) -> str:
+    """Each rule a plan picked (named, so in its order, once each), whole as its page says it: `E9. <title>. <text>`."""
+    return "\n".join(f"{k}. {known[k][0]}. {known[k][1]}".rstrip() for k in named(" ".join(ids), known))
 
 
 DOC_READ = "Standards read:"  # the doc's line naming the standards its plan used, by id
@@ -388,7 +413,8 @@ def doc_named(text: object, known: dict[str, tuple[str, str]] | None = None) -> 
 
 # Robin, 12 Nov: the checklist and plan format is a guide page a team or person can change (docs.md); these are the
 # parts Shabash's checks read, which an own page always gets at its top, as git.md keeps GIT_SHAPE. Robin, 3 Dec: the
-# checklist is the spec, so a thread has no spec file, and the plan names each step by its number
+# checklist is the spec, so a thread has no spec file, and the plan names each step by its number. A cloud session is
+# asked for its plan in these words (cloud/cloud_hook.mjs); a chat on the Mac plans through save_plan's fields
 DOCS_SHAPE = (
     "Shabash reads these parts of the checklist and plan, whatever the rest of this says:\n"
     "- The checklist is the spec; there is no spec file. `(S<n>)` ends each step but `You:` questions, where n is its "
@@ -401,37 +427,8 @@ DOCS_SHAPE = (
 )
 
 
-def docs_format(data: str | None = None) -> str:
-    """How to write a thread's spec and plan, as Claude is asked: the guide's docs.md as Claude reads it (pages():
-    Shabash's, or the team's or the person's with DOCS_SHAPE first), without its title line, so what the Docs page
-    shows is what Claude is asked."""
-    text = pages(data).get("docs.md") or PAGES["docs.md"]
-    if text.startswith("# "):
-        text = text.partition("\n")[2]
-    return text.strip() + "\n\n"
-
-
 def brief(*keys: str) -> str:
     """The copy brief (docs.md's Copy brief, standards_text.BRIEF) for a place that writes these kinds of line: its
     shared base (who reads it, voice, what never goes in), then each key's part, in the order given. Robin, 3 Dec: one
     source, each place given the base and only the parts it writes."""
     return " ".join([BRIEF["base"]] + [BRIEF[k] for k in keys])
-
-
-def doc_ask(plan: str, lst: str, guide_: str, data: str | None = None) -> str:
-    """The ask for a thread's implementation plan at plan, for its to-do list at lst, which is its spec (Robin, 3 Dec)
-    (paths as shown), reading the first page at guide_. 16 Oct: "Before any code" let a thread of research and
-    planning go without one, so research waits too, but for what the design needs. Robin, 20 Oct: "the implementation
-    plan should have been created along with the product spec in the beginning. The implementation plan should have
-    been using engineering standards": the plan is its own file, its design first (design.md, E31 to E36), each build
-    step naming the spec steps it serves. Robin, 26 Oct: a change that branches names the type of its cases and a table
-    over it, and the plan comes before any question to the person. Robin, 12 Nov: how to write them is the guide's
-    docs.md (docs_format), which a team or person can change. Paragraphs, each ending with a blank line."""
-    paths = (
-        f"Before you change any code or ask the person to decide anything, write this thread's implementation plan at "
-        f"`{plan}`. Its to-do list, `{lst}`, is its spec: write no spec file, and put each step's checks under it. Read "
-        f"`{guide_}`, then only the parts "
-        "its table points to for this task. Until the plan is written, research only what its Research and "
-        "Design parts need.\n\n"
-    )
-    return paths + docs_format(data)

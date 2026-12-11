@@ -40,12 +40,12 @@ def work_context(
     w = chat_place.known_place(place, cwd, home)
     if not w:
         return None
-    import checklist, gitwho, rulebook
+    import checklist, gitwho, repotop
 
     p, root, branch, on_main = w
     if lv == "?":
         lv = work_level.git_level(root)
-    due = rulebook.due(root)  # which of the notes' rules the person has on here
+    due = repotop.due(root)  # which of the notes' rules the person has on here
     who = lv or work_level.who_level(root)  # who does a git step, with Git reminders off too
     reminds = due.rule("R-git-reminders")
     default = chat_place.default_of(p)  # None: nothing says which, and the note never guesses
@@ -215,7 +215,10 @@ def _push_way(due: Due, who: str, root: str | None) -> str:
 def offers(p: Project, n: int = levers.OFFER_LISTED_TASKS) -> list[tuple[str, str, int, int]]:
     """The repo's open tasks, most recently changed first, then its recently finished ones (timed_offers, without the
     times)."""
-    return [x[1:] for x in timed_offers(p, n) + timed_offers(p, levers.OFFER_FINISHED_TASKS, finished=True)]
+    listed = _listed(p)
+    return [
+        x[1:] for x in timed_offers(p, n, listed=listed) + timed_offers(p, levers.OFFER_FINISHED_TASKS, True, listed)
+    ]
 
 
 def offers_here(home: str, start: StartFound, n: int = levers.OFFER_LISTED_TASKS) -> list[tuple[str, str, int, int]]:
@@ -224,16 +227,21 @@ def offers_here(home: str, start: StartFound, n: int = levers.OFFER_LISTED_TASKS
     folders = {start.get("path")} | {r.get("path") for r in start.get("known") or []}
     try:
         ps = [
-            p for p in chat_place._projects(home) if any(os.path.realpath(x) in folders for x in p.get("paths") or [])
+            p
+            for p in chat_place.data_projects(home)
+            if any(os.path.realpath(x) in folders for x in p.get("paths") or [])
         ]
     except (OSError, ValueError):  # no data.json yet: no tasks to offer
         return []
+    listed = [(p, _listed(p)) for p in ps]
     out = [
         (tid, name, d, t)
-        for at, tid, name, d, t in sorted((x for p in ps for x in timed_offers(p, n)), key=lambda x: -x[0])
+        for at, tid, name, d, t in sorted(
+            (x for p, f in listed for x in timed_offers(p, n, listed=f)), key=lambda x: -x[0]
+        )
     ]
     done = sorted(
-        (x for p in ps for x in timed_offers(p, levers.OFFER_FINISHED_TASKS, finished=True)), key=lambda x: -x[0]
+        (x for p, f in listed for x in timed_offers(p, levers.OFFER_FINISHED_TASKS, True, f)), key=lambda x: -x[0]
     )
     return out[:n] + [x[1:] for x in done[: levers.OFFER_FINISHED_TASKS]]
 
@@ -251,23 +259,17 @@ def _closed_since(changed: dict[str, float]) -> set[str]:
     return sessiongate.let_go(home, {tid: max(changed[tid], commits.get(tid, 0)) for tid in over})
 
 
-def timed_offers(
-    p: Project, n: int = levers.OFFER_LISTED_TASKS, finished: bool = False
-) -> list[tuple[float, str, str, int, int]]:
-    """The repo's open tasks, most recently changed first: [(when its list last changed, thread id, name, done, total)],
-    at most n. finished: its finished tasks instead, every step ticked within the last levers.OFFER_FINISHED_DAYS, which
-    a new chat carries on as a new thread linked back (Robin, 9 Oct). Read from the to-do lists (written the moment a task is named, so one started a minute ago counts), leaving out merged work,
-    finished lists, finished tasks and ones closed since their list last changed and their last commit. Which of them a new chat carries on is Claude's call, in the chat (ask_note):
-    shared words offered the wrong thread four times in five (5 Oct, 93 of Robin's chats: right 6, wrong 17, missed
-    17), Apple's on-Mac embeddings did no better, and Claude given this list got 15 right, 16 wrong, 6 missed."""
-    import checklist, taskbox, time
+def _listed(p: Project) -> list[tuple[float, str, str]]:
+    """The repo's task lists as timed_offers reads them: [(when the list last changed, thread id, name)], one a list,
+    read once for both the open and the finished offers."""
+    import checklist
     from kinds import THREAD_STATUSES
 
     status = {t["id"]: t for t in p.get("threads") or [] if isinstance(t, dict) and t.get("id")}
     # one list can be filed under two ids (the name Claude gave the task, then the sorter's name for the same thread):
     # it's offered once, under the id Shabash's data knows
     ids: dict[str, str] = {}
-    for k, rel in checklist._index(p["key"]).items():
+    for k, rel in checklist.index_of(p["key"]).items():
         if not k.startswith("thread:") or not isinstance(rel, str) or rel.startswith("done" + os.sep):
             continue
         tid = k[len("thread:") :]
@@ -291,6 +293,24 @@ def timed_offers(
         )
         if name:
             found.append((st.st_mtime, tid, name))
+    return found
+
+
+def timed_offers(
+    p: Project,
+    n: int = levers.OFFER_LISTED_TASKS,
+    finished: bool = False,
+    listed: list[tuple[float, str, str]] | None = None,
+) -> list[tuple[float, str, str, int, int]]:
+    """The repo's open tasks, most recently changed first: [(when its list last changed, thread id, name, done, total)],
+    at most n. finished: its finished tasks instead, every step ticked within the last levers.OFFER_FINISHED_DAYS, which
+    a new chat carries on as a new thread linked back (Robin, 9 Oct). Read from the to-do lists (written the moment a task is named, so one started a minute ago counts), leaving out merged work,
+    finished lists, finished tasks and ones closed since their list last changed and their last commit. Which of them a new chat carries on is Claude's call, in the chat (ask_note):
+    shared words offered the wrong thread four times in five (5 Oct, 93 of Robin's chats: right 6, wrong 17, missed
+    17), Apple's on-Mac embeddings did no better, and Claude given this list got 15 right, 16 wrong, 6 missed."""
+    import checklist, taskbox, time
+
+    found = _listed(p) if listed is None else listed  # listed: _listed(p), when the caller asks twice
     out = []
     over = set() if finished else _closed_since({tid: at for at, tid, _ in found})
     for at, tid, name in sorted(found, key=lambda x: -x[0]):
@@ -407,9 +427,9 @@ def task_note(
     save_task, it also says what to do without it."""
     if not sid:
         return None
-    import rulebook
+    import repotop, rulebook
 
-    going = rulebook.due().rule("R-keep-going")
+    going = repotop.due().rule("R-keep-going")
     named = chat_marks.session_tasks(home, sid)
     tasks = [t for t, _ in named]
     box = mark_box.box_path(home, sid)  # absolute: the Write tool takes no ~

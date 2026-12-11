@@ -4,7 +4,7 @@ handed to the app. Part of the prompt hook (session_event.py)."""
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, own  # the hooks' shared modules, most of them copies of the engine's
+import agentio, base, own  # the hooks' shared modules, most of them copies of the engine's
 from sessiongate import CHAT_DECISIONS  # <session>-<ns>.json each: a decision a chat asked for, waiting for the app
 import chat_marks  # the prompt hook's other parts (session_event.py)
 
@@ -118,8 +118,10 @@ def flush_parks(home: str, sid: str) -> None:
     recs = [r for r in pending_closes(home, sid) if r.get("id") and r.get("company") and _named(r)]
     try:
         os.remove(os.path.join(home, PARKING, sid + ".json"))
-    except OSError:  # none asked: the usual case
+    except FileNotFoundError:  # none asked: the usual case
         pass
+    except OSError:
+        base.log_failure("parks.flush_parks")  # anything else is a failure, said; the same fallback follows
     if not recs:
         return
     now = datetime.datetime.now().astimezone()
@@ -136,7 +138,7 @@ def _named(r: Mapping[str, object]) -> bool:
     return isinstance(r.get("id"), str) and isinstance(r.get("company"), str)
 
 
-def _hand_over(kind: str, home: str, sid: str) -> None:
+def hand_over(kind: str, home: str, sid: str) -> None:
     """At a turn's end (or the next message, when none was heard), the close it asked for goes to the app."""
     if kind not in ("Stop", "UserPromptSubmit") or not sid:
         return

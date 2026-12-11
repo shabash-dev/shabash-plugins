@@ -267,16 +267,44 @@ def strip(w: Sequence[str]) -> list[str]:
     return w
 
 
-def targets(w: list[str]) -> list[str]:
-    """Each file a command writes, moves or deletes."""
+def _redirected(w: list[str]) -> list[str]:
+    """Each file a command's redirects write, as their own words after shlex: an operator alone with its file the next
+    word (`> f`, `>> f`, `>| f`, `&> f`, and a numbered one, `2> err`), or joined to it (`>f`); never /dev/null."""
     out: list[str] = []
-    for i, t in enumerate(w):  # redirects, as their own words after shlex
-        # an operator alone, its file the next word: `> f`, `>> f`, `>| f`, `&> f`, and a numbered one, `2> err`
+    for i, t in enumerate(w):
         if re.fullmatch(r"(?:\d|&)?>(?:>|\|)?", t) and i + 1 < len(w) and w[i + 1] != "/dev/null":
             out.append(w[i + 1])
         m = re.fullmatch(r"(?:\d|&)?(>{1,2})([^&>].*)", t)
         if m and m.group(2) != "/dev/null":
             out.append(m.group(2))
+    return out
+
+
+def _sed_files(rest: list[str]) -> list[str]:
+    """The files `sed -i` edits, from its words after `sed`: never the editing script (the first argument, or what
+    follows -e/-f), nor macOS's -i ''."""
+    out: list[str] = []
+    given = any(t in ("-e", "-f", "--expression", "--file") for t in rest)
+    skip = seen = False
+    for t in rest:
+        if skip:
+            skip = False
+            continue
+        if t in ("-e", "-f", "--expression", "--file"):
+            skip = True
+            continue
+        if t.startswith("-") or t == "":
+            continue
+        if not given and not seen:
+            seen = True
+            continue
+        out.append(t)
+    return out
+
+
+def targets(w: list[str]) -> list[str]:
+    """Each file a command writes, moves or deletes."""
+    out = _redirected(w)
     w = plain(w)  # the program's own words: a redirection's file (`tee t.md < in`, `cp a b > log`) is none of them
     if not w:
         return out
@@ -287,22 +315,7 @@ def targets(w: list[str]) -> list[str]:
     if cmd == "tee":
         out += args
     elif cmd == "sed" and any(a.startswith("-i") or a == "--in-place" for a in flags):
-        # the files only: never the editing script (the first argument, or what follows -e/-f), nor macOS's -i ''
-        given = any(t in ("-e", "-f", "--expression", "--file") for t in rest)
-        skip = seen = False
-        for t in rest:
-            if skip:
-                skip = False
-                continue
-            if t in ("-e", "-f", "--expression", "--file"):
-                skip = True
-                continue
-            if t.startswith("-") or t == "":
-                continue
-            if not given and not seen:
-                seen = True
-                continue
-            out.append(t)
+        out += _sed_files(rest)
     elif cmd == "perl" and any(re.fullmatch(r"-\w*i\w*", a) for a in flags):
         out += [a for a in args if not re.search(r"[;{}$]|^s/|^y/", a)]
     elif cmd in ("awk", "gawk") and "inplace" in rest:

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     import re
 
 FILE = "pr-marks.jsonl"
+ADDRESS = r"https?://(?:www\.)?[^/]+/([^/]+/[^/]+)/pull/(\d+)/?$"  # a PR's address: its owner/name, then its number
 How = Literal["opened", "branch", "line"]  # gh opened it where Shabash saw; filed by its branch's link; by its ID line
 HOWS: tuple[How, ...] = get_args(How)
 ID_MAX = 400  # longer than any thread id the hook makes; a longer one isn't an id (marks.whole_id)
@@ -68,6 +69,21 @@ def made(repo: str | None, address: str, home: str | None = None) -> list[Made]:
     return [m for m in _read(home)[1] if ((m[2] or "").lower() == want if m[2] else m[1] == repo)]
 
 
+def opened_in(address: str, number: int, home: str | None = None) -> set[str]:
+    """The repo keys of the chats that opened PR number of the GitHub repo address (owner/name, any case): its
+    `opened` stamps, the ones gh pr create made where Shabash saw. Never a `branch` or `line` stamp: those file a PR
+    to a thread from a folder that read it, whoever opened it."""
+    import re
+
+    want, out = address.lower(), set()
+    for m in _read(home)[2]:
+        addr = re.match(ADDRESS, str(m.get("url") or ""))
+        if m.get("how") == "opened" and m.get("number") == number and m.get("repo") and addr:
+            if addr.group(1).lower() == want and int(addr.group(2)) == number:
+                out.add(str(m["repo"]))
+    return out
+
+
 def _same(addr: re.Match[str] | None, said: object, x: Made) -> bool:
     """Whether an `unfiled` line (its address match, its raw repo) names the PR one of made's stamps is: by the
     owner/name in its address when it has one, else by its repo key (none: every repo's), as made counts stamps."""
@@ -98,7 +114,7 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
         if not isinstance(n, int) or isinstance(n, bool):
             continue
         repo, said = base.text(m.get("repo")) or None, m.get("repo")
-        addr = re.match(r"https?://(?:www\.)?[^/]+/([^/]+/[^/]+)/pull/(\d+)/?$", str(m.get("url") or ""))
+        addr = re.match(ADDRESS, str(m.get("url") or ""))
         if m.get("unfiled"):
             out[n] = [x for x in out.get(n, []) if said not in (None, x[0])]
             # a PR's own stamps: by its address when the line has one, else by its repo key, as made counts them
@@ -116,6 +132,12 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
         prs.append((n, repo, addr.group(1) if addr else None, tid, str(m["sid"]) if m.get("sid") else None))
     _READ[:] = [(at, out, prs, lines)]
     return out, prs, lines
+
+
+def of_chat(repo: str | None, sid: str, home: str | None = None) -> list[int]:
+    """The PRs chat sid opened in the repo with key repo with no thread of their own (a chat's PR to main, an agent's
+    it sent: stamped by its session ID), oldest first, the `unfiled` lines applied."""
+    return [n for n, r, _, tid, s in _read(home)[1] if s == sid and not tid and r == repo]
 
 
 def stamps_of(tid: str, home: str | None = None) -> list[dict[str, object]]:

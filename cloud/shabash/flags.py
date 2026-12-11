@@ -1,8 +1,8 @@
 """The person's own switches, private mode, and what the hooks read of Shabash's settings: the readers of
 shabash.config.json (settings, chosen, person_on, ticked, picked_agents, claude_dir) and the programs Setup
 saved. Shabash keeps no testing switches while nobody uses it (Robin, 14 Nov: "Nobody is using the product. You can
-keep all the feature flags on."): every feature is on, and a feature that changes what Claude does is off until the
-person turns it on in Settings or on Workflow (OPT_IN).
+keep all the feature flags on."): every feature is on, but for the few a person turns on in Settings or on Workflow
+(OPT_IN).
 
 Hooks read the file (no network in a hook), so this module imports nothing of Shabash's but reads.py (standard library,
 the record of what a ticked folder was opened for): the hooks carry a copy of both (plugin/hooks), and so does the PR
@@ -200,8 +200,11 @@ def github_yes(data: str | None = None) -> bool:
     return isinstance(c, dict) and c.get("github") is True
 
 
-# The features that change what Claude does, so a person turns each on in Settings or on Workflow (D88, Robin, 26 Oct, the design review's
-# R4: off until chosen, as standard apps run), each with the settings key its choice is saved under. A settings file
+# The features a person turns on in Settings or on Workflow (D88, Robin, 26 Oct, the design review's R4: off until
+# chosen, as standard apps run), each with the settings key its choice is saved under. Since 11 Dec no rule holds a
+# feature that changes what the agent does off by default (Robin removed AGENTS.md's): these three keep the defaults
+# they had, and turning one on for everyone is Robin's call. The standards a change's plan picks from reach every
+# change, with Plan before coding on or off (thread_calls.pick_standards). A settings file
 # written before has no "opt_in" mark (common.new_settings marks a new one) and reads as it did, on unless turned off,
 # so nobody loses one the day this ships. Keep going isn't here (Robin, 19 Nov): on until the person turns it off, so a
 # new install carries Claude on without anyone typing "ok"
@@ -287,7 +290,7 @@ def as_ticked(path: str) -> str:
 # <~/.t3>/worktrees/<repo>/<branch> (pingdotgg/t3code apps/server/src/config.ts, worktreesDir). Each new chat there is
 # a new folder nobody ticked, so the folder list offers the whole folder once (srv_privacy.known_folders), and the hook
 # tells Claude to stay in it rather than go to the repo (list_note). The list offers it from the start once the folder or
-# the app's Mac app is there, by name only (CLAUDE.md rule 8; Robin, 22 Nov). One record per app: (its name, its folder,
+# the app's Mac app is there, by name only (CLAUDE.md rule 7; Robin, 22 Nov). One record per app: (its name, its folder,
 # its Mac app's name in Applications).
 WORKTREE_HOMES = (("T3 Code", os.path.join(os.path.expanduser("~"), ".t3", "worktrees"), "T3 Code (Beta)"),)
 
@@ -325,7 +328,7 @@ def picked_agents(cfg: object = None) -> list[str]:
 def hooks_on(agent: str) -> bool:
     """Shabash's hooks, status line and helper answer this agent on this Mac: it's ticked in Setup or Settings, whoever
     put the hooks there (the person's Add these, IT's managed settings, another agent's file). Off with no settings
-    file, or one that doesn't read: nothing is allowed until Setup, or until it's fixed (rule 9), and only the refusals
+    file, or one that doesn't read: nothing is allowed until Setup, or until it's fixed (rule 8), and only the refusals
     hold until then (refusals_on). Off too while the hooks step's answer is the no it starts at (common.new_settings),
     since the tick then is Setup's own and not the person's. A file older than that answer has none, and stays on.
     After Remove the answer is no with a "hooked" list kept, and an agent still ticked is still answered where
@@ -569,7 +572,7 @@ def own_transcript(t: object) -> str | None:
     return t if isinstance(t, str) and t.endswith(".jsonl") and os.path.realpath(t).startswith(top) else None
 
 
-# ---- the programs Shabash runs, at the path Setup saved (CLAUDE.md rule 8) -------------------------------------------
+# ---- the programs Shabash runs, at the path Setup saved (CLAUDE.md rule 7) -------------------------------------------
 # Here, not in the engine's srv_programs alone, because the hooks and the PR receipt run git and gh too and carry a copy
 # of this module: Setup's paths reach them through the settings file they already read, and nothing else.
 
@@ -599,14 +602,14 @@ def tool_ok(name: str, path: object) -> TypeGuard[str]:
     )
 
 
-# the step when gh isn't saved (rule 9): said by the receipt, the pilot check, the pilot report and a claim, each after
+# the step when gh isn't saved (rule 8): said by the receipt, the pilot check, the pilot report and a claim, each after
 # what it couldn't do (outside the app with "In Shabash:" first). No full stop: the pilot check goes on ", then push..."
 GH_UNSAVED_STEP = (
     "Open Settings → Advanced → Programs and press Find them, or run `which gh` in Terminal and paste what it "
     "prints there. If it prints nothing, install gh first: brew install gh, then gh auth login"
 )
 
-# claude not found where Shabash looks (rule 9): said by Bring main's fix and Resume in Terminal. No full stop
+# claude not found where Shabash looks (rule 8): said by Bring main's fix and Resume in Terminal. No full stop
 CLAUDE_UNSAVED = "Shabash doesn't know where `claude` is: Settings → Find them"
 
 APPLE_GIT = "/usr/bin/git"  # Apple's: a stand-in that opens the command line tools' installer until they're there

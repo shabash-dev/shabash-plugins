@@ -58,11 +58,21 @@ def main(src: str) -> None:
         size -= left
         os.chmod(dst + ".tmp", 0o600)  # as private as Claude Code's own transcript
         os.replace(dst + ".tmp", dst)
-        data = json.load(own.open_text(index)) if own.exists(index) else {}
+        data = {}
+        if own.exists(index):
+            with own.open_text(index) as fh:
+                data = json.load(fh)
         data[sid] = {"project_dir": project_dir, "size": size, "archived": own.getsize(dst)}
-        json.dump(data, open(index + ".tmp", "w"))
+        with own.open(index + ".tmp", "w") as out:  # closed, so its bytes are written, before it's renamed
+            json.dump(data, out)
         os.replace(index + ".tmp", index)
 
 
-if __name__ == "__main__":
+def program_main() -> None:
+    """One session archived, the one named first on the command line: started by name (mac/shabash_engine.py) or as a
+    script."""
     main(sys.argv[1])
+
+
+if __name__ == "__main__":
+    program_main()

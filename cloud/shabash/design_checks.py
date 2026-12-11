@@ -19,14 +19,14 @@ if TYPE_CHECKING:
     from session_types import Event
 
 
-def _wait_started(e: Event, home: str, sid: str) -> str | None:
+def wait_started(e: Event, home: str, sid: str) -> str | None:
     """After a tool call, with the person's design checks on: when it started a wait in the background, the ask to check
     its end condition now (fixcheck.on_wait), else None."""
     if not (sid and e.get("tool_name") in ("Bash", "Monitor")):
         return None
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-waits-end")
+    yes = repotop.due().rule("R-waits-end")
     if not yes:
         return None
     try:
@@ -38,7 +38,7 @@ def _wait_started(e: Event, home: str, sid: str) -> str | None:
         return None
 
 
-def _judged(e: Event, home: str, sid: str) -> str | None:
+def judged(e: Event, home: str, sid: str) -> str | None:
     """After an edit, with the person's design checks on: when it left the list's last step ticked, the
     ask to stop what Claude started (cleanup_ask.end_ticked), else None. The two-ways step a new list was asked for
     went on 15 Oct: the thread's plan weighs it (standards/design.md, E4)."""
@@ -146,7 +146,7 @@ def asks_at_tick(e: Event, home: str, sid: str) -> Said | None:
     written by then (TICK_MARK). Never for a tool that wrote no list."""
     import checklist, fixcheck
 
-    if not any(checklist.listed(fixcheck._tool_input(v).get("file_path")) for v in tool_call.edit_views(e)):
+    if not any(checklist.listed(fixcheck.tool_input(v).get("file_path")) for v in tool_call.edit_views(e)):
         return None
     try:
         said = asks_at_stop(e, home, sid, at_tick=True)
@@ -154,9 +154,9 @@ def asks_at_tick(e: Event, home: str, sid: str) -> Said | None:
         agentio.trace("session_event asks at tick")
         return None
     if said:
-        import stop_sends
+        import event_log
 
-        stop_sends.note_going(home, sid, told="asks")  # counted apart from a Stop's send (sent): it starts no turn
+        event_log.note_going(home, sid, told="asks")  # counted apart from a Stop's send (sent): it starts no turn
         shabash_line.say(ASKS_LINE)
     return said
 
@@ -177,9 +177,9 @@ def asks_at_stop(e: Event, home: str, sid: str, at_tick: bool = False) -> Said |
     going on (rule 3: the Stop hook's answer that sends Claude on), and in the turn its last thread is
     ticked even when a Stop carried that turn on. In such a turn it's sent again only once the chat has a thread it
     didn't have when last asked about the same message, so it can't loop without the person or new work."""
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-asks-done") if sid else None
+    yes = repotop.due().rule("R-asks-done") if sid else None
     if not yes:
         return None
     w = chat_place.where(e.get("cwd"), home)
@@ -214,8 +214,8 @@ def asks_at_stop(e: Event, home: str, sid: str, at_tick: bool = False) -> Said |
     # asked once per message of this chat's, state of the file and the chat's threads: a gap's thread is a new thread of
     # the chat, so once it's ticked through it's asked again though the file is as it was, and a rewritten file whose
     # lines still don't say what did each ask is a new state, sent once with those lines, even in a turn a Stop carried
-    # on (Claude wrote the file and stopped): the lines left are part of the state, and the cap on sends in a row
-    # (levers.STOP_SENDS_IN_A_ROW_MAX) ends a file rewritten wrong each time
+    # on (Claude wrote the file and stopped): the lines left are part of the state, and the run's limit on sends
+    # for one target (levers.SENDS_PER_TARGET_MAX, stop_sends._send_capped) ends a file rewritten wrong each time
     asked = _asked(said, got, lines, threads)
     if last == asked:
         return None

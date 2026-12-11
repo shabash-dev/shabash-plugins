@@ -4,7 +4,7 @@ thread's ID and list, and the task the chat moved to. Part of the prompt hook (s
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, own, threadid, shabash_line  # the hooks' shared modules, most of them copies of the engine's
+import agentio, base, own, threadid, shabash_line  # the hooks' shared modules, most of them copies of the engine's
 from base import tilde  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
@@ -135,7 +135,7 @@ def box_path(home: str, sid: str) -> str:
     return os.path.join(home, *BOX, sid + ".md")
 
 
-def _box_waiting(home: str, sid: str) -> bool:
+def box_waiting(home: str, sid: str) -> bool:
     """Whether this session's mailbox holds a mark not yet taken, looked for without following a linked folder."""
     if not own.lexists(box_path(home, sid)):
         return False  # one stat, almost always
@@ -373,7 +373,7 @@ def with_thread_id(
 
 
 def noted(took: TookMark | None) -> bool:
-    """Whether a mark has something Claude is told at once (_list_note): a new list, a task left with steps open, work
+    """Whether a mark has something Claude is told at once (list_note.list_note): a new list, a task left with steps open, work
     filed for later, a park or close, a task kept with no thread (unplaced), or the notes of a thread it joins."""
     return bool(
         took
@@ -489,8 +489,10 @@ def note_leaving(home: str, sid: str, left: LeftOpen) -> None:
 def forget_leaving(home: str, sid: str) -> None:
     try:
         os.remove(leaving_path(home, sid))
-    except OSError:  # nothing kept: the usual case
+    except FileNotFoundError:  # nothing kept: the usual case
         pass
+    except OSError:
+        base.log_failure("mark_box.forget_leaving")  # anything else is a failure, said; the same fallback follows
 
 
 def left_behind(
@@ -517,7 +519,7 @@ def join_from_prompt(home: str, sid: str, prompt: str) -> TookMark | None:
     and Codex apps, or pasted) puts the session on that task, as if Claude had marked it by id: the task's own row and
     list, not a second task under whatever words Claude names it with (3 Oct: this happened to Continue's own job).
     Only before the session has a task, and only for a path to exactly one task. The mark, or None."""
-    if not sid or not prompt or chat_marks.session_tasks(home, sid) or _box_waiting(home, sid):
+    if not sid or not prompt or chat_marks.session_tasks(home, sid) or box_waiting(home, sid):
         return None
     root = os.path.join(home, "checklists")
     forms = {root, tilde(root)}
@@ -546,7 +548,7 @@ def join_from_prompt(home: str, sid: str, prompt: str) -> TookMark | None:
     tid = tids.pop()
     task = None
     try:  # the task's name as the app shows it
-        projects = chat_place._projects(home)
+        projects = chat_place.data_projects(home)
         task = next(
             (
                 t.get("name")
@@ -556,8 +558,10 @@ def join_from_prompt(home: str, sid: str, prompt: str) -> TookMark | None:
             ),
             None,
         )
-    except (OSError, ValueError, AttributeError):  # no data.json yet: the list's heading below names it
+    except (FileNotFoundError, ValueError, AttributeError):  # no data.json yet: the list's heading below names it
         pass
+    except OSError:
+        base.log_failure("mark_box.join_task_name")  # anything else is a failure, said; the same fallback follows
     # a task no refresh has read yet: its list's heading, which is its name (a path to more than one list: no name,
     # so no join)
     if not task and len(found) == 1:
@@ -575,7 +579,7 @@ def join_from_prompt(home: str, sid: str, prompt: str) -> TookMark | None:
     return chat_marks.keep_mark(home, sid, {"task": task, "id": tid})
 
 
-def _take_task(e: Event, kind: str, home: str, sid: str, place: PlaceFn) -> TookMark | None:
+def take_task(e: Event, kind: str, home: str, sid: str, place: PlaceFn) -> TookMark | None:
     """The task this session moved to since the hook last ran: the mark Claude left (take_mark), or, on a prompt that
     names one task's checklist, that task (join_from_prompt). None when neither; a failure is written down."""
     took = None

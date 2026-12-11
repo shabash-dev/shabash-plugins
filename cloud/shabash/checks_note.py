@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from rulebook import Said
     from session_types import Event, Place
 
-ASKED = "checks-asked"  # ~/.shabash/checks-asked/<session>: the threads and tags already asked about (fixcheck.once)
+ASKED = "checks-asked"  # ~/.shabash/checks-asked/<session>.jsonl: the threads and tags asked about (fixcheck.once)
 DONE_FILE = "checks-done.jsonl"  # which build.py counts as runs
 
 # every check is done under these, whatever its own words say (a team's check included)
@@ -54,6 +54,11 @@ OWN_AFTER = (
     "and `Test (over time…)` lines as they are, since those are for people. If one can't be tried here, leave its line "
     "as it is and say why. When one fails, fix it and try it again. If this work has a PR, bring its description's "
     "`## Testing` part up to date: what you tested, and what still needs a person."
+)
+# said once every step is ticked, as the status's Next line (status_note: "Next: before you open the PR, …")
+AUDITS = (
+    "Shabash: before you open the PR, check the files this change touched against the audits its plan picked, and "
+    "fix what they find: {audits}."
 )
 ON_RELEASE = (
     "Shabash: you just made a release tag. Do this repo's release checks on what changed since the last release, "
@@ -152,7 +157,9 @@ def _own_part(home: str, sid: str, w: Place, thread: str) -> list[str]:
 
 def _testing_rules(w: Place) -> list[str]:
     """The repo's own testing rules, fenced, when its answers say any (repo_rules) and the person has them on."""
-    if not rulebook.due().rule("R-repo-ships"):
+    import repotop
+
+    if not repotop.due().rule("R-repo-ships"):
         return []
     import fences, repo_rules
 
@@ -235,12 +242,39 @@ def _named(args: list[str], valued: tuple[str, ...]) -> str | None:
     return None
 
 
-def at_end(home: str, sid: str, w: Place | None) -> Said | None:
+def at_end(home: str, sid: str, w: Place | None, cwd: str | None) -> Said | None:
     """At a Stop with every step ticked: what its PR didn't ask for already, the repo's checks only when there's work
-    here to check (a draft PR's is already pushed, and its thread's own checks are still to try)."""
+    here to check (a draft PR's is already pushed, and its thread's own checks are still to try). w: where(cwd), the
+    chat's own folder (chat_place.has_changes reads git there)."""
     import chat_place
 
-    return _on_change(home, sid, w, chat_place.has_changes(w)) if w else None
+    return _on_change(home, sid, w, chat_place.has_changes(w, cwd)) if w and cwd else None
+
+
+def audits_at_end(home: str, sid: str, w: Place | None, tid: str | None) -> str | None:
+    """At a Stop with every step ticked and no PR for the thread yet: the line that has its agent check the files the
+    change touched against the audits its saved plan picked (its `standards` that are the guide's audits), once a
+    thread in this chat (Robin, 11 Dec). None when the plan picked none, or a PR is open or was ever stamped for it."""
+    if not (w and sid and tid):
+        return None
+    import fixcheck, standards, threadlog, threadrecord
+
+    known = standards.audits()
+    plan = threadrecord.fold(threadlog.read(home, tid))["plan"]
+    ids = standards.named(" ".join(str(s) for s in base.listed(base.obj(plan).get("standards"))), known)
+    if not ids or _has_pr(home, w, tid) or not fixcheck.once(home, ASKED, sid, f"{tid} audits"):
+        return None
+    return AUDITS.format(audits=", ".join(f"{k} ({known[k][0]})" for k in ids))
+
+
+def _has_pr(home: str, w: Place, tid: str) -> bool:
+    """Whether the thread has a PR: one stamped for it (prmarks: open, merged or closed), or one GitHub last said is
+    open on the chat's branch (fix_ask.kept_pr)."""
+    import fix_ask, prmarks
+
+    if prmarks.of_thread(w[0].get("key"), tid, home):
+        return True
+    return bool(w[2] and not w[3] and fix_ask.kept_pr(home, w[1], w[2]))
 
 
 def keep_done(home: str, sid: str, last: object, w: Place | None) -> None:

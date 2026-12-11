@@ -24,9 +24,8 @@ recorded, nor are the playbooks Shabash ships.
 Each process keeps a count per (kind, path, why, program) with the first and last time it happened (O(1) a read: a
 dict update under a lock), and appends one line per key to ~/.shabash/reads.jsonl when its batch is
 levers.READS_BATCH_SECONDS old and when the process exits. The engine and the hooks write together: each batch is one
-append under an flock, and a batch that finds the file locked mid-read waits for the next read or the exit instead of
-blocking (E24); a process ending waits for it levers.READS_EXIT_WAIT_SECONDS at most. Writing never compacts: the
-engine reads the file back and keeps it small (readlog.py), under the same lock. A failure to keep the record never
+write at the file's end that waits for no lock (base.append), so a process that hangs holds up no other's, and none
+is lost. Writing never compacts: the engine reads the file back and keeps it small (readlog.py, base.cut). A failure to keep the record never
 breaks the read it records: it is written to errors.log, once a process.
 
 How a program run is named, and the git and gh subcommands Setup lists, are subcommands.py's.
@@ -39,7 +38,7 @@ from __future__ import annotations
 
 import atexit, json, os, re, threading, time
 import base, levers
-from base import lock_within, stamp as _stamp
+from base import stamp as _stamp
 from reasons import KINDS, REASONS
 from subcommands import MOST_WORDS, WORD, program_of, unlisted
 
@@ -52,7 +51,10 @@ if TYPE_CHECKING:
 
     from typing_extensions import Unpack
 
+    from kinds import ReadKind
     from records import ReadSaid, ReadSeen, ReadsLine
+
+    _BatchKey = tuple[ReadKind, str, Optional[str], Optional[str]]  # a batch line's (kind, path, why, program)
 
     # subprocess.run's options as run_process takes them: here, not in records.py, as nothing else reads them and the
     # page's types (tools/gen_types.py) have no bytes
@@ -65,7 +67,9 @@ if TYPE_CHECKING:
         stdin: Optional[int]  # subprocess.DEVNULL and the like; None, its default
         umask: int
         errors: str
-        start_new_session: bool  # a run with no terminal to ask at
+        start_new_session: (
+            bool  # a run with no terminal to ask at: its time limit ends what it started (base.run_grouped)
+        )
 
     class _TextOn(TypedDict):
         text: Literal[True]  # its output decoded: a CompletedProcess[str]
@@ -100,7 +104,7 @@ if TYPE_CHECKING:
     class BytesCall(BytesRun, _Wrapper, total=False):
         """A bytes run_process, all its options."""
 
-    Ran = Union["subprocess.CompletedProcess[str]", "subprocess.CompletedProcess[bytes]"]  # a run of either kind
+    Ran = base.Ran
 
 
 FILE = "reads.jsonl"
@@ -108,8 +112,8 @@ FILE = "reads.jsonl"
 
 _LOCK = threading.Lock()  # the batch, shared by the engine's threads
 # (kind, path, why, program) -> [first, last, count] since the last write
-_BATCH: dict[tuple[str, str, str | None, str | None], list[float]] = {}
-_FILES: dict[tuple[str, str, str | None, str | None], set[str]] = {}  # a folder's key -> the files read in it, by name
+_BATCH: dict[_BatchKey, list[float]] = {}
+_FILES: dict[_BatchKey, set[str]] = {}  # a folder's key -> the files read in it, by name
 _SINCE = [0.0]  # when the batch's oldest entry came; 0 when it's empty
 _SEQ = [0]  # each look, read or run this process made or heard of, numbered in order (latest)
 _LATEST: dict[str | None, ReadSeen] = {}  # why -> the latest one for it, with its number: one entry a reason
@@ -118,7 +122,8 @@ _OWN: dict[str | None, tuple[str, ...]] = {}  # $SHABASH_HOME as read -> the dat
 _FAILED: list[bool] = []  # the record failed once in this process: said in errors.log, never again
 _SAY: list[bool] = []  # this process is a refresh's step (say): each new folder, file or program run is said on stdout
 # what this step has said: each once, however often it's read
-_SAID: set[tuple[tuple[str, str, str | None, str | None], str]] = set()
+_SAID: set[tuple[_BatchKey, str]] = set()
+_SAID_MAX = 20_000  # paths kept, as checklist's _READ: past it a read is said again, and the app's line is the same
 
 
 # the playbooks Shabash ships beside its code: its own, read to show them. Only that folder: a checkout of Shabash is
@@ -137,7 +142,7 @@ def _own(path: str) -> bool:
 
 
 def _note(
-    kind: str, path: str | None, why: str | None, program: str | None = None, n: int = 1, files: Sequence[str] = ()
+    kind: ReadKind, path: str | None, why: str | None, program: str | None = None, n: int = 1, files: Sequence[str] = ()
 ) -> None:
     """Count one look, read or run in this process's batch (with the files read in a folder, by their path below
     it), and write the batch once it's a minute old."""
@@ -167,13 +172,15 @@ def _note(
             if _SAY and KINDS[kind].said and why is not None and (p or program):
                 for x in [os.path.join(p, nm) for nm in names] or [p]:
                     if (key, x) not in _SAID:
+                        if len(_SAID) >= _SAID_MAX:
+                            _SAID.clear()  # bounded: what's read next is said once more
                         _SAID.add((key, x))
                         said.append(said_line(program, os.path.abspath(x) if x else "", why))
         for line in said:
             print(line, flush=True)
         _tell(why)
         if due:
-            flush(wait=False)
+            flush()
     except Exception:
         _failed()  # the read goes on unrecorded, said once in errors.log
 
@@ -184,6 +191,13 @@ def say() -> None:
     "running <program> [in <folder>] for <why>", for the app's "Reading ..." line (srv_history.run_step reads them). A
     look by name is never said, and nothing is said without a why. Never in the hooks: their stdout is Claude's."""
     _SAY[:] = [True]
+
+
+def run_step(step: Callable[[], None]) -> None:
+    """A refresh's step started as its own program: what it reads is said as it goes (say), for the app's
+    "Reading ..." line, then step runs."""
+    say()
+    step()
 
 
 # a step's line saying what it reads (say): what said_line writes, parse_said reads back
@@ -405,6 +419,19 @@ def _started(
     found, env = _prep(argv, why, cwd, name_only, find, kw.get("env"))
     if env is not None:
         kw = {**kw, "env": env}
+    if kw.get("start_new_session"):  # no terminal to ask at: its time limit ends what it started too
+        return base.run_grouped(
+            [*under, *found],
+            cwd=cwd,
+            timeout=kw.get("timeout"),
+            input=kw.get("input"),
+            capture_output=kw.get("capture_output", False),
+            env=kw.get("env"),
+            stdin=kw.get("stdin"),
+            umask=kw.get("umask", -1),
+            text=kw.get("text", False),
+            errors=kw.get("errors"),
+        )
     return subprocess.run([*under, *found], cwd=cwd, **kw)
 
 
@@ -629,13 +656,13 @@ class at:
         return glob.glob(self._in(pattern), recursive=recursive)
 
 
-def _seen(kind: str, path: str, why: str | None, program: str | None) -> None:
+def _seen(kind: ReadKind, path: str, why: str | None, program: str | None) -> None:
     """The latest look, read or run for its why, numbered (latest reads them). Called with _LOCK held."""
     _SEQ[0] += 1
     _LATEST[why] = {"kind": kind, "path": path or None, "why": why, "program": program, "seq": _SEQ[0]}
 
 
-def heard(kind: str, path: str | None, why: str | None, program: str | None = None) -> None:
+def heard(kind: ReadKind, path: str | None, why: str | None, program: str | None = None) -> None:
     """A read another of Shabash's processes said it made (a step's line, say), kept as this process's latest for
     the live line, not recorded again: that process records it."""
     with _LOCK:
@@ -663,9 +690,7 @@ def latest(after: int, skip: Sequence[str] = ()) -> tuple[ReadSeen | None, int]:
         return ({**newest} if newest else None), _SEQ[0]
 
 
-def _line(
-    key: tuple[str, str, str | None, str | None], first: float, last: float, count: float, files: Iterable[str] = ()
-) -> str:
+def _line(key: _BatchKey, first: float, last: float, count: float, files: Iterable[str] = ()) -> str:
     kind, path, why, program = key
     d: ReadsLine = {"kind": kind, "path": os.path.abspath(path) if path else None, "why": why}
     if program:
@@ -682,56 +707,29 @@ def refused(data: str) -> bool:
     return base.in_suite() and os.path.realpath(data) == base.real_data()
 
 
-def flush(wait: bool = True) -> None:
-    """Append this process's batch to reads.jsonl and start a new one. wait: take the file's lock even when another
-    process holds it (at exit); otherwise a held lock leaves the batch for the next read."""
+def flush() -> None:
+    """Append this process's batch to reads.jsonl, in one write that waits for nobody (base.append), and start a new
+    one."""
     with _LOCK:
         if not _BATCH:
             return
         batch, names = dict(_BATCH), dict(_FILES)
         _BATCH.clear()
         _FILES.clear()
-        since, _SINCE[0] = _SINCE[0], 0.0
+        _SINCE[0] = 0.0
     try:
-        text = "".join(_line(k, v[0], v[1], v[2], names.get(k, ())) + "\n" for k, v in batch.items())
-        if _append(text, wait):
-            return
-        if wait:  # the process is ending and the lock stayed held past READS_EXIT_WAIT_SECONDS: said, never hung
-            raise TimeoutError(
-                f"{FILE} stayed locked for {levers.READS_EXIT_WAIT_SECONDS}s: {len(batch)} lines dropped"
-            )
+        _append("".join(_line(k, v[0], v[1], v[2], names.get(k, ())) + "\n" for k, v in batch.items()))
     except Exception:
-        _failed()
-        return  # the batch is dropped with the error said: kept, a broken folder would grow it without end
-    with _LOCK:  # the file was locked: the batch goes back, merged with what came meanwhile
-        for k, (first, last, count) in batch.items():
-            hit = _BATCH.get(k)
-            _BATCH[k] = [first, max(last, hit[1]), count + hit[2]] if hit else [first, last, count]
-        for k, fs in names.items():
-            _FILES.setdefault(k, set()).update(fs)
-        _SINCE[0] = min(since, _SINCE[0]) if _SINCE[0] else since
+        _failed()  # the batch is dropped with the error said: kept, a broken folder would grow it without end
 
 
-def _append(text: str, wait: bool) -> bool:
-    """text appended to reads.jsonl under its lock: True when written (or nothing is to be kept), False when the
-    lock was held (past READS_EXIT_WAIT_SECONDS when wait). Never compacts: the engine does (readlog.compact_if_due)."""
+def _append(text: str) -> None:
+    """text at the end of reads.jsonl. Never compacts: the engine does (readlog.compact_if_due), and a line written
+    while it does is in what it keeps or written again after (base.append)."""
     data = base.data_home()
     if not os.path.isdir(data) or refused(data):
-        return True  # no data folder (Shabash not set up, or taken away), or a test's real one: nothing to keep it in
-    p = os.path.join(data, FILE)
-    end = time.monotonic() + (levers.READS_EXIT_WAIT_SECONDS if wait else 0)  # the wait, across every try below
-    for _ in range(3):  # a compaction in another process can replace the file between open and lock: at most twice
-        fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            if not lock_within(fd, max(0.0, end - time.monotonic())):
-                return False
-            if os.fstat(fd).st_ino != os.stat(p).st_ino:
-                continue  # replaced by a compaction while this waited: write to the new file
-            os.write(fd, text.encode())
-            return True
-        finally:
-            os.close(fd)  # and its lock
-    raise OSError(f"{p} kept being replaced while a batch was written")
+        return  # no data folder (Shabash not set up, or taken away), or a test's real one: nothing to keep it in
+    base.append(os.path.join(data, FILE), text.encode())
 
 
 def _failed() -> None:

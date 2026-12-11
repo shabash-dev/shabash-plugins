@@ -10,7 +10,7 @@ Not here:
   - a team's rules: .shabash/rules.json in their repo (PR size, sign-off areas)
 
 Changing a value is a product change, not a refactor: it needs Robin's yes. Some values are also written into
-app.html, the Supabase functions, the Codex setup or the helper's tool description, which can't import this file:
+the page (web/), the Supabase functions, the Codex setup or the helper's tool description, which can't import this file:
 tests/test_levers.py checks they still agree, and names each place to change with it. A value also written into
 the text Claude is given (a step count, a PR size) changes that text, and what the AI is sent.
 
@@ -97,10 +97,15 @@ WORK_BURST_SECONDS = 0.5
 # The Stop hook believes the app's kept GitHub answer about a branch's PR only this old (fix_ask.kept_pr), so a
 # check re-run since can't send Claude back. The app itself reads GitHub only when something happens (ghdue.py).
 GITHUB_FRESH_SECONDS = 90
-# The Stop hook sends Claude on (keep going, the ask check, a doc, an agent's work, a step that waits on you) at most
-# this many times in a row without the person typing; their next message starts the count again
-# (stop_sends.sends_in_a_row). Robin, 27 Oct: "make sure that loop never happens ever"
-STOP_SENDS_IN_A_ROW_MAX = 3
+# A run, the Stop hook's sends since the person last typed (stop_sends._send_capped), ends at this many whatever its
+# targets: a backstop only, since each target goes at most SENDS_PER_TARGET_MAX times and only to steps open when the
+# person typed. Their next message starts a run again. Robin, 27 Oct: "make sure that loop never happens ever"; 9 Dec:
+# on until the work is as far as their settings take it, with no extra usage (10, not the 20 first said: a send can
+# re-read a chat of hundreds of thousands of tokens)
+STOP_SENDS_IN_A_ROW_MAX = 10
+# A run sends the agent on for one target (a step, a fix, the merge) at most this many times: one not settled after
+# that is stuck, and the row says so (Robin, 9 Dec)
+SENDS_PER_TARGET_MAX = 2
 # Keep going hands the next piece to a fresh subagent once the chat's context is past this many tokens: every step
 # re-reads the whole chat, and on 30 Nov to 1 Dec the heaviest chats re-read a median 350k to 450k tokens a step, most
 # of the week's usage (Robin, 1 Dec: "help them optimize stuff so all context shouldn't be reread all the time").
@@ -164,6 +169,15 @@ CODEX_CLOUD_TASKS = 20
 # A Codex cloud task's title kept as its chat's first prompt: the same cut as a cloud session's prompt (cloud_hook.mjs
 # PROMPT_MAX), so the two kinds of cloud chat are named from as much of what was asked.
 CODEX_CLOUD_TITLE_CHARS = 600
+
+# ---------- What a scan keeps of an agent's replies (scan.py, codex.fill_turns and each agent's reader) ----------
+
+# A reply this short or shorter is an acknowledgement ("Done.", "On it"), not what the agent said it did.
+REPLY_MIN_CHARS = 80
+# Each reply kept is cut to this many characters, and only the latest this many are kept: the write-up's why line
+# (writeup.py) takes the last one.
+REPLY_CHARS = 1200
+REPLIES_KEPT = 4
 
 # ---------- Joining a new chat to open work (plugin/hooks/session_event.py) ----------
 
@@ -252,6 +266,9 @@ PR_LINES, PR_LINES_FLOOR = 400, 50
 # 150 is past all of them and well under one PR's 400, so the plan comes while most of a big change is still ahead.
 # Counted as the size hold counts a branch (gates.lines_into), at an edit (before_tool._plan_first).
 PLAN_LINES = 150
+# The most standards a plan names, best first: save_plan answers with each one's whole text, and six of them (about
+# 1,500 tokens) are the few a change is built to, not a second copy of the guide.
+PLAN_STANDARDS_MAX = 6
 # The size is a soft rule (Robin, 14 Nov: "a soft rule. it doesn't have to be exact"; 24 Nov: "not hard stop from
 # merging"): a PR of any size opens on Claude's own reason, an `Over the size: <why>` line in its description at least
 # SIZE_REASON_CHARS long (sizegate.passes), and its merge is never held for its size. The prompt note warns from
@@ -323,9 +340,6 @@ WORK_CHECK_SECONDS = 5
 # is a long way off. One that can't get under it (a day alone past it) is due again once the file has doubled.
 READS_FILE_BYTES_MAX = 2_000_000
 READS_COMPACT_TO_MAX = 1_000_000
-# How long a process ending (a hook after its event) waits for reads.jsonl's lock to write what it read: past it,
-# the batch is dropped with the reason in errors.log, never a hook that hangs.
-READS_EXIT_WAIT_SECONDS = 2
 
 # ---------- App updates (account.latest_build, mac/ShabashApp.swift) ----------
 
@@ -424,20 +438,24 @@ TRACKER_PROJECT_PAGES_AT_MOST = 8
 
 # ---------- Checklists (checklist.py) ----------
 
-# How long a writer of a company's checklist index waits for another to let go of its lock before writing without it.
-# A writer holds it for a few milliseconds; one held longer is being held on purpose (an agent may edit that folder),
-# and must not stop Shabash recording lists (5 Oct review).
+# How long a writer of a company's checklist index waits for another to let go of its lock. A writer holds it for a
+# few milliseconds; past the wait the write is refused, with the error said, and never made without the lock, which
+# could undo another writer's (until 10 Dec it went on without it: the 5 Oct review's fear of an agent holding the lock
+# stopping every list; but a refused write is said, and one made over another's was lost without a word).
 INDEX_LOCK_WAIT_SECONDS = 2
-# How long a writer of a thread's log (threadlog.append) waits for another to let go of its lock before leaving its
-# line out. A writer holds it for one read of the log's end and one write, well under a millisecond; one held longer
-# is a stopped process, and a hook must stay inside its budget (ENGINEERING.md §5, 150 ms) whatever holds the lock:
-# the event is still in the file that holds it today, and errors.log says the line is missing.
-THREAD_LOG_WAIT_SECONDS = 0.02
-# How long a hook waits for another to let go of the lock on what chats were told (fixcheck.change) before writing its
-# marks without it. A hook holds it for one small read and write; one held longer is a stopped hook's, and an agent
-# ends a hook after 5 seconds (plugin/hooks/hooks.json), its note or send lost with it. A hook waits this long at most
-# once for a stopped one: it holds one folder's lock, and base.lock_within doesn't wait for the same one twice.
-MARKS_LOCK_WAIT_SECONDS = 1
+# How long a writer of a thread's log (threadlog.append, and a chat's log through it) waits for the writers ahead
+# of it to let go of its lock before its line is left out, said in errors.log. A writer holds it while it reads the
+# log and writes its line, about 13 ms on a 2,000-line log, so a writer waits out every hold queued ahead of it:
+# 102 ms behind 8 writers, 217 ms behind 16 (9 Dec; at 20 ms, 8 writers lost 123 of 160 lines). A second is git's
+# own wait for its packed-refs lock (core.packedRefsTimeout) and five times the longest queue measured; a hold grows
+# with the log's length, so a log past about 4,000 lines with 16 writers at once comes within half of it. It leaves
+# a hook (given 5 s by its agent) its time when a holder has stopped: that costs each hook one wait, never one per
+# line (base.lock_within). A tidy's lock is waited for as long (tidystate.change), where a hook holds it while it
+# hashes the copied files, so its mark is kept rather than dropped too.
+THREAD_LOG_WAIT_SECONDS = 1.0
+# The most bytes a chat's log of what it was told (fixcheck.change) grows to before it's cut to one line of the marks
+# it holds (base.cut): each hook reads it whole, and a line holds all the chat's marks of one kind, a few KB at most.
+MARKS_LOG_BYTES_MAX = 64 * 1024
 # The most of a branch's own commits (those its default branch doesn't have) the prompt hook reads when it asks whether
 # the branch is another thread's work before linking it to the chat's task: a task's branch has a handful, and the
 # answer comes from the newest, so this only bounds the hook's time on a branch with an unrelated history.
@@ -544,3 +562,9 @@ RELAY_STATED_WAIT_MOST_SECONDS, RELAY_STATED_TRIES_AT_MOST = 90, 3
 # a Change after linking one). Exact keys and Link issue still work.
 ISSUE_SUGGESTIONS_MIN = 8
 ISSUE_TURNED_DOWN_AT_MOST = 0.25  # a share of them
+
+# ---------- A key given as a plain word in an MCP entry (toolkit._named; 10 Dec) ----------
+# `npx <key>` has a package's shape, so a word is shown only when no run of its letters and digits this long mixes
+# lowercase, capitals and digits (two of the three): npm names are lowercase only, and real keys' bodies (sk-, ghp_,
+# xoxb-, AKIA, glpat-, hex and base64 tokens) are runs of 20 or more that mix them.
+KEY_RUN_MIN_CHARS = 16

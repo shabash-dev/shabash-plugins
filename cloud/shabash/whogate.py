@@ -16,12 +16,12 @@ and with the value pr (the default) nothing is refused here (who merges each PR 
 folder Shabash doesn't know
 or where the person hasn't added the who-does-git block for the repo (blocks.py; Robin, 3 Dec: none until added). One step passes where the person does git themselves, the
 one its chat's mark names: a `git commit` in a chat Shabash opened from their Save, Restore or Start saving versions
-press, or a `git push` that neither forces (historygate._forces) nor deletes (_deletes) in one from their Back up
+press, or a `git push` that neither forces (forces) nor deletes (deletes) in one from their Back up
 press (its subagents too), only in the one turn their first message after the agent's ask starts
 (openedchats.may_save; Robin, 22 Nov: no git step unless the agent asks and the person says yes; 23 Nov: Back up's
 push), and only when Claude Code's record says the person sent it (turns.persons_turn). The hook knows that a message
 came, not what it says: the job's words tell the agent to save only on a yes. A refusal, never a permission rule: no setting changes
-(AGENTS.md rules 3 and 5). Shabash's own notes ask for no step the level refuses (agentwork tells no agent to commit
+(AGENTS.md rules 3 and 4). Shabash's own notes ask for no step the level refuses (agentwork tells no agent to commit
 where the person does git). before_tool.held runs this for a command that names git or gh; mergeroutes refuses a
 merge through the API that can't be read as `gh pr merge` where a merge is the person's, as both are under a value
 short of pr (before_tool._routes_held).
@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 
 import kinds
 from gitcmd import git_args as git_args  # git's step and its folder: one reading for every hook, said here too
+
+FORCE = ("--force", "-f", "--force-with-lease", "--force-if-includes")
 
 ORDER = kinds.GIT_LEVELS  # how far Claude takes work, least first
 GIT_STEPS = {"commit", "merge", "pull", "rebase", "cherry-pick", "revert", "am", "push"}
@@ -69,7 +71,7 @@ def _in(cmd: str, cwd: str, home: str, e: Event, github: OnGitHub | None) -> Sai
     """Why a command line's git step is refused, each judged where it runs (cd, -C), into what `bash -c` runs."""
     for words, here in commands_in(cmd, cwd):
         step, where = _step(words, here)
-        why = _past(step, where, home, e, _forced(words, here)) if step else None
+        why = _past(step, where, home, e, forces_or_deletes(words, here)) if step else None
         if why:
             return why
     if "merge" not in cmd and "ready" not in cmd:
@@ -98,16 +100,25 @@ def last_folder(cmd: str, cwd: str) -> str:
     return ([here for _, here in commands_in(cmd, cwd)] or [cwd])[-1]
 
 
-def _forced(words: list[str], here: str) -> bool:
-    """Whether a git push's words do more than copy versions up: force it, as historygate reads them
-    (historygate._forces), or delete a branch on the remote (_deletes)."""
-    import historygate
+def forces(arg: str) -> bool:
+    """Whether one of git push's arguments forces it: --force and its kin (git takes an option cut short, --forc), a
+    cluster of short flags with f in it (-uf), --mirror (which forces every ref), or a +refspec (+main)."""
+    name = arg.split("=", 1)[0]
+    # not a shortcut: git reads an option cut short as the one it starts (--forc is --force), so the prefix is git's rule
+    if name in FORCE or name == "--mirror" or name.startswith("--forc") and any(f.startswith(name) for f in FORCE):
+        return True
+    if arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]:
+        return True
+    return arg.startswith("+") and len(arg) > 1
 
+
+def forces_or_deletes(words: list[str], here: str) -> bool:
+    """Whether a git push's words do more than copy versions up: force it (forces), or delete a branch on the remote (deletes)."""
     got = git_args(words, here)
-    return any(historygate._forces(a) or _deletes(a) for a in got[0][1:]) if got else False
+    return any(forces(a) or deletes(a) for a in got[0][1:]) if got else False
 
 
-def _deletes(arg: str) -> bool:
+def deletes(arg: str) -> bool:
     """Whether one of git push's arguments deletes on the remote: --delete (or a cut-short --del, as git reads one),
     a cluster of short flags with d in it (-d, -ud), or a refspec naming no source (:main)."""
     if arg.startswith("--"):
@@ -117,21 +128,21 @@ def _deletes(arg: str) -> bool:
 
 def _past(step: str, where: str, home: str, e: Event, forced: bool) -> Said | None:
     """The refusal when step, run in the folder where, is past the who-does-git value for that repo; else None."""
-    import chat_place, rulebook, work_level
+    import chat_place, repotop, work_level
 
     w = chat_place.repo_at(where, home)
-    yes = rulebook.due(w[1]).rule("R-who-does-git") if w else None
+    yes = repotop.due(w[1]).rule("R-who-does-git") if w else None
     lv = work_level.who_level(w[1]) if w and yes else None
     if not yes or lv not in WHO or ORDER.index(_needs(step)) <= ORDER.index(lv):
         return None  # not a folder Shabash knows, the block not added, Claude takes it all the way, or it's allowed
-    if lv == "hand" and step == "git commit" and _answered(e, "commit"):
+    if lv == "hand" and step == "git commit" and answered(e, "commit"):
         return None  # a Save or Restore chat, answering the person's reply to its ask
-    if lv == "hand" and step == "git push" and not forced and _answered(e, "push"):
+    if lv == "hand" and step == "git push" and not forced and answered(e, "push"):
         return None  # a Back up chat, answering the person's reply to its ask
     return yes.refuse(PAST.format(step=step, who=WHO[lv]))
 
 
-def _answered(e: Event, step: str) -> bool:
+def answered(e: Event, step: str) -> bool:
     """Whether this turn answers the person's reply to its chat's ask to take step (openedchats.may_save), by a message
     that was theirs (turns.persons_turn): a wake-up the agent scheduled starts a turn too, and is no yes."""
     import agentio, openedchats, turns

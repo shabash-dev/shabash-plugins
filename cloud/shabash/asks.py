@@ -25,7 +25,7 @@ TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-import reads
+import own, reads
 from base import json_object, listed, obj
 
 SUFFIX = ".asks.md"  # beside the list's .spec.md and .plan.md
@@ -296,8 +296,7 @@ def write(
     if missed:
         text += "\n## Not read\n" + "\n".join(missed) + "\n"
     p = path(lst)
-    tmp = p + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-        fh.write(text)  # only the person can read it, like the ask check's copy (design_checks._keep_typed)
-    os.replace(tmp, p)
+    # only the person can read it, like the ask check's copy (design_checks._keep_typed); a temp file of this write's
+    # own, so two reviews at once never write into each other's
+    own.replace_through_temp(p, text, 0o600)
     return p

@@ -179,15 +179,134 @@ def _program(argv: Sequence[str], cwd: str | None = None) -> None:
     _stray(repr(list(argv)[:2]), lambda: reads.run(list(argv), None, cwd))
 
 
+class held:
+    """with held(lock, wait): the lock file at lock (one of Shabash's own, made 0600 and never through a link) held
+    for the block, so a read, change and write of a file beside it is one writer's at a time and none is lost to
+    another's. Waited for at most wait seconds (base.lock_within): raises TimeoutError past it, OSError when the
+    lock can't be opened, and then the block never runs."""
+
+    def __init__(self, lock: str, wait: float) -> None:
+        self.lock, self.wait, self.fd = lock, wait, -1
+
+    def __enter__(self) -> None:
+        fd = os_open(self.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        if not base.lock_within(fd, self.wait):
+            os.close(fd)
+            raise TimeoutError(f"the lock stayed held: {self.lock}")
+        self.fd = fd
+
+    def __exit__(self, *_: object) -> None:
+        os.close(self.fd)  # and its lock
+
+
 def write_json(path: str, value: object) -> None:
-    """One of Shabash's JSON files written whole: into a temp file of this process beside it, then renamed over it,
-    so a reader sees the old file or the new one."""
+    """One of Shabash's JSON files written whole (replace_through_temp): a reader sees the old file or the new one,
+    and two writers, in one process or two, never share a temp file."""
     import json
 
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(value, fh)
-    os.replace(_mine(tmp), _mine(path))
+    replace_through_temp(_mine(path), json.dumps(value), 0o666)
+
+
+def temp_beside(path: str, mode: int, suffix: str = ".tmp") -> tuple[int, str]:
+    """A new file beside path for an all-at-once rewrite, made by this call alone: created new (O_EXCL), never
+    through a link (O_NOFOLLOW), with mode cut by the umask. -> (its fd, its path). Its name is hidden (a dot first, so
+    a folder's readers that skip dot files skip it, as work_sig does) and random, so two writers of one file never
+    share a temp file and one can't rename the other's half-written text into place."""
+    folder, name = os.path.split(path)
+    sweep_stale_temps(folder, name, suffix)
+    while True:
+        tmp = os.path.join(folder, f".{name[:200]}.{os.urandom(4).hex()}{suffix}")
+        try:
+            return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode), tmp
+        except FileExistsError:
+            continue  # that name is taken (1 in 4 billion): draw another
+
+
+STALE_TEMP_SECONDS = 600  # a temp file this old was left by a write that never finished (one takes milliseconds)
+
+
+def sweep_stale_temps(folder: str, name: str, suffix: str) -> None:
+    """Removes what writes of name that never finished left beside it (a process killed mid-write): regular files
+    named as temp_beside names them, older than STALE_TEMP_SECONDS. Never a link, never anything else. In a repo
+    they would be committed with everything else, and in ~/.claude or ~/.codex each holds a whole copy of the
+    settings."""
+    import stat, time
+
+    head, cut = f".{name[:200]}.", time.time() - STALE_TEMP_SECONDS
+    try:
+        names = listdir(folder or ".", writes_here=True)  # the folder a write goes to, for its own temp files
+    except OSError:
+        return  # can't list the folder: the write itself will say what's wrong
+    for n in names:
+        mid = n[len(head) : -len(suffix)] if n.startswith(head) and n.endswith(suffix) else ""
+        if len(mid) != 8 or any(c not in "0123456789abcdef" for c in mid):
+            continue
+        p = os.path.join(folder, n)
+        try:
+            st = lstat(p, writes_here=True)  # Shabash's own unfinished temp files, by name
+            if stat.S_ISREG(st.st_mode) and st.st_mtime < cut:
+                os.unlink(p)
+        except OSError:
+            pass  # gone already, or not ours to remove: the write goes on
+
+
+class through_temp:
+    """`with own.through_temp(path, mode) as fh:` a new temp file beside path (temp_beside), opened to write bytes, and
+    renamed over path when the block ends. A block that raises, or a write that fails, raises; the old file stays and
+    the temp file is removed, so no failure leaves one behind (10 Dec: gitwho's cache and archive's copies each left
+    theirs). exact_mode sets mode whatever the umask. The one writer through a temp file: replace_through_temp writes
+    text through it, and a stream (archive's gzip copies) writes into fh."""
+
+    def __init__(self, path: str, mode: int, suffix: str = ".tmp", exact_mode: bool = False) -> None:
+        self.path, self.mode, self.suffix, self.exact_mode = path, mode, suffix, exact_mode
+
+    def __enter__(self) -> IO[bytes]:
+        fd, self.tmp = temp_beside(self.path, self.mode, self.suffix)
+        self.fh = os.fdopen(fd, "wb")
+        try:
+            if self.exact_mode:
+                os.fchmod(fd, self.mode)
+        except BaseException:
+            self._drop()
+            raise
+        return self.fh
+
+    def __exit__(self, kind: type[BaseException] | None, *_: object) -> None:
+        try:
+            self.fh.close()
+            if kind is None:
+                os.replace(self.tmp, self.path)
+                return
+        except BaseException:
+            self._drop()
+            raise
+        self._drop()  # the block's own error goes on
+
+    def _drop(self) -> None:
+        self.fh.close()
+        try:
+            os.unlink(self.tmp)
+        except FileNotFoundError:
+            pass  # never made it to disk, or already gone: nothing left to clean up
+        except OSError:
+            base.log_failure("own.drop_temp")  # anything else is a failure, said; the same fallback follows
+
+
+def replace_through_temp(
+    path: str,
+    text: str | bytes,
+    mode: int,
+    suffix: str = ".tmp",
+    exact_mode: bool = False,
+    last_look: Callable[[], None] | None = None,
+) -> None:
+    """Writes text into a new temp file beside path, then renames it over path (through_temp). A write that fails
+    raises, the old file stays, and the temp file is removed. last_look: run just before the rename, and raises to
+    stop it."""
+    with through_temp(path, mode, suffix, exact_mode) as fh:
+        fh.write(text if isinstance(text, bytes) else text.encode())
+        if last_look:
+            last_look()
 
 
 def open(path: str, mode: Literal["w", "a"], encoding: str | None = None) -> IO[str]:
@@ -396,12 +515,11 @@ def glob(pattern: str) -> list[str]:
 
 def run_process(
     argv: Sequence[str], *, cwd: str | None = None, timeout: float | None = None, capture_output: bool = False
-) -> subprocess.CompletedProcess[bytes]:
-    """One of Shabash's own programs or steps run (subprocess.run): it records what it reads itself."""
-    import subprocess
-
+) -> base.Ran:
+    """One of Shabash's own programs or steps run: it records what it reads itself. It has no terminal to ask at, so
+    it runs in a session of its own and its time limit ends what it started too (base.run_grouped)."""
     _program(argv, cwd)
-    return subprocess.run(list(argv), cwd=cwd, timeout=timeout, capture_output=capture_output)
+    return base.run_grouped(list(argv), cwd=cwd, timeout=timeout, capture_output=capture_output)
 
 
 def run_text(

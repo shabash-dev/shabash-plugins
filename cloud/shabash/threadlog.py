@@ -18,8 +18,9 @@ gives a thread's name, list, commits and PR from the log alone.
 A log is made when its thread is (append's new, with the thread's first `named`), or for a thread from before
 the log when the app opens (oldthreads.run, docs/THREAD-RECORD.md step 6). Every other event of a thread with no log is
 left out. A log always starts with a `named` line: while it has no line, only a `named` one is
-written. A line that can't be written (the log's lock held past its wait, a full disk) is left out and said in
-errors.log; only a list's line is written later, at the next hook's read of the list, with that read's time and
+written. A writer waits for the writers ahead of it (levers.THREAD_LOG_WAIT_SECONDS). A line that can't be
+written (the lock held past that wait by a writer stopped or slowed, a full disk) is left out and said in errors.log; only a
+list's line is written later, at the next hook's read of the list, with that read's time and
 place in the log.
 
 It holds no prompt's words. A prompt's line is where the prompt is, never what it says: its chat and its time, the
@@ -782,8 +783,7 @@ def append(home: str, tid: object, event: Event, new: bool = False) -> int | Non
     numbered and timed, a field with nothing in it (None, "") left out. new: the thread is being made, so its log is
     too; any other event of a thread with no log is left out. -> the line's number, or None when nothing is written
     (no log, or an ID that names none: path). Raises OSError when it can't be written (TimeoutError when its lock
-    stays held past levers.THREAD_LOG_WAIT_SECONDS: a hook never waits on a stopped writer), and ValueError naming the
-    field of an event that can't be one (_wrong)."""
+    stays held past levers.THREAD_LOG_WAIT_SECONDS, a second: a hook waits on a stopped writer only so long), and ValueError naming the field of an event that can't be one (_wrong)."""
     _checked(event)
     return _write(home, tid, new, lambda _log: event)
 

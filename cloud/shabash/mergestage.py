@@ -49,7 +49,7 @@ NO_DEFAULT = (
 )
 REVIEW = (
     "you merge PRs into {base}",
-    "The person chose to merge PRs into {into} themselves, so don't {step}: say it's ready for them to review "
+    "Merging PRs into {into} is the person's here, so don't {step}: say it's ready for them to review "
     "and merge, and stop there.",
 )
 

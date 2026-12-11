@@ -89,6 +89,11 @@ def facts(
 
             return standards.named(rule, standards.guide_rules()) == [rule]
 
+        def rules() -> list[str]:
+            import standards
+
+            return list(standards.guide_rules())
+
         def doc(name: str) -> bool:
             import judgment
 
@@ -114,6 +119,7 @@ def facts(
             "guide": guide,
             "doc": doc,
             "sections": sections,
+            "rules": rules,
             "repos": now["repos"] if start else [],
         }
 
@@ -244,7 +250,7 @@ def _words(sent: Mapping[str, object], was: threadrecord.Ask | threadrecord.Chec
     return {"text": was["text"], **sent, "plain": was["plain"]}
 
 
-REUSES_ASKED = "reuses-asked"  # ~/.shabash/reuses-asked/<session>: the plans already looked for (fixcheck.once)
+REUSES_ASKED = "reuses-asked"  # ~/.shabash/reuses-asked/<session>.jsonl: the plans already looked for (fixcheck.once)
 
 
 def reuses_said(home: str, sid: str, tid: str, cwd: str) -> str:
@@ -310,9 +316,10 @@ def save(call: str, home: str, sid: str, tid: str, agent: str, args: Mapping[str
 
 def asks_saved(ids: list[str], work: object, later: bool) -> str:
     """What save_task answers once its lines are in the log, after the task's name: the IDs its asks have, in a run
-    (`R1 to R3`) when they are one, and the call to make next: a question's answers, else each ask's start, and for a
-    change, with Plan before coding on, the size past which its plan comes first (levers.PLAN_LINES; Robin, 2 Dec). later: filed for later, so
-    its start waits."""
+    (`R1 to R3`) when they are one, and the call to make next: a question's answers, else each ask's start; for a
+    change, with Plan before coding on, the size past which its plan comes first (levers.PLAN_LINES; Robin, 2 Dec),
+    and for every change, with the switch on or off, the standards to pick its plan's from (pick_standards; Robin,
+    11 Dec: "lets turn it on for all"). later: filed for later, so its start waits and nothing is picked yet."""
     run = [threadlog.number(i, "R") or 0 for i in ids]
     span = (
         f"{ids[0]} to {ids[-1]}" if len(ids) > 1 and run == list(range(run[0], run[0] + len(run))) else ", ".join(ids)
@@ -321,10 +328,26 @@ def asks_saved(ids: list[str], work: object, later: bool) -> str:
 
     each = "each" if len(ids) > 1 else "it"
     then = f"Answer {each} with add_decision" if work == "question" else f"Call start_ask for {each}"
-    if work == "change" and not later and rulebook.Due().rule("R-plan-first"):
+    picks = work == "change" and not later
+    if picks and rulebook.Due().rule("R-plan-first"):
         then += f"; a change past {levers.PLAN_LINES} lines needs save_plan first"
     then = "Call start_ask once this chat takes it up" if later else then
-    return f"Ask{'' if len(ids) == 1 else 's'} {span}. {then}."
+    return f"Ask{'' if len(ids) == 1 else 's'} {span}. {then}." + (pick_standards() if picks else "")
+
+
+def pick_standards() -> str:
+    """The guide's standards, one line each (standards.index), said once a change is saved, with Plan before coding on
+    or off: the one moment the agent picks the few its plan is built to, so the index costs its tokens once a thread,
+    before its code, and is never in a tool's description, which is sent with every request. With the switch off
+    nothing is refused: save_plan is still listed and takes the same plan, and its answer gives each one picked whole
+    (plan_saved)."""
+    import levers, standards
+
+    return (
+        f" Before writing code, call save_plan with up to {levers.PLAN_STANDARDS_MAX} of these in its standards, the "
+        f"ones this change most needs, best first; its answer gives each one's whole text:\n"
+        f"{standards.index(standards.guide_rules())}\n\n"
+    )
 
 
 def task_saved(task: str, tid: str, saved: str) -> str:
@@ -344,8 +367,9 @@ def saved_thread(answer: str) -> str | None:
 
 def plan_saved(now: threadrecord.Record, agent: str, _done: str, tid: str, home: str) -> str:
     """save_plan's answer: its checks by whose they are, each CI check whose job its PR's head doesn't report with the
-    names it does (threadrecord.not_reported), the next call, where the agent's own notes go (notes) and, when the
-    plan just saved is due its reader, the sentence that has the chat start it (planread.asked)."""
+    names it does (threadrecord.not_reported), the next call, where the agent's own notes go (notes), when the plan
+    just saved is due its reader, the sentence that has the chat start it (planread.asked), last, as its next step;
+    between them, on lines of their own, each standard it names, whole (picked)."""
     import planread
 
     by = {w: [c["id"] for c in now["checks"] if c["whose"] == w and c["state"] != "closed"] for w in kinds.CHECK_WHOSE}
@@ -358,8 +382,19 @@ def plan_saved(now: threadrecord.Record, agent: str, _done: str, tid: str, home:
         + "".join(f"{c['id']}: {threadrecord.not_reported(c)}. " for c in now["checks"] if c["jobs"])
         + "Call start_ask before each ask."
         + notes(agent, tid)
+        + picked(now)
         + planread.asked(now, agent, home)
     )
+
+
+def picked(now: threadrecord.Record) -> str:
+    """Each standard the plan just saved names, whole (standards.texts), for the agent to build to; nothing when it
+    names none. Every id is the guide's: save_plan refuses any other (threadrecord._plan)."""
+    import standards
+
+    ids = [str(s) for s in listed(obj(now["plan"]).get("standards"))]
+    got = standards.texts(ids, standards.guide_rules())
+    return f"\n\nThe standards you picked, to build to:\n{got}\n\n" if got else ""
 
 
 def notes(agent: str, tid: str) -> str:

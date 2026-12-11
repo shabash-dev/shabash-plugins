@@ -111,17 +111,24 @@ def diff(folder: str, stages_all: bool, paths: list[str], include: bool, amend: 
     """The lines this commit would add, as git shows them in one fixed shape, up to READ_BYTES; "" when git can't
     answer (written down). An amend's commit replaces the last one, so its lines are those against that commit's
     parent: the last commit's own lines are in it again (4 Dec: `git commit --amend -C HEAD` passed with a key the
-    commit it replaced had). An amend of a repo's first commit has no parent: git can't answer, written down."""
+    commit it replaced had). A repo's first commit, or an amend of it, has no commit before it: its lines are read
+    against git's empty tree, so every line it adds counts (11 Dec, Robin's yes: a first commit's keys went unread)."""
     import agentio, flags, reads, subprocess
 
     shape = ["-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"]
-    base = "HEAD^" if amend else "HEAD"
+    git = [flags.program("git"), "-c", "core.quotePath=false", "-C", folder]
+    try:
+        base = _base(git, "HEAD^" if amend else "HEAD")
+    except (OSError, subprocess.TimeoutExpired) as err:  # no git, or it hung: the commit goes on, written down
+        agentio.trace(f"keygate: {type(err).__name__}")
+        return ""
+    if base is None:
+        return ""
     asks = (
         [["diff", base, *shape, "--", *paths]] + ([["diff", "--cached", base, *shape]] if include else [])
         if paths
         else [["diff", base, *shape] if stages_all else ["diff", "--cached", base, *shape]]
     )
-    git = [flags.program("git"), "-c", "core.quotePath=false", "-C", folder]
     out = []
     for ask in asks:
         try:
@@ -129,13 +136,28 @@ def diff(folder: str, stages_all: bool, paths: list[str], include: bool, amend: 
         except (OSError, subprocess.TimeoutExpired) as err:  # no git, or it hung: the commit goes on, written down
             agentio.trace(f"keygate: {type(err).__name__}")
             return ""
-        if done.returncode != 0:  # a repo with no commit yet has no HEAD: what git said, written down
+        if done.returncode != 0:  # what git said, written down
             agentio.trace(f"keygate: git diff exited {done.returncode}")
             return ""
         out.append(done.stdout)
     text = "".join(out)
     theirs = _merged_side(git, asks, base)
     return (own_lines(text, theirs) if theirs is not None else text)[:READ_BYTES]
+
+
+def _base(git: list[str], name: str) -> str | None:
+    """The commit a diff is taken against: name when it resolves to one, else git's empty tree (no commit yet, or the
+    first one amended), so every line counts as added; None, written down, when git can't name the empty tree."""
+    import agentio, reads
+
+    done = reads.run_captured([*git, "rev-parse", "-q", "--verify", name + "^{commit}"], "key-check", GIT_SECONDS)
+    if done.returncode == 0:
+        return name
+    empty = reads.run_captured([*git, "hash-object", "-t", "tree", "/dev/null"], "key-check", GIT_SECONDS)
+    if empty.returncode != 0:
+        agentio.trace(f"keygate: git hash-object exited {empty.returncode}")
+        return None
+    return empty.stdout.strip()
 
 
 def _merged_side(git: list[str], asks: list[list[str]], base: str) -> str | None:

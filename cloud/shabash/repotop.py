@@ -6,7 +6,7 @@ for a work copy of a repo they did, which that repo's blocks hold wherever it is
 from __future__ import annotations
 
 
-import flags, gitplace, repochoices, whose_chat  # the hooks' shared modules, most of them copies of the engine's
+import flags, gitplace, repochoices, rulebook, whose_chat  # the hooks' shared modules, most of them copies of the engine's
 
 WHY = "before_tool"  # what each look here is recorded under (reads.REASONS)
 
@@ -45,3 +45,9 @@ def choices(cwd: str) -> repochoices.Choices:
             return repochoices.near(cwd)
         return repochoices.get(whose_chat.copy_of(cwd) or "")
     return repochoices.get(gitplace.main_checkout(top, WHY, lambda d: flags.ticked(d, WHY)))
+
+
+def due(*folders: object) -> rulebook.Due:
+    """The rulebook's Due for the repos these folders are in (choices: the main checkout's choices, whichever checkout
+    each is), as the hooks ask; a folder in no repo the person ticked has no block."""
+    return rulebook.Due(*(choices(str(f or "")) for f in folders))

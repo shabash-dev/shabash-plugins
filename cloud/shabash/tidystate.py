@@ -256,18 +256,10 @@ def change(tidy: str, do: Callable[[State], None], wait: float = levers.THREAD_L
         raise FileNotFoundError(f"not a tidy of Shabash's: {tidy}")
     import json
 
-    fd = own.os_open(os.path.join(d, "lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        if not base.lock_within(fd, wait):
-            raise TimeoutError("the tidy's lock stayed held")
+    with own.held(os.path.join(d, "lock"), wait):
         s = state(tidy)
         do(s)
-        tmp = os.path.join(d, "state.tmp")  # one writer at a time: the lock
-        with os.fdopen(own.os_open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as fh:
-            json.dump(s, fh)
-        os.replace(tmp, os.path.join(d, "state.json"))
-    finally:
-        os.close(fd)
+        own.replace_through_temp(os.path.join(d, "state.json"), json.dumps(s), 0o600, exact_mode=True)
 
 
 def _settle(m: Manifest, s: State, whose: Callable[[Kept, Optional[str], Optional[str]], Set[str]]) -> None:

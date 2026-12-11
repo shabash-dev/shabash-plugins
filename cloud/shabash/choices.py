@@ -142,8 +142,9 @@ CHOICES: dict[str, Choice] = {
         _switch("pr_receipts", False, True),
         _switch("keep_going", True, True, "sealed"),
         _choice("bring_in", kinds.BRING_IN_CHOICES, "merge", "merge", "sealed"),
-        # each thread's PR into its chat's feature branch, or into main: the cloud makes no chat branch either way
-        _choice("thread_prs", kinds.THREAD_PR_CHOICES, "feature", "feature"),
+        # each thread's PR into its chat's feature branch, or into main: the cloud routes each task's PR by it, as the
+        # Mac's chat_branch does
+        _choice("thread_prs", kinds.THREAD_PR_CHOICES, "feature", "feature", "sealed"),
         # a repo's commit checks: none until the person sets them (None)
         _repo("checks", "repo-choices", "repo", None, "sealed"),
         _repo("checks_main", "repo-choices", "repo", None, "sealed"),
@@ -235,7 +236,7 @@ def told_level(
     person added who-does-git for the repo (their team's, once they use it), else None. Who merges never gives one:
     Setup saves an answer for every repo, so it says whose a merge is (blocks.no_merge), not to take work that far.
     Where Claude Code's settings deny a commit, "hand" with no level said too: the words never ask for a step the
-    person's own permissions refuse (trust rule 5)."""
+    person's own permissions refuse (trust rule 4)."""
     import blocks, gitwho, repochoices
 
     lv = git_level(root, team=team, c=c)[0]
@@ -334,7 +335,7 @@ def resolve(
         "pr_review": review,
         "git_who": blocks.who_of(repo),
         "bring_in": word("bring_in"),
-        "thread_prs": word("thread_prs") if mac else None,
+        "thread_prs": word("thread_prs"),
         "checks": repo["checks"],
         "checks_main": repo["checks_main"],
         "pr_lines": lines,

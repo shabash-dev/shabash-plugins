@@ -38,9 +38,9 @@ def values(root: str, level: str) -> dict[str, str]:
 def lines(root: str, agent: str, github: bool) -> list[tuple[rulebook.Yes, str]]:
     """Each line of rulebook.HOLDS that's on for this agent in the repo at root (on GitHub or not), filled, with the
     rule it's told for."""
-    import kinds, string, work_level
+    import kinds, repotop, string, work_level
 
-    due = rulebook.due(root)
+    due = repotop.due(root)
     on = [
         (yes, needs, words)
         for ids, needs, words in rulebook.holds()

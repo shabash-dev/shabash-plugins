@@ -18,13 +18,52 @@ them to the same file (index.json in the company's folder). Everyone who reads o
 find(): the app, the jobs Shabash starts, and the prompt hook, which runs this file from ~/.shabash/hooks.
 
 When the work merges, the file moves to done/ with the PR it shipped in; its follow-ups stay in it.
-Standalone (no engine imports but own.py, for its own files), so the hook can use it as is.
+Standalone (no engine imports but base, kinds, own.py for its own files, and checklist_text.py, its line patterns and
+steps parsed), so the hook can use it as is.
 """
 
 from __future__ import annotations
 
 import datetime, fcntl, json, os, re, stat
 import base, kinds, own
+from checklist_text import (  # a list's line patterns and its steps parsed (checklist_text.py)
+    CARRIES_ON as CARRIES_ON,
+    COMPANY as COMPANY,
+    FOLLOW as FOLLOW,
+    FOLLOWS_ID as FOLLOWS_ID,
+    HANDOFF as HANDOFF,
+    IGNORED as IGNORED,
+    IGNORED_LINE as IGNORED_LINE,
+    ITEM as ITEM,
+    Line as Line,
+    MERGED_IN as MERGED_IN,
+    MERGED_LINE as MERGED_LINE,
+    OWNER as OWNER,
+    PROOF as PROOF,
+    REPOS as REPOS,
+    REVIEW as REVIEW,
+    REVIEW_HEAD as REVIEW_HEAD,
+    ROUTE as ROUTE,
+    SCOPE as SCOPE,
+    SEEDED as SEEDED,
+    SHORT as SHORT,
+    STEP_LINE as STEP_LINE,
+    TESTING as TESTING,
+    TEST_BOX as TEST_BOX,
+    TEST_LINE as TEST_LINE,
+    TEST_RESULTS as TEST_RESULTS,
+    cut as cut,
+    follow_text as follow_text,
+    is_under_step as is_under_step,
+    item_line as item_line,
+    kinds_done as kinds_done,
+    parse as parse,
+    review_in as review_in,
+    slug as slug,
+    step_line as step_line,
+    title_of as title_of,
+    words as words,
+)
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -32,7 +71,7 @@ if TYPE_CHECKING:
     from typing import IO, Callable, Container, Iterable, Mapping
 
     import threadlog, threadrecord
-    from kinds import StepKind, StepResult, TestKind
+    from kinds import TestKind
     from typing import Final
     from typing_extensions import TypeGuard  # typing's own from 3.10
     from typing_extensions import Unpack  # typing's own from 3.11
@@ -51,103 +90,8 @@ if TYPE_CHECKING:
         TurnedDown,
     )
 
-DATA = os.path.expanduser(((None if "__compiled__" in globals() else os.environ.get("SHABASH_HOME")) or "~/.shabash"))
+DATA = base.data_home("__compiled__" in globals())
 ROOT = os.path.join(DATA, "checklists")
-
-
-class _Line:
-    """A one-line pattern matched against a line with its trailing spaces off (25 Oct): written as `(.+)$`, it reads
-    the rest of the line in one pass, where `(.+?)\\s*$` retried at every run of spaces and grew with the square of
-    the line's length (7.6 s on a step with 40,000 spaces). Its groups are what the lazy form gave."""
-
-    def __init__(self, pattern: str, blank: str = "") -> None:
-        self.pattern, self.blank = re.compile(pattern), re.compile(blank) if blank else None
-
-    def match(self, line: str) -> re.Match[str] | None:
-        # blank: the line read whole when it's only spaces after its start, which the lazy form gave its last space
-        return self.pattern.match(line.rstrip()) or (self.blank.match(line) if self.blank else None)
-
-
-ITEM = _Line(r"^\s*[-*]\s+\[( |x|X|>)\]\s+(.+)$", r"^\s*[-*]\s+\[( |x|X|>)\]\s+(\s)$")  # "- [ ]  ": a step, " "
-FOLLOW = re.compile(r"(?im)^##\s*follow[- ]?ups?\b.*$")
-# A list is the work alone (D60, Robin, 13 Oct: "i want the tasks to be pure to the work, so that they can actually
-# finish"): what's tried goes in `Test:` lines, under each step since 3 Dec and under Testing on a list from before
-# (and in a typed thread's spec), and what has to happen in review (a migration applied, a deploy, a sign-off) under
-# In review. Neither counts toward the list being finished
-TESTING = "## Testing"
-REVIEW = re.compile(r"(?im)^##\s*in review\b.*$")
-REVIEW_HEAD = "## In review"
-# the repos a task's work goes in, by name, under its title (docs/WHERE-WORK-LIVES.md): only for work from a folder of repos
-REPOS = re.compile(r"(?im)^Repos:[ \t]*(.*)$")
-# the thread this one follows up on (open or merged), by its id: links run in a line through time, never parent and child (Robin,
-# 9 Oct: "it's linear, not a hierarchy"), kept in the list so the link outlives the chat's marks
-CARRIES_ON = re.compile(r"(?im)^Carries on:[ \t]*([A-Za-z0-9/._:-]+)[ \t]*$")
-FOLLOWS_ID = re.compile(r"[A-Za-z0-9/._:-]+")  # the thread a recorded one carries on, as that line names one
-# the PR a list shipped in, as archive writes it when the PR merged: its thread is merged, Done by itself (settle)
-MERGED_LINE = "Merged in #{number} on {day}."
-MERGED_IN = re.compile(r"(?m)^Merged in #(\d+) on \d{4}-\d\d-\d\d\.[ \t]*$")
-# whose work it is when it's someone else's: a part handed to another engineer (docs/HOW-EACH-REPO-SHIPS.md)
-# what shows a finished task's goal is met, in Claude's words: the commit, the test that passed, the page (Robin, 9 Oct;
-# docs/HOW-EACH-REPO-SHIPS.md piece 6). Shown on the row; done never waits for it
-PROOF = re.compile(r"(?im)^Proof:[ \t]*(\S[^\n]*)$")  # the rest of the line: words(), cut to levers.PROOF_SHOWN_MAX
-# a header line's name is levers.HEADER_CHARS at most, here and in COMPANY and SHORT (threadrecord.missing refuses
-# a longer one by that number; tests/test_threadrecord_missing.py holds the two together)
-OWNER = re.compile(r"(?im)^Owner:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
-# the work only changes files git ignores (Robin, 13 Nov): no branch, no PR, Done once ticked with its Proof line
-IGNORED = re.compile(r"(?im)^Files:[ \t]*ignored by git[ \t]*$")
-IGNORED_LINE = "Files: ignored by git"
-# where a thread stands and what's next, written by the chat that moved on to other work with steps still open, so whoever
-# picks it up knows (Robin, 16 Oct: a chat that moves to a new thread finishes or hands off the last one)
-HANDOFF = re.compile(
-    r"(?im)^Hand-off:[ \t]*(\S[^\n]*)$"
-)  # the rest of the line: words(), cut to levers.HANDOFF_SHOWN_MAX
-# which of the person's own companies the work is in, as Claude picked it (companies.py; D55, Robin, 12 Oct): only where
-# the person has named companies
-COMPANY = re.compile(r"(?im)^Company:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
-# the thread's name in a few words, as Claude wrote it (a `short:` line in the mailbox; Robin, 16 Oct): rows, the Map's
-# pills and the status line show it, the drawer the full name. Without one they show the full name
-SHORT = re.compile(r"(?im)^Short:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
-ROUTE = re.compile(r"(?im)^Route:[ \t]*(main|feature|none)[ \t]*$")
-SCOPE = re.compile(r"(?im)^Scope:[ \t]*(\S[^\n]{0,239}?)[ \t]*$")
-# a thread's check, written on its list and tried in review (13 Oct, none holds the work): "Test: …" Claude
-# can do later on this Mac, "Test (you): …" only the person can (their accounts, their eye), "Test (team): …" a
-# teammate does, "Test (over time, until 8 Nov): …" takes a while of use (D45, Robin, 11 Oct). Tried, it says how it
-# went: "Test passed: …", "Test (you) failed: …" (mark_test). A bullet before it reads the same: "- Test (you): …"
-# (20 Oct: a doc's `## Testing` part lists its checks as bullets, and they weren't read). Its words are the rest of the
-# line, however long (25 Oct: a check over 300 characters, the usual way being one marked failed with its problem,
-# wasn't read at all, and left the drawer, the PR and what holds the merge); taken greedily to the line's end, so
-# reading one costs the same however long it is and wherever its spaces are, and cut only where it's shown or sent
-TEST_LINE = re.compile(
-    r"(?im)^(?:[-*][ \t]+)?Test(?:[ \t]*\(([^)\n]{1,60})\))?(?:[ \t]+(passed|failed))?:[ \t]*(\S[^\n]*)$"
-)
-TEST_RESULTS = kinds.TEST_RESULTS
-# a plan box whose words are a tried check: "- [x] Test passed: … · by Claude" (77 such lines in 112 lists on Robin's
-# Mac, 27 Nov), the box an agent ticked as it ran the check and wrote how it went. The box before it is the plan's;
-# the check is read as any other tried one. A box with no result word ("- [x] Test: …") says a plan line was done, not
-# how its check went, so it stays unread, as before
-TEST_BOX = re.compile(r"(?i)^[-*][ \t]+\[[ xX]\][ \t]+(?=Test(?:[ \t]*\([^)\n]{1,60}\))?[ \t]+(?:passed|failed):)")
-
-
-def words(m: re.Match[str] | None, group: int = 1) -> str:
-    """A matched line's words, its trailing spaces and tabs off: the patterns above take the rest of the line."""
-    return (m.group(group) or "").rstrip(" \t") if m else ""
-
-
-def cut(text: str, n: int) -> str:
-    """text as a row shows it: at most n characters, the last an ellipsis when it was longer ("" when n is under 1)."""
-    return text if len(text) <= n else text[: n - 1].rstrip() + "…" if n >= 1 else ""
-
-
-SEEDED = "<!-- seeded by Shabash: a draft until Claude checks it against the code -->"
-
-
-def item_line(text: str, done: object = False) -> str:
-    """One step as a list's line, the form ITEM reads back: "- [x] text" when done, "- [ ] text" when not."""
-    return f"- [{'x' if done else ' '}] {text}"
-
-
-def slug(x: object, n: int = 80) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(x)).strip("-")[:n] or "work"
 
 
 def folder(company: str) -> str:
@@ -332,8 +276,10 @@ def replace_below(
         except BaseException:
             try:
                 os.unlink(tmp, dir_fd=d)
-            except OSError:
+            except FileNotFoundError:
                 pass  # gone already: nothing is left behind either way
+            except OSError:
+                base.log_failure("checklist.drop_temp")  # anything else is a failure, said; the same fallback follows
             raise
     finally:
         os.close(d)
@@ -424,7 +370,7 @@ def _index_read(company: str) -> tuple[dict[str, str], dict[str, set[str]]]:
     return d, threads
 
 
-def _index(company: str) -> dict[str, str]:
+def index_of(company: str) -> dict[str, str]:
     """A company's index ({name: file relative to its folder}), a fresh dict the caller may change; {} when there's none
     or it doesn't parse (_index_read)."""
     return dict(_index_read(company)[0])
@@ -450,48 +396,52 @@ def _save_index(company: str, idx: dict[str, str]) -> None:
 
 class _locked:
     """One writer of a company's index at a time (the app's threads, the hooks' processes): read, change, save. With
-    top, one writer of the company's file in that folder instead (oldthreads.steps_root: the move's record of steps)."""
+    top, one writer of the company's file in that folder instead (oldthreads.steps_root: the move's record of steps).
+    Never written without the lock, as git never writes a ref or its index without its lockfile: a lock held past
+    levers.INDEX_LOCK_WAIT_SECONDS raises TimeoutError, and one that can't be had (_mended) raises OSError, both before
+    anything is read, so the caller's change is refused whole and said, as a full disk's is; never made over another
+    writer's, which a write without the lock could undo, the index being replaced whole (replace_below)."""
+
+    fd: int  # the lock's open file, held from __enter__ to __exit__
 
     def __init__(self, company: str, top: str | None = None) -> None:
         self.company, self.top = company, top
 
-    # Claude (or a sandboxed Codex) may put anything at .index.lock, or hold it: neither may stop the index being
-    # written, which would cut lists off from their work or take the to-do note off every prompt. The index itself is
-    # always replaced whole (replace_below), so a write made without the lock can at worst lose a name another writer
-    # added at the same moment, which the next build or hook registers again.
     def __enter__(self) -> _locked:
-        self.fd: int | None = None
+        try:
+            self.fd = self._held()
+        except OSError:  # said here, as a hook that calls this may go on without saying (TimeoutError is an OSError)
+            base.log_failure("checklist._locked")
+            raise
+        return self
+
+    def _held(self) -> int:
+        """The lock's open file, held; raises as the class says."""
         d = own.folder_fd(self.top, [slug(self.company, 60)], make=True) if self.top else _company_fd(self.company)
         try:
             try:
                 # never truncated: a lock has no contents. Opened as it is, made only when it isn't there
                 # (own.open_made): an open that may make it failed while another writer made it (26 Nov)
-                self.fd = own.open_made(d, ".index.lock", os.O_RDWR | os.O_CREAT)
+                fd = own.open_made(d, ".index.lock", os.O_RDWR | os.O_CREAT)
             except OSError:
-                try:
-                    self.fd = self._mended(d)
-                except OSError:
-                    # no lock to have: this write goes without it, as above, and errors.log says so, since every
-                    # write to this company goes without until what stands at the lock's name is gone
-                    base.log_failure("checklist._locked")
+                fd = self._mended(d)  # Claude (or a sandboxed Codex) may put anything at .index.lock
         finally:
             os.close(d)
-        if self.fd is not None and not self._take(self.fd):
-            os.close(self.fd)
-            self.fd = None  # held past the wait: written without the lock, as above
-        return self
+        if not self._take(fd):
+            os.close(fd)
+            raise TimeoutError(f"the checklist index's lock stayed held: {self.company}")
+        return fd
 
     @staticmethod
     def _mended(d: int) -> int:
         """The company's lock, in the folder d, when it couldn't be opened: what stands at its name is put right, then
         the lock opened or made. A link or a pipe is removed (never followed or opened), a folder moved aside, and a
         plain file that can't be opened (its mode taken away) is given its mode back, the same file, so a writer that
-        holds it still does. One writer mends at a time, by a lock on the folder itself, waited for only as long as
-        the index's own (an agent holding the folder can't stop a write): the name is looked at, changed and opened
-        with no other mender in between, so a lock one writer just made is never removed or moved by the next (26 Nov:
-        without it, two held "the" lock in 72 of 300 rounds with a link planted and 299 of 300 with a folder). A
-        writer that waited finds the lock the one before it made, and opens it. Raises OSError when there's no lock to
-        have."""
+        holds it still does. One writer mends at a time, by a lock on the folder itself, waited for as long as the
+        index's own: the name is looked at, changed and opened with no other mender in between, so a lock one writer
+        just made is never removed or moved by the next (26 Nov: without it, two held "the" lock in 72 of 300 rounds
+        with a link planted and 299 of 300 with a folder). A writer that waited finds the lock the one before it made,
+        and opens it. Raises OSError when there's no lock to have."""
         import levers
 
         if not base.lock_within(d, levers.INDEX_LOCK_WAIT_SECONDS):
@@ -523,8 +473,6 @@ class _locked:
             raise
 
     def __exit__(self, *a: object) -> None:
-        if self.fd is None:
-            return
         fcntl.flock(self.fd, fcntl.LOCK_UN)
         os.close(self.fd)
 
@@ -582,7 +530,7 @@ def _holds(p: str, text: str) -> bool:
 
 def lists_of(company: str) -> list[str]:
     """Every to-do list this company's index names, each once: their paths, inside the checklists folder only."""
-    found = {in_folder(company, rel) for rel in _index(company).values()}
+    found = {in_folder(company, rel) for rel in index_of(company).values()}
     return sorted(p for p in found if p)
 
 
@@ -625,9 +573,9 @@ def plan_path(p: str) -> str:
 
 # a doc's part: "## S3. The drawer shows each step's progress" in the spec, "## P2. One reader for the doc (S1, S3)" in
 # the plan, and its boxes under it (### too: the first docs, 15 Oct)
-DOC_PART = _Line(r"^#{2,3}\s+(S\d{1,2})\.\s*(.*)$")
+DOC_PART = Line(r"^#{2,3}\s+(S\d{1,2})\.\s*(.*)$")
 # a plan part may carry a letter, P3b, for a part added beside P3 as the work went (four plans since 25 Oct)
-PLAN_PART = _Line(r"^#{2,3}\s+(P\d{1,2}[a-z]?)\.\s*(.*)$")
+PLAN_PART = Line(r"^#{2,3}\s+(P\d{1,2}[a-z]?)\.\s*(.*)$")
 # a plan part's spec ids: "(S1, S2)", or a range of them, "(S1–S5)" or "(S1, S3-S4)"
 _DASH = "[–-]"  # a range's dash: an en dash or a hyphen
 _SERVES_ID = rf"S\d{{1,2}}(?:{_DASH}S\d{{1,2}})?"
@@ -641,7 +589,7 @@ REVIEW_FOCUS = re.compile(r"^Review\s+Focus\b", re.I)  # a plan note's title: "R
 FENCE = re.compile(r"^\s*(```|~~~)")
 
 
-def _doc_parts(text: str, part: _Line) -> tuple[list[str], list[DocPart], list[str] | None, list[DocPart]]:
+def _doc_parts(text: str, part: Line) -> tuple[list[str], list[DocPart], list[str] | None, list[DocPart]]:
     """A doc's text read by its parts (part: DOC_PART or PLAN_PART): (its lines before the first part, each part
     {"id", "title", "lines", "done", "total"} with its boxes counted, the lines of its `## Design` part or None without
     one, and its notes: each other `#` or `##` heading with the lines under it, in the part's shape with "id"
@@ -823,7 +771,7 @@ COST = re.compile(r"^[-*]?\s*Cost:\s*(\S.*)$")  # what each loop, lookup or call
 REUSES = re.compile(r"^[-*]?\s*Reuses:\s*(\S.*)$")  # the helpers and parts it builds on, by name
 
 
-WHY_NOT = " — "  # a Turned down line's way, then why not (standards.doc_ask)
+WHY_NOT = " — "  # a Turned down line's way, then why not (standards.CHOICE_LINES)
 
 
 def has_focus(plan: PlanRead) -> bool:
@@ -1032,25 +980,13 @@ def doc_written(p: str) -> bool:
 
 def _written(spec: str | None, plan: str | None) -> bool:
     """A doc with these texts (None: not written) is written: its plan, or a spec from before 20 Oct, which holds its
-    own plan (holds_plan). A plan needs no spec beside it: since 3 Dec the to-do list is the spec (standards.doc_ask)."""
+    own plan (holds_plan). A plan needs no spec beside it: since 3 Dec the to-do list is the spec (standards.DOCS_SHAPE)."""
     return plan is not None or (spec is not None and holds_plan(spec))
 
 
 def _self_served(own: list[DocPart]) -> list[DocPart]:
     """A spec that holds its own plan: its steps as the plan's parts, each serving itself."""
     return [{**x, "serves": [x["id"]]} for x in own]
-
-
-def doc_ask(p: str) -> str:
-    """The ask for the plan of the list at p (standards.doc_ask), with its path, the list's and the guide's as Claude
-    is shown them."""
-    import standards
-
-    return standards.doc_ask(
-        standards.shown(plan_path(p)),
-        standards.shown(p),
-        standards.shown(standards.guide(ROOT)),
-    )
 
 
 def doc_files(p: str) -> list[tuple[str, str]]:
@@ -1151,7 +1087,7 @@ def register(company: str, file: str, **ids: Unpack[ListNames]) -> None:
     if is_chat_branch(company, ids.get("branch")):
         ids = {**ids, "branch": None}
     with _locked(company):
-        idx = _index(company)
+        idx = index_of(company)
         changed = False
         for n in names(**ids):
             if idx.get(n) != rel:
@@ -1187,7 +1123,7 @@ def by_id(thread: str) -> ListFile | None:
     except OSError:  # no lists yet
         rest = []
     for company in [first, *rest]:
-        rel = _index(company).get(f"thread:{thread}")
+        rel = index_of(company).get(f"thread:{thread}")
         p = in_folder(company, rel) if rel else None
         c = read_file(p) if p and is_file(p) else None
         if c:
@@ -1262,13 +1198,13 @@ def _moved_to_done(company: str, was: str) -> ListFile | None:
         return None
     try:
         with _locked(company):
-            idx = _index(company)
+            idx = index_of(company)
             moved = {k: now for k, v in idx.items() if v == was}
             if moved:
                 idx.update(moved)
                 _save_index(company, idx)
     except OSError:
-        pass  # the index can't be written: found here again the same way next time
+        base.log_failure("checklist.save_index")  # the index can't be written: found here again the same way next time
     return c
 
 
@@ -1277,7 +1213,7 @@ def unregister_branch(company: str, branch: str, file: str) -> bool:
     link made because a chat was on the branch, once the branch's commits show it's another thread's work. True when it
     was there."""
     with _locked(company):
-        idx = _index(company)
+        idx = index_of(company)
         rel = os.path.relpath(file, folder(company))
         if idx.get(f"branch:{branch}") != rel:
             return False
@@ -1596,7 +1532,7 @@ def sessions_of(company: str, c: ListFile | None) -> list[str]:
     if not c or not c.get("path"):
         return []
     rel_p = os.path.relpath(c["path"], folder(company))
-    return [k[len("session:") :] for k, v in _index(company).items() if k.startswith("session:") and v == rel_p]
+    return [k[len("session:") :] for k, v in index_of(company).items() if k.startswith("session:") and v == rel_p]
 
 
 def thread_of_branch(company: str, branch: str | None, among: Container[object] | None = None) -> str | None:
@@ -1655,101 +1591,6 @@ def read(company: str, key: str | None) -> ListFile | None:
     """The list for this key: by the index first (so the archived list wins over an open copy archive couldn't remove),
     then by its file name."""
     return find(company, key=key)
-
-
-# the lines an agent writes indented under a step (Robin, 19 Nov: the drawer shows what kind of thing each step was and
-# what happened, easy to skim): its kind, and its result once ticked, `UX issue · Fixed`, from the fixed sets in
-# kinds.py; and `Now:`, `Why:` or, under Shabash's own cause step, `Cause:`. On lines of their own, so a step's words
-# (how the ledger, the tick marks and the cloud's ticks know it) never change when its result is added
-_KIND_LOOKUP: dict[str, StepKind] = {k.lower(): k for k in kinds.STEP_KINDS}
-_RESULT_LOOKUP: dict[str, StepResult] = {r.lower(): r for r in kinds.STEP_RESULTS}
-STEP_LINE = re.compile(r"(Now|Why|Cause):\s*(\S.*)", re.I)  # matched on a stripped line
-
-
-def is_under_step(line: str) -> bool:
-    """Whether a line is indented under the step above it, and isn't a step itself: where its kind and lines go."""
-    return line[:1] in (" ", "\t") and bool(line.strip()) and not ITEM.match(line)
-
-
-def step_line(item: ListStep, line: str) -> None:
-    """A line indented under a step, read onto it: its kind and result, or its Now, Why or Cause; any other line (a
-    step's words carried on, a note) is left as it was, read by nothing."""
-    t = line.strip()
-    m = STEP_LINE.fullmatch(t)
-    if m:
-        key, said = m.group(1).lower(), m.group(2).strip()
-        if key == "now":
-            item["now"] = said
-        elif key == "why":
-            item["why"] = said
-        else:
-            item["cause"] = said
-        return
-    kind, _, result = (x.strip().lower() for x in t.partition("·"))
-    if kind in _KIND_LOOKUP and (not result or result in _RESULT_LOOKUP):
-        item["kind"] = _KIND_LOOKUP[kind]
-        if result:
-            item["result"] = _RESULT_LOOKUP[result]
-
-
-def parse(text: str) -> tuple[list[ListStep], list[str]]:
-    """(items above Follow-up, follow-up lines not yet started) from a checklist's text, each item with the lines
-    indented under it (step_line)."""
-    m = FOLLOW.search(text)
-    head, tail = (text[: m.start()], text[m.end() :]) if m else (text, "")
-    r = REVIEW.search(head)
-    head = head[: r.start()] if r else head  # In review's steps aren't the work (review_in)
-    items: list[ListStep] = []
-    last: ListStep | None = None  # the step the indented lines below belong to; a `[>]` one takes none
-    for line in head.splitlines():
-        x = ITEM.match(line)
-        if x:
-            last = None if x.group(1) == ">" else {"text": x.group(2), "done": x.group(1) in "xX"}
-            if last is not None:
-                items.append(last)
-        elif last is not None and is_under_step(line):
-            step_line(last, line)
-        elif line.strip():
-            last = None  # a line at the left edge ends the step's lines
-    lines = tail.splitlines()
-    follow = [x.group(2) for x in map(ITEM.match, lines) if x and x.group(1) not in ">xX"]
-    follow += [t for l in lines if not ITEM.match(l) and (t := follow_text(l)) is not None]
-    return items, follow
-
-
-def kinds_done(items: list[ListStep]) -> dict[str, int]:
-    """How many steps done were of each kind (Robin, 19 Nov: the row's peek and /thread say
-    it): by the kind, or by the result for one looked into and found fine or not done, in kinds.py's order."""
-    n: dict[str, int] = {}
-    for i in items:
-        if i["done"] and i.get("kind"):
-            k = i["result"] if i.get("result") in ("Not a bug", "Not doing") else i["kind"]
-            n[k] = n.get(k, 0) + 1
-    order = [*kinds.STEP_KINDS, *kinds.STEP_RESULTS]
-    return {k: n[k] for k in order if k in n}
-
-
-def review_in(text: str) -> list[ListStep]:
-    """The steps under a list's In review heading, up to Follow-up: what has to happen once the work is in its PR."""
-    r = REVIEW.search(text or "")
-    if not r:
-        return []
-    body = text[r.end() :]
-    f = FOLLOW.search(body)
-    body = body[: f.start()] if f else body
-    return [{"text": x.group(2), "done": x.group(1) in "xX"} for x in map(ITEM.match, body.splitlines()) if x]
-
-
-def title_of(text: str) -> str | None:
-    """A list's name: its `# ` line, else its first line when that's plain words (9 Oct: a list whose name was written
-    without the `#` had no name, so its thread showed none)."""
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    named = next((l[2:].strip() for l in lines if l.startswith("# ")), None)
-    if named is not None or not lines:
-        return named
-    first = lines[0]
-    marked = first.startswith(("#", "-", "*", ">", "<", "|", "`")) or first.lower().startswith(("id:", "follows:"))
-    return None if marked else first
 
 
 # each list as read_file last read it, by its folder and path: (every input of that read, _list_inputs; its answer), so
@@ -2161,15 +2002,6 @@ def log_steps(c: ListFile | None) -> None:
     threadlog.keep_list(DATA, threadid.resolve(next(iter(tids))), steps(c) or [], lambda: steps(read_file(p)))
 
 
-def follow_text(line: str) -> str | None:
-    """A follow-up line's words as parse lists them: a box not started or done, or a plain bullet (as Shabash writes
-    them); None for any other line."""
-    m = ITEM.match(line)
-    if m:
-        return m.group(2) if m.group(1) not in ">xX" else None
-    return line.strip()[1:].strip() if line.strip().startswith(("-", "*")) else None
-
-
 def follow_up_to_steps(p: str, text: str) -> ListFile | None:
     """A follow-up added to the list's steps, unticked, where add_step puts a new one, and taken from under Follow-up
     (its heading too once it holds nothing): the person's Add to steps (Robin, 9 Nov). Returns the list."""
@@ -2364,7 +2196,8 @@ def _write_seeded(
     try:
         register(company, p, key=key, **ids)
     except OSError:
-        pass  # the index can't be written: the list is still found by its file name (find's fallback)
+        # the index can't be written: the list is still found by its file name (find's fallback)
+        base.log_failure("checklist.register")
     return read_file(p)
 
 
@@ -2477,7 +2310,7 @@ def branches_of(p: str) -> list[str]:
     """The branches a list is filed under in its company's index: the branch names git gives, never a guess."""
     company = os.path.basename(os.path.dirname(p))
     rel = os.path.relpath(p, folder(company))
-    return [n[len("branch:") :] for n, r in _index(company).items() if r == rel and n.startswith("branch:")]
+    return [n[len("branch:") :] for n, r in index_of(company).items() if r == rel and n.startswith("branch:")]
 
 
 GIT_STEP = re.compile(r"\b(commit|committed|push|pushed|pr|pull request|merge|merged|ci)\b", re.I)
@@ -2566,7 +2399,7 @@ def doc_open(c: ListFile | None) -> list[str]:
     import flags
 
     if not (c and c.get("path") and flags.person_on("design_checks")):
-        return []  # with design checks off the doc is hidden (CLAUDE.md rule 4), and holds nothing back (doc_files)
+        return []  # with design checks off the doc is hidden, and holds nothing back (doc_files)
     # a recorded thread's from its record (threadview.plan_boxes): None while it has no plan, which is then what's open
     worked = (c.get("plan_boxes"), []) if c.get("recorded") else _doc_worked(c["path"])
     if worked is None:
@@ -2920,7 +2753,7 @@ def archive(company: str, c: ListFile | None, pr: Mapping[str, object] | None = 
         return c
     try:
         with _locked(company):
-            idx, old = _index(company), os.path.relpath(c["path"], folder(company))
+            idx, old = index_of(company), os.path.relpath(c["path"], folder(company))
             for k, v in list(idx.items()):
                 if v == old:
                     idx[k] = os.path.relpath(dst, folder(company))
@@ -2929,12 +2762,14 @@ def archive(company: str, c: ListFile | None, pr: Mapping[str, object] | None = 
         try:
             unlink_below(ROOT, dst)
         except OSError:
-            pass  # done/'s copy can't be taken back: the index still names the open list, which wins
+            # done/'s copy can't be taken back: the index still names the open list, which wins
+            base.log_failure("checklist.archive_undo")
         return c
     try:
         unlink_below(ROOT, c["path"])
     except OSError:
-        pass  # the old file stays beside its archived copy: every name already finds the archived one
+        # the old file stays beside its archived copy: every name already finds the archived one
+        base.log_failure("checklist.archive_unlink")
     _move_doc(c["path"], dst)
 
     return read_file(dst)
@@ -2952,7 +2787,7 @@ def _move_doc(was: str, now: str) -> None:
             _write(dst, text, new=True)
             unlink_below(ROOT, src)
         except OSError:  # the file stays by the old path, or both copies stay: the archived list is found either way
-            pass
+            base.log_failure("checklist.archive_move")
 
 
 def yours(text: str) -> bool:

@@ -241,7 +241,7 @@ class Profile:
 #   reads_commands_of the other agents whose commands folder it also reads, typed its own way (Cursor reads
 #                     ~/.agents/skills: cursor.com/docs/context/skills), so a typed one there is Shabash's too
 #   program           the program Setup finds for it (flags.TOOLS)
-#   get_from          where its program is got, for the screen that says it isn't found (CLAUDE.md rule 9)
+#   get_from          where its program is got, for the screen that says it isn't found (CLAUDE.md rule 8)
 #   install_cmd       the Terminal command that installs its program, shown with a copy button on that screen, or None
 #                     where its maker gives a page, not a command
 #   trust_steps       what the person does to trust Shabash's hooks before the agent runs them, as numbered steps,
@@ -331,7 +331,7 @@ class Profile:
 #   resume_args       what follows its program to reopen a chat, "{}" the chat's ID (srv_launch.COMMAND)
 #   start_session_flag  the flag that starts a run with a session ID Shabash chose, or None (runs.with_session)
 #   missing_says      what Continue says when its program isn't on this Mac, with missing_title and the command
-#                     (missing_command) that finds it (rule 9; srv_launch.MISSING_AGENT); None where if_missing is
+#                     (missing_command) that finds it (rule 8; srv_launch.MISSING_AGENT); None where if_missing is
 #                     itself (Claude Code's request is turned away first: srv_launch.claude_missing)
 #   subagent_lookups  the part of the note on keeping a chat short (prompt_note.lookups_part) that sends broad searches
 #                     and screenshot checks to its own subagents, in its words, or "" where it starts one only when the

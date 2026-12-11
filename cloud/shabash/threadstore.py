@@ -46,6 +46,7 @@ import json, os
 
 import own  # Shabash's own files, never recorded as a read of the person's
 from base import append_lines, texts  # one line at a file's end; a list's text items, as a JSON file has them
+from base import log_failure  # a failure a step carries on past, in errors.log
 import prmarks  # which thread each PR is the work of, by its number
 import threadid  # a thread's ID as it is now
 
@@ -108,16 +109,7 @@ def _thread(v: dict[str, object]) -> StoreThread:
 
 
 def _save(home: str, d: ThreadStore) -> None:
-    tmp = os.path.join(home, f".{FILE}.{os.urandom(6).hex()}.tmp")  # each write's own: two threads never share one
-    try:
-        with own.open(tmp, "w") as fh:
-            json.dump(d, fh, sort_keys=True)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, _path(home))
-    except OSError:
-        if own.exists(tmp):  # a full disk: no later write has this name, so nothing else would take it away
-            os.unlink(tmp)
-        raise
+    own.replace_through_temp(_path(home), json.dumps(d, sort_keys=True), 0o600, exact_mode=True)
 
 
 def _session(d: ThreadStore, sid: str) -> StoreChat:
@@ -233,7 +225,7 @@ def _settle(
         if settled:
             append_lines(os.path.join(home, LOG), settled)
     except OSError:  # not a shortcut: the answer is whole without it, and the next read settles them again
-        pass
+        log_failure("threadstore.settle")
 
 
 def _lengths(home: str, sids: list[str]) -> list[int]:
@@ -372,7 +364,7 @@ def _before(home: str) -> ThreadStore:
         try:
             _save(home, d)
         except OSError:  # not a shortcut: a full disk. The answer is whole, and the next read makes the file
-            pass
+            log_failure("threadstore.save")
     return d
 
 

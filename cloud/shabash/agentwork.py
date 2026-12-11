@@ -65,15 +65,20 @@ def _write(home: str, rec: Mapping[str, object]) -> None:
         fh.write(json.dumps({**rec, "at": datetime.datetime.now().isoformat(timespec="seconds")}) + "\n")
 
 
-def records(home: str, sid: str) -> list[dict[str, object]]:
-    """This chat's agents' lines, oldest first."""
+def _every(home: str) -> list[dict[str, object]]:
+    """Every chat's agents' lines, oldest first, from one read of agents.jsonl."""
     import bgjobs
 
     try:
         with own.open_text(os.path.join(home, FILE)) as fh:
-            return [m for m in bgjobs.records(fh) if m.get("sid") == sid]
+            return list(bgjobs.records(fh))
     except OSError:  # no agent written down yet
         return []
+
+
+def records(home: str, sid: str, every: list[dict[str, object]] | None = None) -> list[dict[str, object]]:
+    """This chat's agents' lines, oldest first; of every (_every's lines) when the caller has read them."""
+    return [m for m in (_every(home) if every is None else every) if m.get("sid") == sid]
 
 
 def _own_folder(folder: object, agent: object) -> bool:
@@ -301,21 +306,12 @@ def clashes_in(folder: str, work: Left) -> bool:
     return any((blob or path) in wrote for path, blob in brought.items())
 
 
-def _agents_own(home: str) -> set[str]:
-    """Every branch an agent of any chat started on in a folder of its own, from agents.jsonl's start lines: the index
-    links these to threads too (a commit on one links it), so they're never a thread's branch for left(). A branch an
-    agent stopped on isn't one of them: it can be a thread's it switched to (a PR it reviewed)."""
-    import bgjobs
-
-    try:
-        with own.open_text(os.path.join(home, FILE)) as fh:
-            return {
-                str(m["branch"])
-                for m in bgjobs.records(fh)
-                if m.get("event") == "start" and m.get("branch") and on_own(m)
-            }
-    except OSError:  # no agent written down yet
-        return set()
+def _agents_own(every: list[dict[str, object]]) -> set[str]:
+    """Every branch an agent of any chat started on in a folder of its own, from agents.jsonl's start lines (every, as
+    _every read them): the index links these to threads too (a commit on one links it), so they're never a thread's
+    branch for left(). A branch an agent stopped on isn't one of them: it can be a thread's it switched to (a PR it
+    reviewed)."""
+    return {str(m["branch"]) for m in every if m.get("event") == "start" and m.get("branch") and on_own(m)}
 
 
 def left(home: str, sid: str) -> list[Left]:
@@ -332,7 +328,8 @@ def left(home: str, sid: str) -> list[Left]:
     branch is one the index links to a thread that no agent worked on in a folder of its own (_agents_own)."""
     import chat_marks, checklist
 
-    recs = records(home, sid)
+    every = _every(home)  # read once: this chat's lines, and every chat's agents' own branches
+    recs = records(home, sid, every)
     starts = {m["agent"]: m for m in recs if m.get("event") == "start"}
     # the commit it was sent from: its first start's, since a start line written when it's sent again has the head it
     # reached by then as its base
@@ -340,7 +337,7 @@ def left(home: str, sid: str) -> list[Left]:
     for m in recs:
         if m.get("event") == "start" and m["agent"] not in sent_from:
             sent_from[m["agent"]] = m.get("base")
-    agents = _agents_own(home)
+    agents = _agents_own(every)
     # each agent by its last line: a stop is where it finished (an earlier one's uncommitted changes or head say
     # nothing about what it left), a start after it means it's working again
     last = {m.get("agent"): m for m in recs if m.get("event") in ("start", "stop")}

@@ -1,5 +1,6 @@
 """The line events.jsonl gets for each event: when, where, the agent's process and terminal, and how a turn ended
-(its NEEDS YOU line). Part of the prompt hook (session_event.py)."""
+(its NEEDS YOU line); and going.jsonl's line for each send at a turn's end and what the turn after it did
+(note_going). Part of the prompt hook (session_event.py)."""
 
 from __future__ import annotations
 
@@ -99,10 +100,12 @@ def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]
     import subprocess
 
     pid, tty, claude, app, tmux = os.getppid(), None, None, None, False
-    # with surroundings the walk goes up to 20 processes: one `ps -A` (the process list the app already reads, Setup
-    # names it) instead of a `ps -p` per step. Without, it usually stops at the first or second: one `ps -p` each
-    table = _ps_table() if surroundings else None
-    for i in range(20 if surroundings else 5):
+    # with surroundings the walk goes up to 20 processes: two reads of the process list (_ps_table; the list the
+    # app already reads, Setup names it) instead of a `ps -p` per step. Without, it usually stops at the first or
+    # second: one `ps -p` each
+    steps = 20 if surroundings else 5
+    table = _ps_table(pid, steps) if surroundings else None
+    for i in range(steps):
         if table is not None:
             out = _ps_row(table, pid)
         else:
@@ -141,23 +144,45 @@ def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]
     return tty, claude, w
 
 
-def _ps_table() -> dict[bytes, bytes]:
-    """Every process, read once: {pid: the bytes `ps -o ppid=,tty=,comm= -p <pid>` prints for it (ppid, tty, then comm,
-    which may hold spaces)}. Kept as bytes: a row is decoded only when the walk reaches it (_ps_row), as `ps -p` text
-    was, so a name that isn't text elsewhere on the Mac changes nothing. {} when ps can't run: the walk stops at once."""
-    import subprocess
-
-    ps = ["ps", "-A", "-o", "pid=,ppid=,tty=,comm="]
-    try:
-        out = reads.run_process(ps, "chat-tracking", capture_output=True, timeout=2).stdout
-    except (OSError, subprocess.TimeoutExpired):
+def _ps_table(start: int, steps: int) -> dict[bytes, bytes]:
+    """The processes the walk can reach from start, read in two: {pid: the bytes `ps -o ppid=,tty=,comm= -p <pid>`
+    prints for it (ppid, tty, then comm, which may hold spaces)}. First every process's parent alone (`ps -A -o
+    pid=,ppid=`), to find the chain of up to steps processes above start; then the tty and name of that chain only,
+    which ps is slow to look up for every process (about 60 ms of a prompt's hook for 1,000 processes, 17 ms for the
+    parents). The walk reads only these rows, so it steps as one read of every process did. Kept as bytes: a row is
+    decoded only when the walk reaches it (_ps_row), as `ps -p` text was. {} when ps can't run: the walk stops at once."""
+    links = _ps_out(["ps", "-A", "-o", "pid=,ppid="])
+    parent: dict[bytes, bytes] = {}
+    for line in (links or b"").split(b"\n"):
+        pid, _, rest = line.lstrip().partition(b" ")
+        if pid:
+            parent.setdefault(pid, rest.strip())
+    chain: list[bytes] = []
+    pid = str(start).encode()
+    while pid in parent and len(chain) < steps:
+        chain.append(pid)
+        pid = parent[pid]
+        if not pid.isdigit() or int(pid) <= 1:
+            break
+    if not chain:
         return {}
+    out = _ps_out(["ps", "-o", "pid=,ppid=,tty=,comm=", "-p", b",".join(chain).decode()])
     table: dict[bytes, bytes] = {}
-    for line in out.split(b"\n"):
+    for line in (out or b"").split(b"\n"):
         pid, _, rest = line.lstrip().partition(b" ")
         if pid:
             table.setdefault(pid, rest)
     return table
+
+
+def _ps_out(ps: list[str]) -> bytes | None:
+    """What ps printed, or None when it can't run."""
+    import subprocess
+
+    try:
+        return reads.run_process(ps, "chat-tracking", capture_output=True, timeout=2).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def _ps_row(table: dict[bytes, bytes], pid: int) -> list[str]:
@@ -218,7 +243,7 @@ def _turn_end(e: Event) -> dict[str, str]:
     return {}
 
 
-def _record(e: Event, kind: str) -> dict[str, object]:
+def record(e: Event, kind: str) -> dict[str, object]:
     """The line events.jsonl gets for this event: when, where, the agent, what a notification or prompt said, the
     window the session runs in (one ps), and how a turn ended."""
     import datetime
@@ -267,6 +292,18 @@ def _record(e: Event, kind: str) -> dict[str, object]:
     if kind == "Stop":
         rec.update(_turn_end(e))
     return rec
+
+
+def note_going(home: str, sid: str, **k: str) -> None:
+    """One line in ~/.shabash/going.jsonl: a send and what it was for, or what the turn after it did. Counts only,
+    never what was said (Robin, 8 Oct: on for everyone once fewer than about 1 send in 4 does nothing)."""
+    import datetime
+
+    try:
+        with open(os.path.join(home, "going.jsonl"), "a") as fh:
+            fh.write(json.dumps({"at": datetime.datetime.now().isoformat(timespec="seconds"), "sid": sid, **k}) + "\n")
+    except OSError:
+        agentio.trace("session_event going log")
 
 
 def log(home: str, rec: Mapping[str, object]) -> None:

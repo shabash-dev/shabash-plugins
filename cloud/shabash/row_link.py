@@ -51,12 +51,12 @@ def opener(home: str = HOME) -> str:
     return p if isinstance(p, str) and os.path.isabs(p) else "/usr/bin/open"
 
 
-def open_list(sid: str, cwd: str | None, home: str) -> ListFile | None:
-    """This session's thread's list (current's) while it's open: it has a path, isn't put away and its thread isn't
-    parked; else None. A list put away, or a thread parked, has nothing open for a note to send Claude back to."""
+def open_list(cur: Now | None, sid: str, home: str) -> ListFile | None:
+    """This session's thread's list (cur: current's, read once by the caller) while it's open: it has a path, isn't put
+    away and its thread isn't parked; else None. A list put away, or a thread parked, has nothing open for a note to
+    send Claude back to."""
     import parks
 
-    cur = current(sid, cwd, home)
     c = cur["list"] if cur else None
     if not c or not c.get("path") or c.get("archived") or parks.parked(home, sid, cur["thread"] if cur else None):
         return None
@@ -307,12 +307,18 @@ def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
     return "\n".join(lines)
 
 
-if __name__ == "__main__" and "--statusline" in sys.argv[1:]:
+def program_main() -> None:
+    """Claude Code's status line, when started with --statusline: by name (mac/shabash_engine.py) or as a script.
+    Started any other way, it does nothing."""
+    if "--statusline" not in sys.argv[1:]:
+        return
     try:
-        import flags
-
         # Claude Code's settings alone have this line: off, it's empty, and nothing is kept (agentio.answered)
         on = not flags.app_gone() and flags.hooks_on("claude")
         print(statusline(json.load(sys.stdin)) if on else "")
     except Exception:  # a status line never shows a traceback: it goes to hook-errors.log
         agentio.trace("row_link statusline")
+
+
+if __name__ == "__main__":
+    program_main()

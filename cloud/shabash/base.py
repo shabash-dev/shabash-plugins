@@ -1,6 +1,7 @@
 """The smallest pieces Shabash's other modules share, below both reads.py and common.py: where the data folder is,
 whether the test suite is running, the real ~/.shabash a test never writes, the time stamp Shabash writes in its
-files, the line errors.log gets, and a lock that waits a bounded time.
+files, the line errors.log gets, a lock that waits a bounded time, and the two ends every thread and process Shabash
+starts keeps (started, waited).
 
 Standard library only, and nothing of Shabash's: the hooks (plugin/hooks) and the receipt (plugin/scripts) carry a
 byte copy of this file (mac/build.sh), and every hook imports it, so it stays small and imports nothing at start
@@ -13,8 +14,11 @@ import os, re, sys, time
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
-    import datetime, subprocess
-    from typing import IO, Callable, Iterable, Iterator, Mapping
+    import datetime, subprocess, threading, types
+    from typing import IO, Callable, Iterable, Iterator, Mapping, TypeVar, Union
+
+    Th = TypeVar("Th", bound=threading.Thread)
+    Ran = Union["subprocess.CompletedProcess[str]", "subprocess.CompletedProcess[bytes]"]  # a run of either kind
 
 # the compiled app (and its hooks) never takes a SHABASH_* setting from the environment (rule 2); tests and a checkout do
 
@@ -274,6 +278,12 @@ def compaction(d: dict[str, object]) -> bool:
     return d.get("type") == "system" and d.get("subtype") == "compact_boundary"
 
 
+def own_turn(d: Mapping[str, object]) -> bool:
+    """Whether a Claude Code transcript's record is one of the chat's own turns: a user or assistant line, never a
+    subagent's (isSidechain), which ran somewhere else."""
+    return d.get("type") in ("user", "assistant") and not d.get("isSidechain")
+
+
 def json_file(opened: Callable[[], IO[str]]) -> object:
     """The JSON value in the file opened() opens, or None when there's none: no file, one that can't be opened, or one
     that doesn't parse (cut off mid-write, or not JSON). A file that holds JSON null reads the same."""
@@ -310,39 +320,63 @@ TRIM_AT, TRIM_TO = (
     300_000,
 )  # a log cut back as it's written: past the first many bytes, to about its last second
 
+# The line a cut adds at the log's end before it reads the log (cut): the lines before it are the ones it read. No
+# record is this line (each is a JSON object), so every reader skips it as a line it can't parse; one stays in the log
+# only when its cut was stopped, and the next cut takes it out.
+CUT_MARK = b"#cut\n"
+
 
 def append_lines(
     path: str, recs: Iterable[Mapping[str, object]], older: Callable[[bytes, bytes], bytes] | None = None
 ) -> None:
-    """Each record as one line at the end of path, all in one write, which macOS puts whole at the file's end, after
-    whatever another process wrote: nobody waits for a lock, so a hook that hangs holds up no other chat's.
-    older: path is a log cut back as it's written (_trim), and older(the lines a cut drops, those it keeps) gives the
-    dropped lines to keep all the same. Each of its records carries an ID of its own, which tells its line from every
-    other: a line the cut left behind is written again in the file that took its place (_left_behind)."""
+    """Each record as one line at the end of path, all in one write (append). older: path is a log cut back as it's
+    written, past TRIM_AT bytes to about its last TRIM_TO, and older(the lines a cut drops, those it keeps) gives the
+    dropped lines to keep all the same."""
     import json
 
+    append(path, b"".join(json.dumps(dict(r)).encode() + b"\n" for r in recs))
+    if older:
+
+        def keep_last(raw: bytes) -> bytes:
+            at = raw.rfind(b"\n", 0, max(0, len(raw) - TRIM_TO)) + 1
+            return older(raw[:at], raw[at:]) + raw[at:]
+
+        cut(path, keep_last, over=TRIM_AT)
+
+
+def append(path: str, text: bytes, seen: bool = False) -> bytes:
+    """text, whole lines, at the end of path in one write, which macOS puts whole at the file's end, after whatever
+    another process wrote: nobody waits for a lock, so a hook that hangs holds up no other chat's. A cut (cut) that
+    replaced the log without reading text leaves it in the file it replaced: it's written again in the new one
+    (_held). -> when seen, the log through text, in the file that keeps it; else b""."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    lines = [json.dumps(dict(r)).encode() + b"\n" for r in recs]
-    while lines:
+    while True:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
         try:
-            size = os.fstat(fd).st_size
-            cut_short = size and os.pread(fd, 1, size - 1) != b"\n"  # by a full disk: these start a line of their own
-            text = (b"\n" if cut_short else b"") + b"".join(lines)
-            wrote = os.write(fd, text)
-            if wrote != len(text):
-                raise OSError(f"{wrote} of {len(text)} bytes written to {path}")
-            lines = _left_behind(path, fd, lines) if older else []
+            held = _held(path, fd, _write_end(fd, path, text), seen)
         finally:
             os.close(fd)
-    if older:
-        _trim(path, older)
+        if held is not None:
+            return held
 
 
-def _left_behind(path: str, fd: int, lines: list[bytes]) -> list[bytes]:
-    """The lines just written to fd that a cut left out of the log now at path. A cut still being made may have read
-    the log before they were there: taking away its new file stops it (_trim). Then either the log is still the file
-    they're in, or a cut had already replaced it, and they're in the new one or they aren't."""
+def _write_end(fd: int, path: str, text: bytes) -> int:
+    """text in one write at the end of fd's file, path's -> where it ends there. A line cut short before it (by a full
+    disk) leaves text a line of its own."""
+    size = os.fstat(fd).st_size
+    cut_short = size and os.pread(fd, 1, size - 1) != b"\n"
+    data = (b"\n" if cut_short else b"") + text
+    wrote = os.write(fd, data)
+    if wrote != len(data):
+        raise OSError(f"{wrote} of {len(data)} bytes written to {path}")
+    return os.lseek(fd, 0, os.SEEK_CUR)  # O_APPEND left the offset at the end of this write, wherever it went
+
+
+def _held(path: str, fd: int, end: int, seen: bool) -> bytes | None:
+    """Whether what fd's file holds through end is kept in the log at path -> None when it isn't, else (when seen) the
+    log through end. A cut still being made may have read the log before it: taking away its new file stops it (cut).
+    Then either the log is still fd's file, or a cut had already replaced it, and read through end (its mark after end)
+    or not."""
     try:
         os.unlink(path + ".tmp")
     except FileNotFoundError:  # not a shortcut: no cut is being made, the usual case
@@ -350,34 +384,64 @@ def _left_behind(path: str, fd: int, lines: list[bytes]) -> list[bytes]:
     try:
         now = os.stat(path)
     except FileNotFoundError:  # not a shortcut: the log isn't there any more (nothing of Shabash's removes one:
-        # the person, or another program, did), so neither are these lines
-        return []
+        # the person, or another program, did), so neither is anything in it
+        return b""
     if os.path.samestat(now, os.fstat(fd)):
-        return []
-    with open(path, "rb") as fh:
-        kept = fh.read()
-    return [x for x in lines if x not in kept]
+        return os.pread(fd, end, 0) if seen else b""
+    raw = os.pread(fd, os.fstat(fd).st_size, 0)
+    mark = raw.rfind(b"\n" + CUT_MARK)  # the cut that replaced it: the last to read it (one at a time)
+    if mark < 0 or end > mark + 1:
+        return None
+    return raw[:end] if seen else b""
 
 
-def _trim(path: str, older: Callable[[bytes, bytes], bytes]) -> None:
-    """The log at path past TRIM_AT bytes cut to about its last TRIM_TO, with what older keeps of the rest first. One
-    cut at a time: while another process is making one, or hangs making one, this leaves it to a later line's. The new
-    file is there before the log is read, so any line written after the read finds it and takes it away
-    (_left_behind), and the cut is left to a later line's."""
+def log_lines(raw: bytes) -> Iterator[bytes]:
+    """Each whole line of a log's bytes, its newline kept, in order: a line cut short at the end (still being written)
+    and a cut's mark (CUT_MARK, no part of the log) left out. How every reader of a log a cut makes sees its lines."""
+    for x in raw.split(b"\n")[:-1]:
+        if x + b"\n" != CUT_MARK:
+            yield x + b"\n"
+
+
+def cut(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: str | None = None) -> bool:
+    """The log at path replaced by rewrite(its lines), when it's past over bytes, one cut at a time: while another
+    process is making one, or hangs making one, this leaves it to a later call -> whether it was replaced. The new file
+    is there before the mark that says what was read (CUT_MARK), so a line written after the mark finds it and takes
+    it away (_held): the cut is left to a later call, and the line stays. Written whole beside the log and renamed over
+    it, so a reader sees the log before or after, never part of either. A writer that locks the log itself (an older
+    build's) waits from the mark to the rename. said: a cut left to a later call is written to
+    errors.log under it (log_failure), so one put off again and again can be seen there."""
     import fcntl
 
     try:
-        if os.path.getsize(path) <= TRIM_AT:
-            return
+        if os.path.getsize(path) <= over:
+            return False
+    except FileNotFoundError:  # not a shortcut: the log isn't there any more (nothing of Shabash's removes one: the
+        return False  # person, or another program, did), so there's nothing to cut
+    try:
         with open(path + ".lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with open(path + ".tmp", "wb") as out, open(path, "rb") as fh:
-                raw = fh.read()
-                cut = raw.rfind(b"\n", 0, max(0, len(raw) - TRIM_TO)) + 1
-                out.write(older(raw[:cut], raw[cut:]) + raw[cut:])
-            os.replace(path + ".tmp", path)
-    except OSError:  # not a shortcut: the line is written. Another's cut is being made, a line stopped this one, or the
-        return  # disk is full: the log is whole as it is, and a later line's cut comes
+            fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            try:
+                # builds before 9 Dec wrote the read record under the log's own flock, and a hook of one can still be
+                # running as the app is updated: held from the mark to the rename, it waits for the new file and writes
+                # its line there. This build's writers take no lock, so it holds none of them up
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not os.path.samestat(os.fstat(fd), os.stat(path)):
+                    raise InterruptedError(f"{path} was replaced as its cut began")  # by such a build's compaction
+                with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+                    raw = os.pread(fd, _write_end(fd, path, CUT_MARK), 0)
+                    out.write(rewrite(b"".join(log_lines(raw))))
+                    out.flush()
+                    os.fsync(out.fileno())  # its bytes on disk before its name is the log's
+                os.replace(path + ".tmp", path)
+                return True
+            finally:
+                os.close(fd)  # and its flock, once the new file is the log
+    except OSError:  # not a shortcut: the log is whole as it is. Another's cut is being made, a line stopped this one,
+        if said:  # or the disk is full: a later call's cut comes
+            log_failure(said)
+        return False
 
 
 # the files (device, inode) a wait past its limit is still parked on, in this process: at most one each
@@ -425,11 +489,7 @@ def lock_within(fd: int, seconds: float) -> bool:
             os.close(mine)
             done.set()
 
-    try:
-        threading.Thread(target=take, daemon=True, name="lock_within").start()
-    except BaseException:
-        os.close(mine)
-        raise
+    started(threading.Thread(target=take, daemon=True, name="lock_within"), lambda: os.close(mine))
     # timer: L the caller's limit beside the holder letting go
     done.wait(seconds)
     with turn:
@@ -437,6 +497,104 @@ def lock_within(fd: int, seconds: float) -> bool:
         if state["late"]:
             _LATE[key] = True
         return state["held"]
+
+
+def started(thread: Th, undo: Callable[[], object] | None = None) -> Th:
+    """thread (or threading.Timer) started, and given back. When it can't start (RuntimeError: the process is at its
+    thread limit), undo runs first and the error goes on to the caller: whatever was set for the thread to end (a
+    running flag, a held lock, a process it was to follow) never stays as if it ran. The caller sets that state before
+    calling, where no other thread can see it before the start (under its lock), or after this returns."""
+    try:
+        thread.start()
+    except BaseException:
+        if undo is not None:
+            undo()
+        raise
+    return thread
+
+
+class waited:
+    """A started process, used as `with waited(p) as p:` (p from own.popen, reads.start_process): at the block's end,
+    on every path, its pipes are closed and it is waited for (Popen's own with), and when the block raises it is killed
+    first, as subprocess.run does, so a step whose output handling fails is never left running or unreaped."""
+
+    def __init__(self, p: subprocess.Popen[str]) -> None:
+        self.p = p
+
+    def __enter__(self) -> subprocess.Popen[str]:
+        return self.p
+
+    def __exit__(
+        self, kind: type[BaseException] | None, err: BaseException | None, tb: types.TracebackType | None
+    ) -> None:
+        if kind is not None:
+            kill(self.p)
+        self.p.__exit__(kind, err, tb)
+
+
+def stopped(p: subprocess.Popen[str]) -> None:
+    """A started process ended now: killed (kill), its pipes closed and waited for (waited's end, on a raise)."""
+    kill(p)
+    with waited(p):
+        pass
+
+
+def kill(p: subprocess.Popen[str] | subprocess.Popen[bytes]) -> None:
+    """p killed, and with it every program it started in turn when p leads a process group of its own (started with
+    start_new_session): Popen.kill reaches only p, so a program p started (an agent's tool, a compressor) would keep
+    running and keep p's output open (Python's subprocess docs; os.killpg). Every kill of a started process comes
+    here. A p that already ended has no group to reach: it's killed as Popen.kill does, which does nothing then."""
+    import signal
+
+    try:
+        if os.getpgid(p.pid) == p.pid:
+            os.killpg(p.pid, signal.SIGKILL)
+            return
+    except OSError:  # gone already (ProcessLookupError): no group left to reach
+        if p.poll() is not None:
+            return
+    p.kill()
+
+
+def run_grouped(
+    argv: list[str],
+    *,
+    timeout: float | None = None,
+    input: str | bytes | None = None,
+    capture_output: bool = False,
+    cwd: str | None = None,
+    env: Mapping[str, str] | None = None,
+    stdin: int | None = None,
+    umask: int = -1,
+    text: bool = False,
+    errors: str | None = None,
+) -> Ran:
+    """subprocess.run(argv, ...) for a run with no terminal to ask at, in a session of its own (start_new_session),
+    so when its time runs out, or the wait for it raises, every program it started goes with it (kill):
+    subprocess.run kills only the program it started. Raises TimeoutExpired as subprocess.run does. reads.run_process
+    and own's runs come here for a run given start_new_session."""
+    import subprocess
+
+    out_to = subprocess.PIPE if capture_output else None
+    with subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE if input is not None else stdin,
+        stdout=out_to,
+        stderr=out_to,
+        cwd=cwd,
+        env=env,
+        umask=umask,
+        text=text,
+        errors=errors,
+        start_new_session=True,
+    ) as p:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except BaseException:
+            kill(p)
+            p.wait()
+            raise
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
 def log_failure(where: str) -> None:

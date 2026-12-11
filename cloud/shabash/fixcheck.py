@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import os, re
 
-import base, levers, own  # waiting for a lock; the product's counts; what this looks at, reads and runs, and why (copies of the engine's)
+import base, levers, own  # one line at a log's end; the product's counts; what this looks at, reads and runs, and why (copies of the engine's)
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -123,8 +123,10 @@ def note_due(home: str, sid: str, task: str) -> bool:
         with own.open_text(p) as fh:
             if fh.read() == task:
                 return False
-    except OSError:  # never noted in this session: the usual case
+    except FileNotFoundError:  # never noted in this session: the usual case
         pass
+    except OSError:
+        base.log_failure("fixcheck.note_due")  # anything else is a failure, said; the same fallback follows
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w") as fh:
         fh.write(task)
@@ -205,64 +207,87 @@ def _read(path: str) -> list[str]:
     return lines
 
 
+# a chat's marks of one kind: <kind>/<session>.jsonl, a line with all of them for each change (change); the file
+# <kind>/<session> holds the marks an older Shabash wrote whole (until 9 Dec), read until the log's first change
+LOG = ".jsonl"
+
+
 def marks(home: str, kind: str, sid: str) -> list[str]:
     """The keys a note of this kind already went out for in this session (once)."""
     try:
-        return _read(os.path.join(home, kind, sid))
+        p = os.path.join(home, kind, sid)
+        return _replayed(p, _log(p))[0]
     except OSError:  # nothing of this kind said in this session yet: the usual case
         return []
 
 
 def once(home: str, kind: str, sid: str, key: str) -> bool:
     """Whether a note of this kind goes out for key (a list, a task) in this session: once each, so it's read, not
-    tuned out. Marks it in ~/.shabash/<kind>/<session> when it does."""
+    tuned out. Marks it in ~/.shabash/<kind>/<session>.jsonl when it does."""
     return change(home, kind, sid, lambda was: was if key in was else [*was, key])
 
 
 def change(home: str, kind: str, sid: str, made: Callable[[list[str]], list[str]]) -> bool:
-    """This session's marks of this kind made into what made gives for them, and whether that changed any. One hook at a
-    time, by a lock on the kind's folder, from the read to the write, so no mark another hook adds meanwhile is lost;
-    and written whole beside the file, then renamed over it, so a hook stopped partway leaves the marks as they were.
-    A lock still held after levers.MARKS_LOCK_WAIT_SECONDS is a stopped hook's: the marks are written without it, so
-    this hook's note still goes out. A mark another hook writes at that moment can be lost. For most kinds that only
-    means its note is said again. For the rules a chat was told (standing_rules.GIVEN) it can mean more:
-    - a lost "told" mark: a rule turned off before it's said again isn't taken back, so the chat still follows it;
-    - a lost due_again: the rules aren't repeated in full after a resume or a rewind;
-    - a lost "taken back" mark: the rule is taken back twice.
-    A file that's there and can't be read raises: it's never written over as if it were empty."""
-    folder = os.path.join(home, kind)
-    p = os.path.join(folder, sid)
+    """This session's marks of this kind made into what made gives for them, and whether that changed any. The change
+    is one line at the end of the session's log (base.append: no hook waits for another, so one that hangs holds up
+    none) with all the marks after it and the hash of the log it was made from, as git updates a ref only from the
+    value it names (git update-ref <new> <old>). A line that lands after one it didn't read counts for nothing
+    (_replayed), and its change is made again from the marks as they are then: made always gives for the marks as
+    they are, and of two hooks marking the same key at once, one hears it changed. A file that's there and can't be
+    read raises: it's never written over as if it were empty."""
+    import json
 
-    def both() -> tuple[list[str], list[str]]:
-        try:
-            was = [k for k in dict.fromkeys(_read(p)) if k]
-        except FileNotFoundError:
-            was = []  # nothing of this kind said in this session yet
-        return was, list(dict.fromkeys(made(was)))
+    p = os.path.join(home, kind, sid)
+    while True:
+        was, _, after = _replayed(p, _log(p))
+        now = list(dict.fromkeys(made(was)))
+        if now == was:
+            return False  # the usual case: nothing to write
+        seen = base.append(p + LOG, json.dumps({"after": after, "set": now}).encode() + b"\n", seen=True)
+        if _replayed(p, seen)[1]:
+            break
+    if len(seen) > levers.MARKS_LOG_BYTES_MAX:  # one line for the log, made from the log it replaces
+        base.cut(p + LOG, lambda raw: json.dumps({"set": _replayed(p, raw)[0]}).encode() + b"\n")
+    return True
 
-    was, now = both()
-    if now == was:
-        return False  # the usual case: nothing to write, so no lock
-    os.makedirs(folder, exist_ok=True)
-    lock = own.os_open(folder, os.O_RDONLY | os.O_DIRECTORY)
+
+def _log(p: str) -> bytes:
     try:
-        base.lock_within(lock, levers.MARKS_LOCK_WAIT_SECONDS)  # held or not, the marks are written
-        was, now = both()  # as they are now it's this hook's turn
-        if now != was:
-            tmp = f"{p}.{os.getpid()}.tmp"
-            with own.open(tmp, "w") as fh:
-                fh.write("".join(k + "\n" for k in now))
-            os.replace(tmp, p)
-        return now != was
-    finally:
-        os.close(lock)
+        with own.open_bytes(p + LOG) as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return b""  # nothing changed in this session since 9 Dec
+
+
+def _replayed(p: str, log: bytes) -> tuple[list[str], bool, str]:
+    """The marks after log's whole lines, whether its last line counted, and the hash its next line is made after. A
+    change counts when it was made from the log as it is before it (after), or by a cut, which reads the whole log
+    (base.cut): one made from marks another changed meanwhile counts for nothing, in this file or one a cut made. A
+    cut's mark is no part of the log (base.log_lines): the cut reads past it and takes it out. Until a change counts,
+    the marks are the ones an older Shabash wrote (p)."""
+    import hashlib
+
+    out: list[str] | None = None
+    counted, h = False, hashlib.sha256()
+    for line in base.log_lines(log):
+        op = base.json_object(line)
+        counted = op is not None and op.get("after", h.hexdigest()) == h.hexdigest()
+        if op is not None and counted:
+            out = base.texts(op.get("set"))
+        h.update(line)
+    if out is None:
+        try:
+            out = [k for k in dict.fromkeys(_read(p)) if k]
+        except FileNotFoundError:
+            out = []  # a session started since 9 Dec, or with nothing of this kind said yet
+    return out, counted, h.hexdigest()
 
 
 def _code(s: str) -> str:
     return "`" + s.replace("`", "'")[:160] + "`"
 
 
-def _tool_input(e: Event) -> dict[str, object]:
+def tool_input(e: Event) -> dict[str, object]:
     """The tool call's input, {} when the event has none."""
     inp = e.get("tool_input")
     return inp if isinstance(inp, dict) else {}
@@ -301,7 +326,7 @@ WAIT_LOOP = re.compile(r"\b(while|until)\b.*?\bdo\b.*?\bsleep\b|\bwatch\s+-n\b",
 def waits(e: Event) -> str | None:
     """The command of a wait this tool call started in the background: a background Bash command, or a Monitor watch,
     that loops until something is true. None for anything else."""
-    inp = _tool_input(e)
+    inp = tool_input(e)
     cmd = str(inp.get("command") or "")
     tool = e.get("tool_name")
     background = tool == "Monitor" or (tool == "Bash" and bool(inp.get("run_in_background")))
@@ -334,8 +359,10 @@ def on_wait(yes: Yes, e: Event, home: str, sid: str) -> str | None:
         with own.open_text(p) as fh:
             if key in fh.read().split():
                 return None
-    except OSError:  # no wait asked about in this session yet: the usual case
+    except FileNotFoundError:  # no wait asked about in this session yet: the usual case
         pass
+    except OSError:
+        base.log_failure("fixcheck.on_wait")  # anything else is a failure, said; the same fallback follows
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "a") as fh:
         fh.write(key + "\n")

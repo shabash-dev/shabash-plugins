@@ -25,9 +25,9 @@ def list_end(
     steps and what's told go only where the person's setup ends lists with a step (last_step isn't ""); the lines never
     crossed go wherever repo rules are on, a safety line never hanging on how a list ends (the review of #995). tid: the
     thread the list is for (merges_own)."""
-    import repo_rules, rulebook
+    import repo_rules, repotop
 
-    if not rulebook.due().rule("R-repo-ships"):  # off until the person turns Repo rules on
+    if not repotop.due().rule("R-repo-ships"):  # off until the person turns Repo rules on
         return [], [], []
     try:
         tail = repo_rules.tail_at(w[1], cwd)
@@ -356,16 +356,16 @@ def may_pull(p: Project, root: str | None, lv: str | None) -> bool | None:
         return True
 
 
-def keep_up(cwd: str | None, home: str) -> Said | None:
-    """keep_current's rule said at one of its own moments (gitwho.keep_current_now): on a branch, where the git
-    standard is on, Claude does git (not "hand") and Claude Code lets it fetch and merge (may_pull is True; None, a
-    repo with no GitHub, has nothing to fetch). Else None: the note on the chat's first message said what's true there."""
-    w = chat_place.where(cwd, home)
+def keep_up(w: Place | None) -> Said | None:
+    """keep_current's rule said at one of its own moments (gitwho.keep_current_now) in w, the chat's place
+    (chat_place.where): on a branch, where the git standard is on, Claude does git (not "hand") and Claude Code lets it
+    fetch and merge (may_pull is True; None, a repo with no GitHub, has nothing to fetch). Else None: the note on the
+    chat's first message said what's true there."""
     if not w or w[3] or not w[2]:
         return None
-    import checklist, gitwho, rulebook
+    import checklist, gitwho, repotop
 
-    yes, who = rulebook.due().rule("R-branch-current"), who_level(w[1])
+    yes, who = repotop.due().rule("R-branch-current"), who_level(w[1])
     if not yes or who == "hand" or may_pull(w[0], w[1], who) is not True:
         return None
 

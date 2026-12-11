@@ -30,7 +30,7 @@ in it costs one string test."""
 
 from __future__ import annotations
 
-import os, re, subprocess, threading
+import base, os, re, subprocess, threading
 from functools import partial
 
 TYPE_CHECKING = False  # typing is for the type checker only: this runs on every merge Claude makes
@@ -182,7 +182,8 @@ def named_in(repo: str | None, runs: Iterable[str | None], github: OnGitHub) -> 
 
 def outside(command: str, cwd: str | None, github: OnGitHub) -> list[tuple[str, str]]:
     """(the merge alone, a folder whose blocks hold it) for each `gh pr merge` in a command that names a
-    ticked repo on GitHub and runs outside it (named_in), or may: by a GH_REPO that may not be the one it gets."""
+    ticked repo on GitHub and runs outside it (named_in), or may: by a GH_REPO that may not be the one it gets, or by a
+    variable the line writes the repo into (ghsteps.spellings)."""
     import shlex
 
     out: list[tuple[str, str]] = []
@@ -191,7 +192,11 @@ def outside(command: str, cwd: str | None, github: OnGitHub) -> list[tuple[str, 
         for each in repos or [""] if words[0] == "merge" else []:
             alone = [f"--repo={each}" if each and w == f"--repo={ghsteps.ANY_REPO}" else w for w in words]
             pick, repo, _, _ = _arguments(alone)
-            out += [(f"gh pr {shlex.join(alone)}", f) for f in named_in(repo_named(pick + repo), runs, github)]
+            said = "\n".join(pick + repo)  # the words that name its repo, one a line
+            names = github.names() if "$" in said else ()  # asked only where a variable may spell one
+            for spelled in ghsteps.spellings(said, command, names, "--repo={}"):
+                there = named_in(repo_named(spelled.split("\n") if spelled else []), runs, github)
+                out += [(f"gh pr {shlex.join(alone)}", f) for f in there]
     return list(dict.fromkeys(out))
 
 
@@ -384,7 +389,7 @@ def checks(
     # the required ones and all of them at once, so a repo without required checks costs one wait, not two
     both = [threading.Thread(target=read, args=(i, extra)) for i, extra in enumerate((["--required"], []))]
     for th in both:
-        th.start()
+        base.started(th)
     for th in both:
         th.join()
     if problem:
@@ -518,7 +523,7 @@ def _beside(
 
     runs = [threading.Thread(target=run, args=(i, what, f)) for i, (what, f) in enumerate(side)]
     for th in runs:
-        th.start()
+        base.started(th)
 
     def answer() -> tuple[str, Said, str] | None:
         for th in runs:

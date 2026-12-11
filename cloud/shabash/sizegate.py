@@ -39,7 +39,7 @@ REASON_LINE = "Over the size: <why this work can't be split>"
 
 def held(e: Event, home: str) -> Said | None:
     """Why this `gh pr create` is refused for its size, or None."""
-    import chat_place, checklist, gates, repotop, rulebook, threadgate, tool_call
+    import chat_place, checklist, gates, repotop, threadgate, tool_call
 
     cwd = e.get("cwd")
     cmd = tool_call.command(e)
@@ -51,7 +51,7 @@ def held(e: Event, home: str) -> Said | None:
         w = chat_place.repo_at(d, home) if d else None
         if not d or not w:
             continue  # a folder in a variable, or one Shabash doesn't know
-        due = rulebook.due(w[1])
+        due = repotop.due(w[1])
         size, current = due.rule("R-pr-size"), due.rule("R-pr-base-current")
         if not size:
             continue

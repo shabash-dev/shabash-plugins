@@ -56,7 +56,7 @@ COMMIT_CMD = _git("commit")
 PUSH_CMD = _git("push")  # `git push`: sends a branch to the remote
 _PUSH_SENDS_NONE = {"--delete", "-d", "--tags", "--all", "--mirror", "--branches"}  # no one branch's commit
 # git push's options that take the next word as their value (`-o ci.skip`): neither is a refspec
-_PUSH_VALUED = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+PUSH_VALUED = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 UNREAD = "unread"  # pushed(): a refspec the shell makes ($VAR, $(...), backticks): which branch went can't be read
 
 
@@ -89,7 +89,7 @@ def pushed(cmd: str, m: re.Match[str]) -> list[tuple[str, str]] | str | None:
     for w in words:
         if value:
             value = False
-        elif w in _PUSH_VALUED:
+        elif w in PUSH_VALUED:
             value, remote = True, remote and w != "--repo"
         elif w.startswith("--repo="):
             remote = False

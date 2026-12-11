@@ -584,7 +584,7 @@ def branch_made(home: str, sid: str, e: Event) -> None:
     tasks = chat_marks.session_tasks(home, sid) if made and sid else []
     w = (
         chat_place.place_or_copy(made[0], e.get("cwd"), home)
-        if made and tasks and chat_place._is_folder(made[0])
+        if made and tasks and chat_place.is_folder(made[0])
         else None
     )
     if made and w and w[2] == made[1]:  # the folder is on the branch the command named: git made it

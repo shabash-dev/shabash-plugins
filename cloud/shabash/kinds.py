@@ -145,7 +145,7 @@ HELPER_STATES = (
     "agent_left",
 )
 # the hook entries this build has that an install from before was never shown, by agent, each (its event, its
-# script): one goes in only when Add these or Update, which show it, is pressed, never at a launch (rule 8;
+# script): one goes in only when Add these or Update, which show it, is pressed, never at a launch (rule 7;
 # hooks._entry_waits). Until then Settings says what Update adds (HELPER_STATES' "fail_hook")
 ENTRIES_PRESSED: dict[str, tuple[tuple[str, str], ...]] = {
     "claude": (("PostToolUseFailure", "session_event.py"),),
@@ -592,6 +592,15 @@ CHECK_WAYS: tuple[CheckWay, ...] = ("test", "ci", "command")
 ASK_STATES: tuple[AskState, ...] = ("todo", "progress", "done", "rerun", "closed")
 # a check by its last result: rerun is a result older than its ask's last commit, or a pass with uncommitted changes
 CHECK_STATES: tuple[CheckState, ...] = ("todo", "passed", "failed", "rerun", "closed")
+# a check on a PR's receipt (receipt.receipt): ran after the branch's last change; ran, then the code changed; no run found;
+# or no run found and not every agent's history read
+RECEIPT_STATES: tuple[ReceiptState, ...] = ("ran", "changed", "missing", "unknown")
+# how a receipt knows a check ran: the agent's history ran its prompt, the agent said so ("Checks done:"), or a mark on
+# the PR (receipt.runs_marked) says it was run or marked
+RECEIPT_HOWS: tuple[ReceiptHow, ...] = ("history", "said", "run", "mark")
+# what a line of the reads log did (reasons.KINDS has each one's words; one per function of reads.py's that makes it):
+# looked for by name, read a file, read a folder's files, ran a program, checked a folder is ticked, listed a folder
+READ_KINDS: tuple[ReadKind, ...] = ("look", "read", "folder", "run", "gate", "list")
 # what a decision that closes an ask or a check says of it
 DECISION_RESULTS: tuple[StepResult, ...] = ("Answered", "Not a bug", "Not doing")
 # what a plan's reader made of it (planread.said): every open ask restated and nothing named, something named it
@@ -671,6 +680,9 @@ SETS = {
     "CheckWay": CHECK_WAYS,
     "AskState": ASK_STATES,
     "CheckState": CHECK_STATES,
+    "ReceiptState": RECEIPT_STATES,
+    "ReceiptHow": RECEIPT_HOWS,
+    "ReadKind": READ_KINDS,
     "ReadResult": READ_RESULTS,
     "ReadWhy": READ_WHYS,
     "PlanPart": PLAN_PARTS,
@@ -732,6 +744,9 @@ if TYPE_CHECKING:
     CheckWay = Literal["test", "ci", "command"]
     AskState = Literal["todo", "progress", "done", "rerun", "closed"]
     CheckState = Literal["todo", "passed", "failed", "rerun", "closed"]
+    ReceiptState = Literal["ran", "changed", "missing", "unknown"]
+    ReceiptHow = Literal["history", "said", "run", "mark"]
+    ReadKind = Literal["look", "read", "folder", "run", "gate", "list"]
     ReadResult = Literal["clear", "unclear", "none"]
     ReadWhy = Literal["restate", "word"]
     PlanPart = Literal["design", "focus", "cause", "fix", "testing"]

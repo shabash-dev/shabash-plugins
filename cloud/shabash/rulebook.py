@@ -20,8 +20,8 @@ should not be instructing my agents to have PR size limits?"). Rule.control name
   pick:merges   a merge is the person's in the repo (blocks.person_merges)
   always        nothing turns it off
 
-  due(folder).rule(id)    the rule's Yes where its control is on for the repo folder is in, else None
-  Due(choices).rule(id)   the same from the repo's choices (repochoices.get), for the engine
+  Due(choices).rule(id)   the rule's Yes where its control is on in the repo's choices (repochoices.get), else None;
+                          the hooks ask repotop.due(folder), the Due of the repo a folder is in
   always(id)              the Yes of a rule nothing turns off; raises for one with a control
   Yes.tell, Yes.refuse    its words to the agent (a Said): only a Yes makes them
 
@@ -264,12 +264,48 @@ def holds() -> tuple[tuple[tuple[str, ...], str, str], ...]:
     return tuple((tuple(ids.split()), "" if needs == "-" else needs, words) for ids, needs, words in cut)
 
 
+# The rules a cloud session's hook (cloud/cloud_hook.mjs) holds or says: the holds it tells (its HOLDS, this file's
+# HOLDS lines for these rules) and its notes and sends (its RULE_LEVELS and the prompt note). The rest need what the
+# cloud doesn't have: a thread record, which only the Mac keeps (own-branch, right-base, thread-order, an agent's push;
+# none is sent to the cloud), the Mac's own files (a repo's rules, PR receipts: choices' cloud "none"), or a step only
+# the Mac's hooks take (Plan before coding's stop, Auto-continue's other sends). tests/test_cloud_hook.py holds the hook
+# to it
+CLOUD = frozenset(
+    """
+R-who-does-git R-merge-choices R-push-merges R-commit-checks R-main-checks E11 R-force-push R-rebase-pushed
+R-bring-in-choice R-merge-checks R-merge-admin R-merge-routes R-merge-person R-new-shortcuts R-pr-size R-pr-base-current
+R-pr-review R-name-task R-git-reminders R-keep-going R-compact-keeps R-cloud-list
+""".split()
+)
+# each cloud a person can set up in Setup, by its agent (agents.py's cloud names it): Claude's, and the person's own
+# servers, run the whole hook; Cursor's and Copilot's cloud agents run its holds alone, with no note or send at a
+# prompt or a stop (cloud_hook.main's agent); Codex Cloud runs no hooks at all
+CLOUD_RUNS: dict[str, tuple[str, ...]] = {
+    "claude": ("holds", "notes"),
+    "server": ("holds", "notes"),
+    "cursor": ("holds",),
+    "copilot": ("holds",),
+    "codex": (),
+}
+
+
+def in_cloud(id: str, place: str) -> bool:
+    """Whether rule id holds, or is said, in a session in the cloud place (CLOUD_RUNS' key): one CLOUD has, of the kind
+    the place's hook runs, for its agent (a server runs Claude Code's hook)."""
+    r = next((r for r in every() if r.id == id), None)
+    if r is None or id not in CLOUD:
+        return False
+    agent = "claude" if place == "server" else place
+    return ("holds" if r.held_by else "notes") in CLOUD_RUNS[place] and agent in r.agents
+
+
 # The standards (standards/*.md), by id; their words live in the guide's pages (standards_text.PAGES). review.md's
 # rules (E37 to E46) bind the reviewer agent; the rest are said when the plan is written or the work touches them.
 _STD = {
     "P1": "E2 E7 E9 E10 E12 E15 E21 E23 E37 E38 E39 E40 E41 E42 E43 E44 E45 E46 E53 E54 E58",
     "P2": "E1 E3 E4 E5 E6 E8 E13 E14 E16 E17 E18 E19 E20 E22 E24 E25 E26 E27 E28 E29 E30 E31 E32 E33 E34 E35 E36 "
-    "E47 E48 E49 E50 E51 E52 E55 E56 E57",
+    "E47 E48 E49 E50 E51 E52 E55 E56 E57 "
+    "E59 E60 E61 E62 E63 E64 E65 E66 E67 E68 E69 E70 E71 E72 E73 E74 E75",
 }
 _REVIEW = {f"E{n}" for n in range(37, 47)}
 
@@ -388,17 +424,9 @@ class Due:
         raise ValueError(f"no control {control}")
 
 
-def due(*folders: object) -> Due:
-    """Due for the repos these folders are in (repotop.choices: the main checkout's choices, whichever checkout each
-    is), as the hooks ask; a folder in no repo the person ticked has no block."""
-    import repotop  # the hooks' own: only they ask
-
-    return Due(*(repotop.choices(str(f or "")) for f in folders))
-
-
 def always(id: str) -> Yes:
-    """The Yes of a rule nothing turns off; ValueError for one that has a control, which due() asks."""
+    """The Yes of a rule nothing turns off; ValueError for one that has a control, which Due asks."""
     rule = BY_ID[id]
     if rule.control != (ALWAYS,):
-        raise ValueError(f"{id} is on only with {' or '.join(rule.control)}: ask due()")
+        raise ValueError(f"{id} is on only with {' or '.join(rule.control)}: ask repotop.due() or Due")
     return Yes(rule)

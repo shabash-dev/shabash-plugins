@@ -5,7 +5,7 @@ the prompt hook (session_event.py)."""
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, chatfolders, flags, own, reads, threadid, gitplace  # the hooks' shared modules, most of them copies of the engine's
+import agentio, base, chatfolders, flags, own, reads, threadid, gitplace  # the hooks' shared modules, most of them copies of the engine's
 import chat_marks, tool_call, whose_chat  # the prompt hook's other parts (session_event.py)
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -39,7 +39,7 @@ def where(cwd: str | None, home: str, projects: list[Project] | None = None, cop
         return None
     root, branch = got
     try:
-        projects = _projects(home) if projects is None else projects
+        projects = data_projects(home) if projects is None else projects
     except (OSError, ValueError):  # no data.json yet, or mid-write: not a folder Shabash knows yet
         return None
     if root:
@@ -73,30 +73,33 @@ def in_git(w: Place) -> bool:
     return w[2] is not None or not gitplace.outside(w[1], "chat-tracking")
 
 
-def has_changes(w: Place) -> bool:
-    """Whether the chat's place has work for git to carry: it is in a repo (in_git) and that repo has uncommitted
-    changes, commits no remote has, or a branch ahead of the default branch on origin. A send names a commit, push or
-    PR only then (Robin, 4 Dec: a cloud session in a folder with no repo, and nothing changed, was asked to commit, push
-    and open a PR). False where git gives no answer: nothing is asked of work no one can see."""
+def has_changes(w: Place, cwd: str) -> bool:
+    """Whether the chat's place has work for git to carry: it is in a repo (in_git) and the chat's own checkout has
+    uncommitted changes, commits no remote has, or a branch ahead of the default branch on origin. A send names a
+    commit, push or PR only then (Robin, 4 Dec: a cloud session in a folder with no repo, and nothing changed, was
+    asked to commit, push and open a PR). False where git gives no answer: nothing is asked of work no one can see.
+    cwd: the folder the chat works in (the event's, kept by session in chat_cwd), where where() gave w. git runs
+    there, never in the repo's folder (w[1]): in a work copy of its own, that folder has another status and HEAD (11
+    Dec: a chat in a worktree was asked about git by the main folder's)."""
     if not in_git(w):
         return False
     import subprocess
 
     def g(*a: str) -> str:
         try:
-            r = reads.run_captured([flags.program("git"), "-C", w[1], *a], "chat-tracking", timeout=3)
+            r = reads.run_captured([flags.program("git"), "-C", cwd, *a], "chat-tracking", timeout=3)
         except (OSError, subprocess.TimeoutExpired):
             return ""
         return r.stdout.strip() if r.returncode == 0 else ""
 
     if g("status", "--porcelain", "--untracked-files=normal"):
         return True
-    if g("rev-list", "--count", "HEAD", "--not", "--remotes") not in ("", "0"):
-        return True
+    # either count past 0 says yes, so the one a feature branch usually has (ahead of the default branch) is asked
+    # first, and the other only when it says no: one git fewer, the same answer
     default = default_of(w[0])
-    return bool(
-        default and w[2] and w[2] != default and g("rev-list", "--count", f"origin/{default}..HEAD") not in ("", "0")
-    )
+    if default and w[2] and w[2] != default and g("rev-list", "--count", f"origin/{default}..HEAD") not in ("", "0"):
+        return True
+    return g("rev-list", "--count", "HEAD", "--not", "--remotes") not in ("", "0")
 
 
 def _root_branch(cwd: str) -> tuple[str | None, str | None] | None:
@@ -141,7 +144,7 @@ def repo_at(folder: str | None, home: str) -> Place | None:
     data.json may have merged into another name (an alias), so a hold acts on nothing for that call rather than on a
     guessed place (PR #1392's review)."""
     try:
-        projects: list[Project] | None = _projects(home)  # read once: where() and the fallback go by the same read
+        projects: list[Project] | None = data_projects(home)  # read once: where() and the fallback go by the same read
     except (OSError, ValueError):  # no data.json yet, or mid-write: where() alone, and no fallback for this call
         projects = None
     w = where(folder, home, projects, copies=True)
@@ -151,7 +154,7 @@ def repo_at(folder: str | None, home: str) -> Place | None:
     if not got or not got[0]:
         return None
     root, branch = got
-    r = next((r for r in _places_repos(home) if os.path.realpath(r["path"]) == root), None)
+    r = next((r for r in places_repos(home) if os.path.realpath(r["path"]) == root), None)
     return _ticked_place(r, branch) if r else None
 
 
@@ -165,20 +168,50 @@ class OnGitHub:
 
     def __init__(self, home: str, began: float) -> None:
         self.home, self.until = home, began + REMOTE_SECONDS
-        self._origins: dict[str, str | None] = {}
+        self._asked: dict[str, str | None] = {}
+        self._forks: dict[str, object] | None = None
+        self._now: dict[str, str] | None = None
 
     def folders(self, repo: str) -> list[str]:
         """The ticked folders, of those data.json and places.json name, whose PRs go to this repo (owner/name, in any
-        letter case): a merge that names it is held by their blocks wherever it's run (mergegate.named_in)."""
+        letter case, by any name a merge reaches it by: _is): a merge that names it is held by their blocks wherever
+        it's run (mergegate.named_in)."""
+        return [f for f, at in self._kept().items() if self._is(f, at or self._pr_repo(f), repo)]
+
+    def _is(self, folder: str, mine: str | None, repo: str) -> bool:
+        """Whether repo is mine, the repo folder's PRs go to, by its name or one GitHub gave the same repo (Robin, 9 Dec:
+        yes to keeping the repo id for renames): its names as the last Refresh kept them (ghrepo.known_as), so a
+        merge by its name now or an old one is held, but not by a name it got since, nor by an old one a ticked folder's
+        repo has now (ghrepo.reached_by): GitHub sends that name to the other repo."""
         import ghrepo
 
-        return [f for f, at in self._kept().items() if ghrepo.same(at or self._origin(f), repo)]
+        if self._now is None:
+            self._now = {}
+            for f, at in self._kept().items():
+                names = self._known(f, at or self._pr_repo(f))
+                if names:
+                    self._now[f] = names[0]
+        taken = [n for f, n in self._now.items() if f != folder]
+        return any(ghrepo.same(n, repo) for n in ghrepo.reached_by(self._known(folder, mine), taken))
+
+    def _known(self, folder: str, mine: str | None) -> list[str]:
+        """Every name GitHub gave mine, the repo folder's PRs go to, as the last Refresh kept them (ghrepo.known_as)."""
+        import ghrepo
+
+        if self._forks is None:
+            self._forks = own.read_dict(os.path.join(self.home, ghrepo.FORKS_FILE)) or {}
+        return ghrepo.known_as(self._forks, folder, mine)
+
+    def names(self) -> tuple[str, ...]:
+        """Every name of every ticked folder's repo (_known): what a variable in a merge's words is looked for as
+        (ghsteps.spellings)."""
+        return tuple(dict.fromkeys(n for f, at in self._kept().items() for n in self._known(f, at or self._pr_repo(f))))
 
     def _kept(self) -> dict[str, str | None]:
         """Each ticked folder, with the address kept for it."""
-        kept = {os.path.realpath(r["path"]): r.get("github") for r in _places_repos(self.home)}
+        kept = {os.path.realpath(r["path"]): r.get("github") for r in places_repos(self.home)}
         try:
-            projects = _projects(self.home)
+            projects = data_projects(self.home)
         except (OSError, ValueError):  # no data.json yet, or mid-write: the repos places.json has
             projects = []
         for p in projects:
@@ -189,26 +222,37 @@ class OnGitHub:
 
     def judged_there(self, folder: str | None, repo: str) -> bool:
         """Whether a merge run in folder that names repo is judged by another ticked folder's blocks (mergegate.named_in)
-        and not by folder's: folder's own repo on GitHub is known and isn't repo, and the address kept for a ticked folder
-        is. Everything else is folder's to hold: a repo that isn't ticked may be its own under a new name, or its
-        upstream."""
+        and not by folder's: folder's own repo on GitHub is known and isn't repo by any name (_is), and the address kept
+        for a ticked folder is, or one GitHub gave it. Everything else is folder's to hold: a repo that isn't ticked
+        may be its own under a name it got since the last Refresh, or its upstream."""
         import ghrepo
 
         kept = self._kept()
-        w = repo_at(folder, self.home) if any(ghrepo.same(at, repo) for at in kept.values()) else None
+        named = any(ghrepo.same(n, repo) for f, at in kept.items() for n in self._known(f, at))
+        w = repo_at(folder, self.home) if named else None
         root = os.path.realpath(w[1]) if w else ""
-        own = kept.get(root) or (self._origin(root) if root else None)
-        return own is not None and not ghrepo.same(own, repo)
+        mine = kept.get(root) or (self._pr_repo(root) if root else None)
+        return mine is not None and not self._is(root, mine, repo)
 
-    def _origin(self, folder: str) -> str | None:
-        import ghrepo, time
+    def _pr_repo(self, folder: str) -> str | None:
+        """The repo folder's PRs go to, decided as the engine decides it (ghrepo.pr_repo, gitstate.github_repo): the
+        person's answer in Shabash, else their `gh repo set-default`, which gh itself takes first too (cli/cli
+        context.go: a remote's gh-resolved), else the repo it pushes to; git isn't asked when the person answered. None
+        when git doesn't answer in time."""
+        import ghrepo
 
-        if folder not in self._origins:
-            left = self.until - time.monotonic()
-            ask = ("remote", "get-url", "origin")
-            r = flags.ask_git(folder, *ask, why="chat-tracking", timeout=left) if left > 0 else None
-            self._origins[folder] = ghrepo.parse_github(r.stdout) if r is not None and r.returncode == 0 else None
-        return self._origins[folder]
+        if folder not in self._asked:
+            told = ghrepo.told((flags.settings() or {}).get("repos"), folder)
+            self._asked[folder] = ghrepo.pr_repo_asked(lambda *ask: self._git(folder, *ask), told)
+        return self._asked[folder]
+
+    def _git(self, folder: str, *ask: str) -> str | None:
+        """git's answer in folder: "" when it says no (no such setting), None when it doesn't answer by self.until."""
+        import time
+
+        left = self.until - time.monotonic()
+        r = flags.ask_git(folder, *ask, why="chat-tracking", timeout=left) if left > 0 else None
+        return None if r is None else r.stdout if r.returncode == 0 else ""
 
 
 def _git_place(g: Callable[..., subprocess.CompletedProcess[str]]) -> tuple[str | None, str | None]:
@@ -244,7 +288,7 @@ def _stamp(p: str) -> tuple[int, int, int] | None:
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
-def _projects(home: str) -> list[Project]:
+def data_projects(home: str) -> list[Project]:
     """The projects in data.json (what the app last built), [] when it has none. Raises what reading it raises: each
     caller decides what a missing or unreadable file means. From build's copy without the sessions (hooks-projects.json,
     build.save_hooks_index) when it was made from the data.json on disk: the same projects, without parsing a long
@@ -262,7 +306,7 @@ def _projects(home: str) -> list[Project]:
 
 
 def _read_projects(home: str) -> list[Project]:
-    """_projects' read of the files themselves."""
+    """data_projects' read of the files themselves."""
     try:
         st = own.stat(os.path.join(home, "data.json"))
         with own.open_text(os.path.join(home, "hooks-projects.json")) as fh:
@@ -274,8 +318,10 @@ def _read_projects(home: str) -> list[Project]:
             and isinstance(projects, list)
         ):
             return projects
-    except (OSError, ValueError):  # no copy, or none for this data.json: data.json is read, and raises what it raises
+    except (FileNotFoundError, ValueError):  # no copy, or none for this data.json: data.json is read, raising its own
         pass
+    except OSError:
+        base.log_failure("chat_place.read_projects")  # anything else is a failure, said; the same fallback follows
     with own.open_text(os.path.join(home, "data.json")) as fh:
         return json.load(fh).get("projects") or []
 
@@ -330,7 +376,7 @@ def _places_file(home: str) -> tuple[list[object], list[object]] | None:
     return (starts if isinstance(starts, list) else []), (repos if isinstance(repos, list) else [])
 
 
-def _places_repos(home: str) -> list[PlaceRepo]:
+def places_repos(home: str) -> list[PlaceRepo]:
     """Every repo places.json lists, [] when there's none to read."""
     d = _places_file(home)
     return [r for r in d[1] if _is_repo(r)] if d else []
@@ -414,17 +460,17 @@ def session_place(home: str, sid: str | None, start: StartFound) -> Place | None
     slug = threadid.project_slug(threadid.resolve(mid))  # the project the thread was born in, set in its ID
     if slug:
         try:
-            p = next((p for p in _projects(home) if p.get("slug") == slug), None)
+            p = next((p for p in data_projects(home) if p.get("slug") == slug), None)
         except (OSError, ValueError):  # no data.json yet: the repos it named, below
             p = None
-        root = next((x for x in (p.get("paths") if p else None) or [] if _is_folder(x)), None)
+        root = next((x for x in (p.get("paths") if p else None) or [] if is_folder(x)), None)
         w = where(root, home) if root else None
         if w:
             return w
     return repo_place(home, start, named) if named else None
 
 
-def _is_folder(folder: str) -> bool:
+def is_folder(folder: str) -> bool:
     """Whether a folder of the person's is there (os.path.isdir), the look recorded (reads.py)."""
     return reads.isdir(folder, "chat-tracking")
 
@@ -546,9 +592,9 @@ def chat_cwd(cwd: str | None, home: str, sid: str | None, keep: bool = True) -> 
         if kept is None:  # never worked anywhere else: its own folder, as before
             return cwd
         # a kept folder since removed (17 Nov: a work copy taken out after its merge) is in the folder above it
-        while kept and not _is_folder(kept) and os.path.dirname(kept) != kept:
+        while kept and not is_folder(kept) and os.path.dirname(kept) != kept:
             kept = os.path.dirname(kept)
-        return kept if kept and _is_folder(kept) else cwd
+        return kept if kept and is_folder(kept) else cwd
     if not keep or kept_folder(home, sid) == cwd:
         return cwd
     allowed = flags.allowed_folders()

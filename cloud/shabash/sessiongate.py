@@ -23,7 +23,7 @@ import json, os, threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 
-import kinds, levers, own, prmarks, threadid, threadstore
+import base, kinds, levers, own, prmarks, threadid, threadstore
 from base import json_records, tests_way  # each JSONL line's record; how Claude is told to run tests
 
 TYPE_CHECKING = False
@@ -142,7 +142,7 @@ def at_once(run: Run, asks: Mapping[str, list[str]]) -> dict[str, tuple[str | No
     said: dict[str, tuple[str | None, str]] = {}
     reads_ = [threading.Thread(target=lambda n=n, a=a: said.__setitem__(n, run(a))) for n, a in asks.items()]
     for th in reads_:
-        th.start()
+        base.started(th)
     for th in reads_:
         th.join()
     return said
@@ -471,8 +471,9 @@ def _newest_commits(stamps: list[dict[str, object]]) -> dict[str, float]:
         if m.get("id") or m.get("unfiled"):
             whose[sha] = None if m.get("unfiled") else m.get("id")
     out: dict[str, float] = {}
+    moved = threadid.old_to_new()  # read once for every stamp, not once a stamp (a stat each: 5,100 a prompt)
     for sha, named in whose.items():
-        tid = threadid.resolve(named)
+        tid = moved.get(named, named) if isinstance(named, str) else None  # threadid.resolve
         if tid and sha in made and sha not in copies:
             out[tid] = max(out.get(tid, 0), made[sha])
     return out

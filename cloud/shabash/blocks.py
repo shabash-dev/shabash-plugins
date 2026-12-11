@@ -19,8 +19,9 @@ Whether a block's refusal or words are on in a repo is rulebook.py's to say (Due
 Who merges is the person's pick for the repo, not a block (Robin, 7 Dec): merge_feature and merge_main beside `blocks`,
 each "agent" or "you". A merge that's theirs is refused (mergestage.py), and so is a push onto the default branch where
 that merge is theirs, and one of a thread's branch onto its chat's where they picked You (pushgate.py). One
-that's the agent's still waits for every block here that holds it. One nobody picked is as it was: agent_merges says
-whose.
+that's the agent's still waits for every block here that holds it. Where nothing is picked, MERGE_DEFAULT says whose
+(Robin, 10 Dec: yes to option C): the agent's into the feature branch, the person's into main, the same in Setup, the
+Workflow tab, the hooks and the cloud.
 
 Kept as `blocks: [id, ...]`, and the who-does-git block's value as `git_who`, beside each repo's checks in ~/.shabash/repo-choices.json (repochoices.set_blocks), which
 only the person changes (before_tool refuses Claude's edit of it). Each refusal and the block it's under:
@@ -56,7 +57,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, Iterable, Mapping
 
 if TYPE_CHECKING:
-    from kinds import GitLevel, GitWhoChoice
+    from kinds import GitLevel, GitWhoChoice, MergeWhoChoice
 
 # by the step each holds, in the Workflow tab's order
 STEPS = (
@@ -66,12 +67,23 @@ STEPS = (
     ("merge", ("checks-before-merge", "thread-order", "teammate-approves", "main-checks")),
 )
 IDS = tuple(b for _, ids in STEPS for b in ids)
+# those that hold by the Mac's thread record (threadgate.py, mergestage's thread and chat holds), which the cloud doesn't
+# have (rulebook.CLOUD): never sent to it (cloudinbox.choices_body), so one added there holds nothing and asks nothing,
+# not even a read of the PR that can't be made
+NOT_IN_CLOUD = ("own-branch", "right-base", "thread-order")
 # those a merge's stage holds by (mergestage.py), each read for the merge's repo, beside who merges (person_merges)
 MERGE_STAGE = ("thread-order", "teammate-approves", "main-checks")
 # the level each value of the who-does-git block lets the agent reach, its keys kinds.GIT_WHO_CHOICES in order
 LEVEL: Dict[str, GitLevel] = {"commit": "local", "push": "push", "pr": "pr", "all": "pr"}
 # the block's value until the person picks one: their agent opens PRs and leaves a merge into the default branch to them
 GIT_WHO_DEFAULT: "GitWhoChoice" = "pr"
+# who merges each kind of PR where nothing is picked (Robin, 10 Dec: yes to option C): the agent into the feature branch,
+# the person into main. Setup starts from it (repochoices.MERGES_START), and the page (workflow.js) and the cloud
+# (cloud_hook.mjs) have copies (tests/test_merge_default.py holds them equal)
+MERGE_DEFAULT: Dict[str, "MergeWhoChoice"] = {"merge_feature": "agent", "merge_main": "you"}
+# the blocks on exactly where the repo has commands saved for them (Robin, 10 Dec: Checks to run first is the commands
+# alone, typed for on and emptied for off), each by the repochoices key its commands are under
+BY_COMMANDS: Dict[str, str] = {"commit-checks": "checks", "main-checks": "checks_main"}
 
 
 def who_of(c: Mapping[str, object]) -> str | None:
@@ -106,15 +118,16 @@ def agent_merges(c: Mapping[str, object], into_main: bool) -> bool:
     """Whether a merge is the person's agent's in a repo with these choices (repochoices.get), not the person's: one
     into the default branch (into_main), or one into the feature branch. The one answer the holds, the notes, Work's
     rows, the cloud's copy and the Workflow tab (wfMerger) follow. The person's where who-does-git stops before PRs;
-    else as they picked (merge_main, merge_feature); and where they haven't, the agent's, but for a merge into the
-    default branch where who-does-git is added with a value other than "all" (saved before 7 Dec, or the team's)."""
+    else as they picked (merge_main, merge_feature); and where they haven't, MERGE_DEFAULT's, but for who-does-git's
+    "all" (saved before 7 Dec, or a team's file, which has no who merges of its own), which gives the agent both."""
     who = who_of(c)
     if who is not None and LEVEL[who] != "pr":
         return False
-    picked = c.get("merge_main" if into_main else "merge_feature")
+    key = "merge_main" if into_main else "merge_feature"
+    picked = c.get(key)
     if picked is not None:
         return picked == "agent"
-    return not into_main or who in (None, "all")
+    return who == "all" or MERGE_DEFAULT[key] == "agent"
 
 
 def person_merges(c: Mapping[str, object]) -> bool:
@@ -125,9 +138,11 @@ def person_merges(c: Mapping[str, object]) -> bool:
 def no_merge(c: Mapping[str, object]) -> str:
     """The merge the agent is told not to make in a repo with these choices where nothing says how far it takes git
     (choices.told_level is None): "merge", any one, but a kind the person saved as their agent's isn't forbidden (one into
-    the default branch a teammate approves first still is, as merges_main has it); "" with both its to make. It only takes words away: nothing here tells the agent to merge."""
-    feature = c.get("merge_feature") == "agent"
-    main = c.get("merge_main") == "agent" and not _added(c, "teammate-approves")
+    the default branch a teammate approves first still is, as merges_main has it); "" with both its to make. It only takes words away: nothing here tells the agent to merge.
+    Each kind is the agent's or the person's as agent_merges has it, the one answer the holds and the Workflow tab
+    follow."""
+    feature = merges_feature([c])
+    main = merges_main([c])
     if feature and main:
         return ""
     if feature:

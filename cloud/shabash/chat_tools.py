@@ -7,7 +7,7 @@ asks for a tool lets it through (lets_by).
 Two things show it, each by the session it names. Claude Code says that a chat started (began), and one started in a
 ticked folder was given them: until that chat is opened again, maybe elsewhere. And a call (called), for as long as the
 helper that took it runs: that's the chat's own, and the chat opened again has a new one. Kept in
-~/.shabash/chat-tools/<session>, as the steps held there are."""
+~/.shabash/chat-tools/<session>.jsonl, as the steps held there are (fixcheck.change)."""
 
 from __future__ import annotations
 

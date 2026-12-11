@@ -27,8 +27,9 @@ from __future__ import annotations
 import fnmatch, json, os, re, subprocess, time
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
-import agents, kinds, reads
+import agents, base, kinds, own, reads
 from base import at, listed, tests_way  # tests_way: how Claude is told to run tests, the guide's testing page
+from base import log_failure  # a failure a step carries on past, in errors.log
 
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Mapping, TypedDict
@@ -203,7 +204,7 @@ def finish_words(
 
 # In a team's repo a thread's PR opens as a draft at its first commit, so teammates see work in progress on GitHub
 # (Robin, 26 Nov: "yes to all"), said in the note that names the thread's branch (chat_branch.thread_branch) where the
-# agent opens PRs (the pr level). An instruction, never a hold (rule 5). A person's own repos keep the PR for the end
+# agent opens PRs (the pr level). An instruction, never a hold (rule 4). A person's own repos keep the PR for the end
 DRAFT_FIRST = (
     "This is a team's repo: after this thread's first commit, push its branch and open its PR as a draft into "
     '{into} (`gh pr create --draft --base {base} --title "<the thread\'s name>" --body ""`), so your teammates see '
@@ -450,8 +451,9 @@ def worked_kind(p: Mapping[str, object], known: KnownKinds | None = None) -> tup
         return True, "list", ""
     for path in listed(p.get("paths")):
         got = k["forks"].get(os.path.realpath(path)) if isinstance(path, str) else None
-        if isinstance(got, list) and len(got) == 3 and isinstance(got[2], str) and got[2]:
-            return True, "fork", got[2]
+        parent = got[2].get("parent") if isinstance(got, list) and len(got) == 3 and isinstance(got[2], dict) else None
+        if isinstance(parent, str) and parent:
+            return True, "fork", parent
     said = [
         got[2]
         for path in listed(p.get("paths"))
@@ -635,9 +637,7 @@ MANAGED = "/Library/Application Support/ClaudeCode/managed-settings.json"
 
 
 def home() -> str:
-    return os.path.expanduser(
-        ((None if "__compiled__" in globals() else os.environ.get("SHABASH_HOME")) or "~/.shabash")
-    )
+    return base.data_home("__compiled__" in globals())
 
 
 def _config() -> dict[str, object]:
@@ -777,13 +777,9 @@ def _cache_save(d: dict[str, object]) -> None:
         if len(d) > 200:
             # not a shortcut: the cache's cap, the newest answers kept; one dropped is only asked again
             d = dict(sorted(d.items(), key=lambda kv: -_kept_at(kv[1]))[:100])
-        tmp = _cache_file() + f".{os.getpid()}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(d, fh)
-        os.replace(tmp, _cache_file())
+        own.replace_through_temp(_cache_file(), json.dumps(d), 0o600, exact_mode=True)
     except OSError:  # the cache is a courtesy: the answer is still returned
-        pass
+        log_failure("gitwho.keep_cache")
 
 
 def perms(root: str | None, cache: bool = True) -> dict[str, bool]:

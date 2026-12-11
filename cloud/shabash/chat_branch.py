@@ -67,7 +67,7 @@ def thread_branch(
             "name, so Shabash files it under this thread. ",
             branch_line(lv, name, None) if made else None,
         )
-    if not made and _branch_here(root, name):
+    if not made and branch_here(root, name):
         return {"branch": name, "note": f"Its branch is `{name}`: do its work there (`git switch {name}`). "}
     # kept for it but not made yet, or deleted since: Claude makes it, as for a new name (git refuses `git switch` to a
     # branch it doesn't have: the review of #354)
@@ -152,7 +152,7 @@ def commitless(home: str, c: ListFile, tid: str | None, w: Place | None, lv: str
     started). "" for any other thread, and for one with its Proof line: work that makes no commit, done once ticked
     (settle's all-done-proof). Its own words, so a thread whose work is uncommitted is told to commit it. w, lv: the
     chat's place and its repo's git level: "" with no branch to commit to (no git, a detached checkout) or the git
-    standard off, and where the person does git the commit is theirs (rule 5)."""
+    standard off, and where the person does git the commit is theirs (rule 4)."""
     if not w or w[2] is None or lv is None:
         return ""
     if not tid or c.get("ignored") or c.get("proof") or has_own_work(home, tid):
@@ -176,9 +176,7 @@ def commitless(home: str, c: ListFile, tid: str | None, w: Place | None, lv: str
 def has_own_work(home: str, tid: str) -> bool:
     """Whether the thread has a commit stamped with its ID on any branch, or a PR (threadstore): what makes it code
     work. A branch name kept for it and never made is neither."""
-    import rewrites
-
-    if any(chat_marks.thread_of(m.get("id")) == tid and m.get("sha") for m in rewrites.current_stamps(home)):
+    if any(chat_marks.thread_of(m.get("id")) == tid and m.get("sha") for m in chat_marks.current_stamps(home)):
         return True
     return bool(stored(home, tid).get("pr"))
 
@@ -240,7 +238,7 @@ def cloud_branch(key: str, root: str, mine: ListFile, tid: str, branch: str) -> 
     import checklist
 
     held = checklist.branches_of_thread(key, tid)
-    if branch in held or any(_branch_here(root, b) for b in held):
+    if branch in held or any(branch_here(root, b) for b in held):
         return
     have = checklist.find(key, branch=branch)
     if have and not have.get("seeded"):
@@ -275,7 +273,7 @@ def chat_branch_made(
     return f"First make this chat's branch{' ' + lead if lead else ''}: {make}{push}. "
 
 
-def _branch_here(root: str, name: str) -> bool:
+def branch_here(root: str, name: str) -> bool:
     """Whether git has the branch in this repo, here or fetched from GitHub (`git switch <name>` makes a local one from
     GitHub's copy): one git call, asked when a thread's kept name is about to be named."""
     want = (f"refs/heads/{name}", f"refs/remotes/origin/{name}")
@@ -299,7 +297,7 @@ def never_made(home: str, root: str, key: str, tid: str | None, but: str | None 
     if len(names) != 1:
         return None  # none, or several from before the 29 Oct rule: nothing one name holds to say
     (name,) = names
-    if name == but or _branch_here(root, name):  # not a guess: a branch's name is git's own id for it
+    if name == but or branch_here(root, name):  # not a guess: a branch's name is git's own id for it
         return None
     try:
         t = stored(home, tid)
@@ -342,7 +340,7 @@ def task_branch(p: Project, c: ListFile, root: str, branch: str | None) -> str |
 
     rel = os.path.relpath(c["path"], checklist.folder(p["key"]))
     there = sorted(
-        k[len("branch:") :] for k, v in checklist._index(p["key"]).items() if k.startswith("branch:") and v == rel
+        k[len("branch:") :] for k, v in checklist.index_of(p["key"]).items() if k.startswith("branch:") and v == rel
     )
     there = [b for b in there if b != branch and len(b) <= 200 and gitplace.ref_name_ok(b)]  # it goes in a path
 
@@ -531,12 +529,10 @@ def own_pushed(home: str, root: str | None, tid: str | None, branch: str | None 
     push (13 Oct: 93 commits in a work copy went unstamped, and the note said "pushed" of a branch never pushed). No
     upstream, or git can't say: pushed, since nothing on record is waiting (finished_note asks on_a_remote too)."""
 
-    import rewrites
-
     shas = [
         str(m["sha"])
         # a commit a rebase replayed is asked about by its copy's ID: the old one is on no branch now (rewrites.py)
-        for m in rewrites.current_stamps(home)
+        for m in chat_marks.current_stamps(home)
         if tid
         and chat_marks.thread_of(m.get("id")) == tid
         and m.get("sha")

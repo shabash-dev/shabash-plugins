@@ -305,9 +305,9 @@ def done_part(n: Said) -> rulebook.Said | None:
 def fix_part(n: Prompt) -> str | None:
     """A message that reports something broken, with design checks on in the person's Settings: the cause as seen and what the fix
     changes go first on the list (fixcheck.fix_note), once per task in a session."""
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-fix-cause") if n.sid else None
+    yes = repotop.due().rule("R-fix-cause") if n.sid else None
     if not yes:
         return None
     import fixcheck
@@ -323,7 +323,7 @@ def fix_part(n: Prompt) -> str | None:
 
 # A ticked folder with no git (plenty of people vibe-code without it): the agent asks the person once whether to set up
 # git and a GitHub repo, and does as much of it as their "Who does git" choice lets it (Robin, 19 Nov: "support it
-# through the workflow"). Instructions only (rule 5): Shabash runs no git in the folder and changes nothing there.
+# through the workflow"). Instructions only (rule 4): Shabash runs no git in the folder and changes nothing there.
 NEW_REPO = "private"  # the new GitHub repo's visibility, Robin's pick pending (private by default, or ask each time)
 NO_GIT_FIRST = (
     "write a `.gitignore` for what shouldn't be shared (dependencies like `node_modules`, build output, `.env` files, "
@@ -346,9 +346,9 @@ def nogit_part(n: Said) -> rulebook.Said | None:
     never a folder inside it (chat_place.where gives the chat's own). A detached checkout is in git (its project's git
     isn't NO_GIT), and says nothing; nor does a Start saving versions chat, whose own words set git up on the person's
     yes (openedchats.saving)."""
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-no-git")
+    yes = repotop.due().rule("R-no-git")
     if not (yes and n.w and not chat_place.in_git(n.w)):
         return None
     import openedchats
@@ -371,7 +371,11 @@ def nogit_part(n: Said) -> rulebook.Said | None:
         return None
     if not n.dry:  # asked: never again for this folder
         os.makedirs(os.path.dirname(once), exist_ok=True)
-        with open(once, "w") as fh:
+        try:  # made by this prompt alone (O_EXCL): two chats in the folder at once are offered it once
+            fd = own.os_open(once, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:  # another chat's prompt made it since the look above, and offers it
+            return None
+        with os.fdopen(fd, "w") as fh:
             fh.write(folder)
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(folder)).strip("-") or "my-project"
     create = f"gh repo create {name} --{NEW_REPO} --source=. --push"
@@ -398,14 +402,14 @@ def task_part(n: Prompt) -> str | None:
 
 def recorded_chat(n: Prompt) -> bool:
     """Whether a chat's notes name save_task with `work` and `asks`, which makes a recorded thread: its agent has the
-    helper (agentio.helper_here), and the chat has no thread yet or is on a recorded one (list_note._typed,
+    helper (agentio.helper_here), and the chat has no thread yet or is on a recorded one (list_note.typed,
     by its log). A chat on an old thread keeps the words it's been given, in every agent, until its thread ends."""
     if not agentio.helper_here(n.e):
         return False
     import list_note
 
     now = chat_marks.current_task(n.home, n.sid) if n.sid else None
-    return not (now and now[1]) or list_note._typed(n.home, now[1])
+    return not (now and now[1]) or list_note.typed(n.home, now[1])
 
 
 # each step re-reads the whole chat (Robin, 1 Dec: 10.7M characters of tool output in two days, sed, grep and git most of
@@ -469,11 +473,10 @@ def command_part(n: Prompt) -> str | None:
         chat = checklist.chat_branch(n.w[0]["key"], f["id"])  # the branch its PR goes into (threadgate refuses others)
         if chat:
             f["chat"] = chat
-        import blocks, rulebook
+        import blocks, gitwho, repotop
 
         # the review, where the person added its block for the repo, read in the chat's folder as mergegate holds it
-        f["review"] = rulebook.due(n.e.get("cwd")).rule("R-pr-review") is not None
-        import gitwho, repotop
+        f["review"] = repotop.due(n.e.get("cwd")).rule("R-pr-review") is not None
 
         # whose merge /merge ends in, as mergestage holds it: into the chat's branch, or the default one
         f["merge_yours"] = not blocks.agent_merges(repotop.choices(n.w[1] or ""), into_main=not chat)

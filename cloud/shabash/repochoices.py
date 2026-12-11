@@ -4,6 +4,7 @@ the repo could write a committed file).
   get(root)                 {"checks": [command, ...]} for the repo at root
   near(path)                the same for a folder in no git checkout: its own, or the nearest folder above it with any
   set_choice(root, key, v)  saves one, from Settings or the rules map
+  checks_left(root)         the earlier checks an open list can still name; forget_checks_left(root, gone) after
   set_checks(root, req, rel) the checks the repo gets on every change and before a release, from Repos → Workflow
   set_blocks(root, ids)     the blocks the person added for the repo (blocks.py), from Repos → Workflow
   set_git_who(root, value)  how far their agent takes git there, the who-does-git block's value, from the same tab
@@ -16,25 +17,31 @@ the repo could write a committed file).
   set_team(root, found)     the team's blocks as last read from the default branch (teamblocks.py)
   use_team(root)            Use these: the team's blocks hold for the person too, and follow the team's file from then on
   see_team(root, ids)       which of the team's blocks the person has seen, so a later one shows as new until then
-  turn_off(root)            Turn all off: the person's own and the team's, for them only
+  turn_off(root)            Turn off all switches: the person's own and the team's, for them only
   kind_set(saved, paths)    the kind pressed for a project's folders; set_kind(paths, kind) saves it, None takes it out
   broken()                  what Workflow says while that file can't be read
   file()                    where they're kept; Claude changing it is refused (before_tool.py)
 
   checks       the commands Claude runs after its last edit before a commit there (commitchecks.py)
+  checks_left  [[command, ...], ...]: earlier commands for checks, whose Checks pass step an open list can still have
+               (repo_rules.made_in): kept by the save that replaces them, in the same write, and forgotten once every
+               open list of the repo has been rewritten since (listends). Emptying checks turns its block off (Robin,
+               10 Dec: option C), so after a catch-up that fails partway the step's words are known only from here
   checks_main  the commands Claude runs after its last edit before it merges a PR into the default branch there
                (a merge of origin's default branch in since needs only checks run after it: commitchecks.merge_held)
                (commitchecks.merge_held; Robin, 19 Nov: the suite once, before main, not at every commit)
   blocks       the ids of the blocks the person added for the repo (blocks.IDS): every hook refusal of a commit, push,
                PR or merge holds only where its block is here (Robin, 3 Dec: none until added), or in the team's once
-               the person uses them: get() gives both, the one place every hook, note and cloud copy reads them
+               the person uses them: get() gives both, the one place every hook, note and cloud copy reads them. The
+               two of blocks.BY_COMMANDS aren't kept: get() gives each where its commands are saved, and only there
+               (Robin, 10 Dec: yes to option C), whatever an older build kept here or a team's file names
   team         {"blocks", "git_who", "broken"}: the team's, as last read; broken: its file there now can't be read, so
                what it said before that stays
   team_on      the person pressed Use these (Robin, 7 Dec); nothing of the team's holds before
   team_seen    the team's blocks the person has seen since
   git_who      the who-does-git block's value (kinds.GIT_WHO_CHOICES), unset until picked (blocks.GIT_WHO_DEFAULT)
   merge_feature  who merges a PR into the feature branch, "agent" or "you" (kinds.MERGE_WHO_CHOICES; Robin, 7 Dec)
-  merge_main     the same for a merge into the default branch; each unset until picked (blocks.agent_merges)
+  merge_main     the same for a merge into the default branch; each unset until picked (blocks.MERGE_DEFAULT)
   kind         "own" or "team", This repo is: Mine or A team's, under each folder of its project (gitwho.repo_kind)
   required     the ids of the checks this repo gets on every change, read by standard(); not there until chosen here,
                so your choice for every repo (checks.json's standard) holds (Robin, 24 Nov: the Workflow tab is the
@@ -77,8 +84,12 @@ import blocks, flags, kinds, own, reads
 
 KEYS = ("checks", "checks_main")
 MERGES = ("merge_feature", "merge_main")  # who merges each kind of PR (set_merges)
-# what Setup's Who merges? starts at (Robin, 7 Dec): the agent into the feature branch, the person into main
-MERGES_START: Dict[str, MergeWhoChoice] = {"merge_feature": "agent", "merge_main": "you"}
+# what Setup's Who merges? starts at: who merges where nothing is picked (Robin, 10 Dec: one default everywhere)
+MERGES_START = blocks.MERGE_DEFAULT
+# who merges in a folder that's no repo the person ticked: their agent, both, so nothing is held there (rulebook.due:
+# a chat there isn't Shabash's) and blocks.MERGE_DEFAULT is only for the repos Shabash was given; the cloud's copy is
+# cloud_hook.mjs's NO_REPO
+NO_REPO_MERGES: Dict[str, MergeWhoChoice] = {"merge_feature": "agent", "merge_main": "agent"}
 SETUP = "setup"  # the file's key for Setup's answer on who merges: never a repo's, which is a whole path
 STANDARD = ("required", "release")  # the checks the repo gets, by check id (set_checks)
 KINDS = ("own", "team")  # what This repo is saves: Mine, or A team's
@@ -108,6 +119,12 @@ _TO_FIX = "Fix it, or delete it to start again."
 
 
 def get(root: object) -> Choices:
+    """The choices for the repo at root; for no repo ("": a folder the person didn't tick), the defaults, with the file
+    left unread, as nothing in it is about such a folder (_entry, _setup_for), and NO_REPO_MERGES."""
+    if not (isinstance(root, str) and root):
+        c = _of({}, "")
+        c["merge_feature"], c["merge_main"] = NO_REPO_MERGES["merge_feature"], NO_REPO_MERGES["merge_main"]
+        return c
     return _of(saved_all(), root)
 
 
@@ -118,8 +135,27 @@ def get_each(roots: List[str]) -> List[Choices]:
 
 
 def checks_kept() -> List[List[str]]:
-    """The commands kept to run before a commit, for each repo that has any saved, ticked or not."""
-    return [_commands(obj(x).get("checks")) for x in saved_all().values()]
+    """The commands kept to run before a commit, and those an open list can still name (checks_left), for each repo
+    that has any saved, ticked or not."""
+    return [c for x in saved_all().values() for c in (_commands(obj(x).get("checks")), *_checks_left(obj(x)))]
+
+
+def checks_left(root: str) -> List[List[str]]:
+    """The earlier commands for checks whose step an open list of the repo at root can still have (checks_left)."""
+    return _checks_left(_entry(saved_all(), root))
+
+
+def _checks_left(d: Mapping[str, object]) -> List[List[str]]:
+    """d's checks_left: each a list of commands, none empty."""
+    given = d.get("checks_left")
+    return [c for c in (_commands(x) for x in given) if c] if isinstance(given, list) else []
+
+
+def forget_checks_left(root: str, gone: List[List[str]]) -> None:
+    """Every open list of the repo at root was rewritten after these commands were left (listends), so none names them
+    any more. One left since, by another save, stays. Written only when one goes."""
+    if any(c in gone for c in checks_left(root)):
+        _change(root, lambda was: {"checks_left": [c for c in _checks_left(was) if c not in gone]})
 
 
 def _of(saved: Mapping[str, object], root: object) -> Choices:
@@ -133,10 +169,14 @@ def _of(saved: Mapping[str, object], root: object) -> Choices:
             if not blocks.agent_merges({"blocks": team, "git_who": theirs}, into_main=True):
                 main = "you"  # the team's leaves main to the person, and a pick of their own never loosens the team's
         mine = [b for b in blocks.IDS if b in mine or b in team]
+    commands = {k: _commands(got.get(k)) for k in KEYS}
+    on = {
+        b for b, k in blocks.BY_COMMANDS.items() if commands[k]
+    }  # Checks to run first: typed is on (blocks.BY_COMMANDS)
     return {
-        "checks": _commands(got.get("checks")),
-        "checks_main": _commands(got.get("checks_main")),
-        "blocks": mine,
+        "checks": commands["checks"],
+        "checks_main": commands["checks_main"],
+        "blocks": [b for b in blocks.IDS if b in mine or b in on],
         "git_who": who,
         "merge_feature": feature,
         "merge_main": main,
@@ -150,15 +190,16 @@ def _entry(saved: Mapping[str, object], root: object) -> Mapping[str, object]:
 
 def _held(d: Mapping[str, object]) -> "tuple[List[str], GitWhoChoice]":
     """The blocks d names and its who-does-git value, the person's or the team's: a block a newer build named isn't held
-    here, and a value it saved, or a hand edit, is the default (blocks.who_of reads it only with the block added)."""
+    here, and a value it saved, or a hand edit, is the default (blocks.who_of reads it only with the block added). Nor
+    is one of blocks.BY_COMMANDS, which the commands alone turn on (_of)."""
     who = d.get("git_who")
-    ids = [b for b in _ids(d.get("blocks")) if b in blocks.IDS]
+    ids = [b for b in _ids(d.get("blocks")) if b in blocks.IDS and b not in blocks.BY_COMMANDS]
     return ids, who if kinds.is_git_who_choice(who) else blocks.GIT_WHO_DEFAULT
 
 
 def _merges(d: Mapping[str, object]) -> "tuple[Optional[MergeWhoChoice], Optional[MergeWhoChoice]]":
     """The person's own picks in d of who merges into the feature branch and into main. One not picked, a newer build's
-    value or a hand edit: None, so who merges is as blocks.agent_merges says unpicked."""
+    value or a hand edit: None, so who merges is blocks.MERGE_DEFAULT's (blocks.agent_merges)."""
     feature, main = d.get("merge_feature"), d.get("merge_main")
     return feature if kinds.is_merge_who_choice(feature) else None, main if kinds.is_merge_who_choice(main) else None
 
@@ -167,15 +208,16 @@ def own_merges(
     saved: Mapping[str, object], root: object
 ) -> "tuple[Optional[MergeWhoChoice], Optional[MergeWhoChoice]]":
     """Who merges into the feature branch and into main at root, in saved (the whole file): the repo's own pick, else
-    Setup's answer there (_setup_for). Where the repo's own who-does-git leaves main to the person, Setup's Your agent
-    doesn't loosen it; its You holds whatever who-does-git says."""
+    Setup's answer there (_setup_for). Where the repo's own who-does-git is added with a value other than "all", which
+    left main to the person before who merges was its own choice, Setup's Your agent doesn't loosen it; its You holds
+    whatever who-does-git says."""
     got = _entry(saved, root)
     feature, main = _merges(got)
     if (feature and main) or not setup_answered(saved):
         return feature, main
     setup_feature, setup_main = _merges(_setup_for(saved, root))
     mine, who = _held(got)
-    if setup_main == "agent" and not blocks.agent_merges({"blocks": mine, "git_who": who}, into_main=True):
+    if setup_main == "agent" and blocks.who_of({"blocks": mine, "git_who": who}) not in (None, "all"):
         setup_main = None
     return feature or setup_feature, main or setup_main
 
@@ -345,7 +387,17 @@ def set_choice(root: str, key: str, value: object) -> Choices:
         raise ValueProblem(f"not a repo choice: {key}")
     if not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
         raise ValueProblem(f"{key} is a list of commands")
-    return get(_put(root, {key: [x.strip() for x in value if x.strip()]}))
+    now = [x.strip() for x in value if x.strip()]
+    return get(_change(root, lambda was: {key: now, **_leaves(was, key, now)}))
+
+
+def _leaves(was: Mapping[str, object], key: str, now: List[str]) -> Dict[str, object]:
+    """What a save of key's commands as now adds to checks_left: the checks they replace, which the open lists name
+    until listends has rewritten each. checks_main names no step."""
+    old, kept = _commands(was.get(key)), _checks_left(was)
+    if key != "checks" or not old or old == now or old in kept:
+        return {}
+    return {"checks_left": [*kept, old]}
 
 
 def set_checks(root: str, required: List[str], release: List[str]) -> Optional[Standard]:
@@ -358,13 +410,17 @@ def set_checks(root: str, required: List[str], release: List[str]) -> Optional[S
 
 def set_blocks(root: str, ids: object) -> Choices:
     """The blocks the person added for the repo at root, the whole list (an empty one turns them all off), each one of
-    blocks.IDS; kept in the Workflow tab's order."""
+    blocks.IDS; kept in the Workflow tab's order. One of blocks.BY_COMMANDS isn't kept: the commands saved for it say
+    whether it's on (_of), so the page may send it as get() gave it."""
     if not (isinstance(ids, list) and all(isinstance(x, str) for x in ids)):
         raise ValueProblem("blocks are a list of block ids")
     unknown = [x for x in ids if x not in blocks.IDS]
     if unknown:
         raise ValueProblem(f"not a block: {', '.join(unknown)}")
-    return get(_put(root, {"blocks": [b for b in blocks.IDS if b in ids]}))  # ids: a list of block ids, checked above
+    kept = [
+        b for b in blocks.IDS if b in ids and b not in blocks.BY_COMMANDS
+    ]  # ids: a list of block ids, checked above
+    return get(_put(root, {"blocks": kept}))
 
 
 def set_git_who(root: str, value: object) -> Choices:
@@ -392,8 +448,7 @@ def _merges_checked(picks: Mapping[str, object]) -> None:
 
 def merges_shown(roots: List[str]) -> SetupMerging:
     """Who merges, as one answer for all these repos: for each of MERGES who does in each, as the holds have it
-    (blocks.agent_merges), and None where two differ (Varies by repo). One nobody was asked about, and nothing leaves to
-    the person, has no answer yet: MERGES_START where that's all of them."""
+    (blocks.agent_merges), and None where two differ (Varies by repo); MERGES_START with no repos."""
     each = get_each(roots)
     return {
         "merge_feature": _one_answer([_merger(c, into_main=False) for c in each], MERGES_START["merge_feature"]),
@@ -401,16 +456,14 @@ def merges_shown(roots: List[str]) -> SetupMerging:
     }
 
 
-def _merger(c: Choices, into_main: bool) -> "Optional[MergeWhoChoice]":
-    """Who merges one kind of PR in a repo with these choices; None where it's the agent's only since nobody picked."""
-    if not blocks.agent_merges(c, into_main):
-        return "you"
-    return "agent" if c["merge_main" if into_main else "merge_feature"] else None
+def _merger(c: Choices, into_main: bool) -> MergeWhoChoice:
+    """Who merges one kind of PR in a repo with these choices."""
+    return "agent" if blocks.agent_merges(c, into_main) else "you"
 
 
-def _one_answer(each: "List[Optional[MergeWhoChoice]]", start: MergeWhoChoice) -> "Optional[MergeWhoChoice]":
-    """The answer every repo that has one gives, start where none has, None where two differ."""
-    said = {x for x in each if x} or {start}
+def _one_answer(each: "List[MergeWhoChoice]", start: MergeWhoChoice) -> "Optional[MergeWhoChoice]":
+    """The answer every repo gives, start where there's none, None where two differ."""
+    said = set(each) or {start}
     return said.pop() if len(said) == 1 else None
 
 
@@ -491,7 +544,7 @@ def see_team(root: str, ids: object) -> None:
 
 
 def turn_off(root: str) -> Choices:
-    """Turn all off: no block holds for the person in this repo, their own or the team's, until they add one or press Use
+    """Turn off all switches: no block holds for the person in this repo, their own or the team's, until they add one or press Use
     these again."""
     return get(_put(root, {"blocks": [], "team_on": False}))
 

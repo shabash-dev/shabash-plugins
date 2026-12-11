@@ -13,7 +13,7 @@ import cmdwords, shellread
 
 TYPE_CHECKING = False  # typing is for the type checker only: this loads on a step before it runs
 if TYPE_CHECKING:
-    from typing import Optional, Union
+    from typing import Optional, Sequence, Union
 
     Folder = Optional[str]
     # where a command runs: its folder, the repo GH_REPO names ("" for none), and the folders pushd left, for popd
@@ -49,6 +49,10 @@ VARIABLE = re.compile(r"\$\{?(\w+)\}?")
 THE_SHELL = re.compile(r"\$\{?SHELL\b")
 MOVES = re.compile(r"\b(cd|chdir|pushd|popd|GH_REPO)\b")
 LONGEST = 1024  # a path's, on macOS
+FILLED = re.compile(r"\$(?:\{(\w+)\}|(\w+))")  # $R or ${R}; ${R:-x} and the like are left as only the shell knows
+VALUE = re.compile(r"[\w./:@${}+-]+")  # a value spelled writes in: one word, with nothing in it run ($(...), `...`)
+BEFORE = frozenset("/:=\n\t \"'")  # what a repo's name follows in a word naming it: its start, a link's /, --repo=
+AFTER = frozenset("/\n\t \"'?#")  # and what it's followed by, a .git between or not: its end, a link's rest
 SETS = ("export", "local", "declare", "typeset", "readonly")
 
 
@@ -64,6 +68,104 @@ def api_calls(command: str) -> list[tuple[list[str], tuple[str, ...]]]:
     """(its words, ["gh", "api", ...]; each repo GH_REPO may name for it, "" for none, which is one of them unless it's
     set right before the gh) for each `gh api` call a line runs."""
     return [(list(words), repos) for words, repos in _followed(command, None).apis]
+
+
+def spellings(text: str, command: str, names: Sequence[str], form: str = "{}") -> tuple[str, ...]:
+    """text, words from command that name a repo, then form with each of names (the ticked repos' names) in it that
+    text may read as with a value command itself writes into a variable ($R, ${R}) in that variable's place: in
+    `R=o/r; gh pr merge 1 -R $R`, -R's $R also reads o/r, as do a for loop's values and an echo piped to `read`
+    (_Flows). So a repo a line names through a variable may be the one it merges in, as with a GH_REPO set before it
+    (Robin, 8 Dec). A value only the shell knows ($(...), what `read` gets from outside) isn't written in: text, as
+    it's written, stands for it. Each name is looked for in text read as a pattern, each variable in it any one of its
+    values (_reads), never in each way text reads, so the cost grows with the values and not with their product, and
+    no line has too many ways to tell. Only text is read, never the whole line again, so a long line costs one
+    reading."""
+    if not any(_variables(command).get(n) for n in _names(text)):
+        return (text,)
+    found = [n for n in dict.fromkeys(names) if n and _reads(text, command, n.lower())]
+    return (text, *(form.format(n) for n in found))
+
+
+def _reads(text: str, command: str, name: str) -> bool:
+    """Whether text, each variable in it read as any value command writes into it, may name the repo name (lower case)
+    as a word of its own (BEFORE, AFTER), in any letter case, with a .git after it or not. text is read through once,
+    as the states of a reading of name (_step), and each variable's values once for each set of states it's met in."""
+    done: dict[tuple[str, frozenset[int]], frozenset[int]] = {}
+
+    def through(text: str, states: frozenset[int], inside: frozenset[str]) -> frozenset[int]:
+        at = 0
+        for m in [*FILLED.finditer(text), None]:
+            for c in (text[at : m.start()] if m else text[at:]).lower():
+                states = _step(states, c, name)
+            if m is None or HIT in states:
+                return states
+            at, var = m.end(), m[1] or m[2]
+            values = _variables(command).get(var, ())
+            if not values or var in inside:  # one only the shell knows, or one written in terms of itself: as written
+                for c in m[0].lower():
+                    states = _step(states, c, name)
+                continue
+            key = (var, states)
+            if key not in done:
+                done[key] = frozenset().union(*(through(v, states, inside | {var}) for v in values))
+            states = done[key]
+        return states
+
+    return bool(through(text, frozenset({START}), frozenset()) & {HIT, len(name), len(name) + len(".git")})
+
+
+START, OUTSIDE, HIT = -1, -2, -3  # _step's states, besides how many of name's letters were read, then of a .git's
+
+
+def _step(states: frozenset[int], c: str, name: str) -> frozenset[int]:
+    """The states of reading name in a text, after its next letter c: START or OUTSIDE where name may or may not begin
+    next (after BEFORE or not), k after its first k letters, len(name) + 1 to + 4 along a .git after them, and HIT once
+    it was read as a word of its own (AFTER)."""
+    n, out = len(name), set()
+    for s in states:
+        if s == HIT:
+            return frozenset({HIT})
+        if s < 0:
+            out.add(START if c in BEFORE else OUTSIDE)
+            if s == START and c == name[0]:
+                out.add(1)
+        elif s < n:
+            if c == name[s]:
+                out.add(s + 1)
+        elif s in (n, n + 4):
+            if c in AFTER:
+                return frozenset({HIT})
+            if s == n and c == ".":
+                out.add(n + 1)
+        elif c == ".git"[s - n]:
+            out.add(s + 1)
+    return frozenset(out)
+
+
+def _names(text: str) -> list[str]:
+    return [m[1] or m[2] for m in FILLED.finditer(text)]
+
+
+@functools.lru_cache(maxsize=2)  # mergegate.outside and mergeroutes ask about the same command
+def _variables(command: str) -> dict[str, tuple[str, ...]]:
+    """The values command writes into each variable, each a VALUE (spellings). Read once, whatever's looked for."""
+    flows = _followed(command, None).flows
+    written = {k for k in [*flows.sources, *flows.texts] if isinstance(k, str) and k[:1] == "$"}
+    return {k[1:]: tuple(_values(flows, k)) for k in written}
+
+
+def _values(flows: _Flows, key: Key) -> list[str]:
+    """The texts written in a line that may go into key, each a VALUE."""
+    seen: set[Key] = set()
+    todo: list[Key] = [key]
+    found: list[str] = []
+    while todo:
+        at = todo.pop()
+        if at not in seen:
+            seen.add(at)
+            found += [flows.texts[at][0].strip()] if at in flows.texts else []
+            todo += flows.sources.get(at, [])
+    return [v for v in dict.fromkeys(found) if VALUE.fullmatch(v)]
 
 
 @functools.lru_cache(maxsize=8)  # each hold asks about the same command
@@ -115,13 +217,20 @@ class _At:
 
     def set_repo(self, words: list[str], again: bool = False) -> None:
         """Follow each GH_REPO=... in words; again: it changes one only where it's exported already."""
+        written = False  # a GH_REPO= in these words, which a GH_REPO+= after it adds to (_added)
         for w in words:
-            if w.startswith(("GH_REPO=", "GH_REPO+=")):  # += adds to what it was, which only the shell knows
-                self.name_repo(w.partition("=")[2] if w[7] == "=" else ANY_REPO, again)
-                self.named = True
+            if w.startswith(("GH_REPO=", "GH_REPO+=")):
+                adds = w[7] == "+"
+                self.name_repo(w.partition("=")[2] if written or not adds else ANY_REPO, again, add=adds and written)
+                written, self.named = written or not adds, True
 
-    def name_repo(self, repo: str, again: bool = False) -> None:
-        self._each([(f, was if again and not was else repo, left) for f, was, left in self.places])
+    def name_repo(self, repo: str, again: bool = False, add: bool = False) -> None:
+        """add: GH_REPO+=repo, added to what it was (_added)."""
+
+        def now(was: str) -> str:
+            return was if again and not was else _added(was, repo) if add else repo
+
+        self._each([(f, now(was), left) for f, was, left in self.places])
 
     def _each(self, places: list[Place]) -> None:
         self.places = tuple(dict.fromkeys(places))
@@ -488,6 +597,12 @@ def _cd(name: str, args: list[str], here: _At) -> None:
         here.move("~")
     else:
         here.move(to[0] if len(to) == 1 and name != "popd" else NOWHERE, push=name == "pushd")
+
+
+def _added(was: str, more: str) -> str:
+    """GH_REPO after `GH_REPO+=more`, with what it was set to in the same words (set_repo): anywhere else, what it was is
+    only the shell's to know, as an export earlier may not be the one it adds to."""
+    return was + more
 
 
 def _either(a: Places, b: Places) -> Places:

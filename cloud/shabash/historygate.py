@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     from session_types import Event, Place
     from rulebook import Said, Yes
 
-FORCE = ("--force", "-f", "--force-with-lease", "--force-if-includes")
 GOES_ON = {"--abort", "--continue", "--skip", "--quit", "--edit-todo", "--show-current-patch"}
 PUSH_REFUSED = (
     "Don't force-push: it writes over commits on GitHub that others (or a PR's review) may have. Merge instead: "
@@ -71,7 +70,7 @@ REBASE_REFUSED = (
 def held(e: Event, home: str) -> Said | None:
     """Why this command's push, rebase or pull would write over a branch's history on GitHub, or why its way of
     bringing the default branch (or the chat's branch) in goes against the person's Merge or Rebase; else None."""
-    import chat_place, gitcmd, rulebook, tool_call, whogate
+    import chat_place, gitcmd, repotop, tool_call, whogate
 
     cmd, cwd = tool_call.command(e), e.get("cwd")
     if not cmd or not cwd:
@@ -84,17 +83,17 @@ def held(e: Event, home: str) -> Said | None:
         w = chat_place.repo_at(where, home)
         if not w:
             continue  # a folder Shabash doesn't know
-        due = rulebook.due(w[1])
+        due = repotop.due(w[1])
         force = due.rule("R-force-push")
         if sub == "push":
-            if force and any(_forces(a) for a in args):
+            if force and any(whogate.forces(a) for a in args):
                 return force.refuse(PUSH_REFUSED)
             continue
         step = _bringing(sub, args, words, where)
         if not step:
             continue
         kind, upstream, branch, as_merge = step
-        branch = branch or _git(where, "rev-parse", "--abbrev-ref", "HEAD")
+        branch = branch or git(where, "rev-parse", "--abbrev-ref", "HEAD")
         if not branch:
             continue  # a detached checkout: no branch whose history or choice is at stake
         pushed, choice = due.rule("R-rebase-pushed"), due.rule("R-bring-in-choice")
@@ -118,7 +117,7 @@ def _bringing(sub: str, args: list[str], words: list[str], where: str) -> tuple[
         return "rebase", upstream, branch, f"git merge {upstream}"
     if sub == "pull":
         upstream, merge = _pull_args(args)
-        return ("rebase" if _pull_rebases(args, _settings_given(words), where) else "merge"), upstream, None, merge
+        return ("rebase" if _pull_rebases(args, settings_given(words), where) else "merge"), upstream, None, merge
     plain, skip = [], False
     for a in args:
         if skip:
@@ -136,7 +135,9 @@ def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: Place, w
     """The refusal when a step bringing the default branch or the chat's branch into another branch goes against the
     person's Merge or Rebase in Workflow → Push (gitwho.bring_in; Robin, 20 Nov: "they can't ignore the setting"):
     a rebase where they chose Merge; a merge into a branch not yet on GitHub where they chose Rebase. A branch on
-    GitHub always merges (R-rebase-pushed), so a merge into one goes on either way."""
+    GitHub always merges, as Workflow says under the choice ("Once a branch is on GitHub, always a merge"): a rebase
+    that would rewrite its pushed commits is refused here too, not only under no-force-push (R-rebase-pushed), and a
+    merge into one goes on either way."""
     import checklist, chat_place, choices
 
     default = chat_place.default_of(w[0])
@@ -145,29 +146,19 @@ def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: Place, w
     into = checklist.pr_base(str(w[0].get("key") or ""), branch)
     names = {b for b in (default, into) if b}
     if upstream == "@{upstream}":  # a bare pull or rebase: the branch it tracks, as git names it (origin/main)
-        upstream = _git(where, "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{upstream}}") or ""
+        upstream = git(where, "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{upstream}}") or ""
     ref = upstream.removeprefix("refs/heads/").removeprefix("refs/remotes/")
     if not any(ref in (b, f"origin/{b}") for b in names):
         return None  # not bringing either in: its own copy on GitHub, another thread's branch, an agent's
     choice = choices.value("bring_in")
     if kind == "rebase" and choice == "merge":
         return yes.refuse(CHOSEN["merge"].format(branch=branch, ref=upstream))
-    pushed = _git(where, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")
+    if kind == "rebase" and _rewrites_pushed(where, upstream, branch):
+        return yes.refuse(REBASE_REFUSED.format(branch=branch, onto=f"`git merge {upstream}`"))
+    pushed = git(where, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")
     if kind == "merge" and choice == "rebase" and not pushed:
         return yes.refuse(CHOSEN["rebase"].format(branch=branch, ref=upstream))
     return None
-
-
-def _forces(arg: str) -> bool:
-    """Whether one of git push's arguments forces it: --force and its kin (git takes an option cut short, --forc), a
-    cluster of short flags with f in it (-uf), --mirror (which forces every ref), or a +refspec (+main)."""
-    name = arg.split("=", 1)[0]
-    # not a shortcut: git reads an option cut short as the one it starts (--forc is --force), so the prefix is git's rule
-    if name in FORCE or name == "--mirror" or name.startswith("--forc") and any(f.startswith(name) for f in FORCE):
-        return True
-    if arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]:
-        return True
-    return arg.startswith("+") and len(arg) > 1
 
 
 VALUED = {"--onto", "-x", "--exec", "-s", "--strategy", "-X", "--strategy-option", "--empty"}  # take the next word
@@ -207,7 +198,7 @@ PULL_VALUED = {
 REBASE_ON = {"true", "yes", "on", "1", "merges", "interactive", "i", "m", "preserve", "p"}
 
 
-def _options_given(words: list[str]) -> list[str]:
+def options_given(words: list[str]) -> list[str]:
     """git's own -c options before its subcommand, each as it was typed (git -c pull.rebase=true pull)."""
     import gitcmd
 
@@ -219,9 +210,9 @@ def _options_given(words: list[str]) -> list[str]:
     return out
 
 
-def _settings_given(words: list[str]) -> dict[str, str]:
+def settings_given(words: list[str]) -> dict[str, str]:
     """{key: value} of those options, keys lower-cased as git reads them."""
-    given = (x.partition("=") for x in _options_given(words))
+    given = (x.partition("=") for x in options_given(words))
     return {key.lower(): value or "true" for key, _, value in given}
 
 
@@ -236,11 +227,11 @@ def _pull_rebases(args: list[str], given: dict[str, str], where: str) -> bool:
             said = False
     if said is not None:
         return said
-    branch = _git(where, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = git(where, "rev-parse", "--abbrev-ref", "HEAD")
     for key in ([f"branch.{branch}.rebase"] if branch else []) + ["pull.rebase"]:
         value = given.get(key.lower())
         if value is None:
-            value = _git(where, "config", "--get", key)
+            value = git(where, "config", "--get", key)
         if value is not None:
             return value.lower() in REBASE_ON
     return False
@@ -266,11 +257,11 @@ def _pull_args(args: list[str]) -> tuple[str, str]:
 def _rewrites_pushed(where: str, upstream: str, branch: str) -> bool:
     """Whether the rebase rewrites a commit already on GitHub: one on origin/<branch> (as this Mac last fetched it)
     that the upstream doesn't have. A rebase that replays only commits never pushed goes on."""
-    n = _git(where, "rev-list", "--count", f"origin/{branch}", f"^{upstream}", "--")
+    n = git(where, "rev-list", "--count", f"origin/{branch}", f"^{upstream}", "--")
     return bool(n and n.isdigit() and int(n) > 0)
 
 
-def _git(where: str, *argv: str) -> str | None:
+def git(where: str, *argv: str) -> str | None:
     """git's answer in the folder, or None when it fails."""
     import flags, reads
 

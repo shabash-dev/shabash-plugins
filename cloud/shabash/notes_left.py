@@ -30,8 +30,9 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     import subprocess
     from session_types import Event
-    from rulebook import Said  # a note's words and their rule
-    from typing import Iterator
+    from rulebook import Due, Said, Yes  # which rules are on, a note's words and their rule
+    from session_types import Place
+    from typing import Callable, Iterator
 
 RULE = {
     "behind": "R-branch-current",
@@ -48,19 +49,19 @@ LINES = {
 def at_stop(e: Event, home: str, sid: str, asked: bool) -> tuple[Said, str] | None:
     """(what the agent is told, the ◆ Shabash line that says which) for the first note it went past whose state hasn't
     been sent for yet, else None."""
-    import row_link, rulebook
+    import repotop, row_link
 
-    due = rulebook.due()
+    due = repotop.due()
     if not sid:
         return None
-    c = row_link.open_list(sid, e.get("cwd"), home)
-    if not c or asked or not _agents_turn(e, home, sid):
+    cur = row_link.current(sid, e.get("cwd"), home)
+    if not row_link.open_list(cur, sid, home) or asked or not _agents_turn(e, home, sid):
         return None
     sent = _sent(home, sid)
-    for rule, state, why in _left(e.get("cwd"), home, sid):
-        yes = due.rule(RULE[rule])
-        if not yes or sent.get(rule) == state:
-            continue  # the person has its setting off, or it was sent for this very state already: the agent fixed nothing it could, so nothing more is said
+    # the chat's place, where() read once by current: each note's own reads take it rather than ask git again
+    for rule, yes, state, why in _left(e.get("cwd"), home, sid, cur["where"] if cur else None, due):
+        if sent.get(rule) == state:
+            continue  # it was sent for this very state already: the agent fixed nothing it could, so nothing more is said
         sent[rule] = state
         _keep(home, sid, sent)
         return yes.tell(why), LINES[rule]
@@ -80,28 +81,31 @@ def _agents_turn(e: Event, home: str, sid: str) -> bool:
     return not cleanup_ask.bgjobs_running(turns.own_transcript(e), home, sid)
 
 
-def _left(cwd: str | None, home: str, sid: str) -> Iterator[tuple[str, str, str]]:
-    """(the rule, the state it's sent for, what the agent is told) for each note this branch is past now."""
-    behind = _behind(cwd, home)
-    if behind:
-        yield "behind", behind[0], behind[1]
-    taken = _taken(cwd, home)
-    if taken:
-        yield "taken", taken[0], taken[1]
-    unapplied = _unapplied(cwd, home, sid)
-    if unapplied:
-        yield "unapplied", unapplied[0], unapplied[1]
+def _left(cwd: str | None, home: str, sid: str, w: Place | None, due: Due) -> Iterator[tuple[str, Yes, str, str]]:
+    """(the rule, its Yes, the state it's sent for, what the agent is told) for each note this branch is past now whose
+    rule is on: a rule the person has off is never worked out, so its git isn't run. w: the chat's place,
+    chat_place.where(cwd, home)."""
+    finds: tuple[tuple[str, Callable[[], tuple[str, str] | None]], ...] = (
+        ("behind", lambda: _behind(cwd, w)),
+        ("taken", lambda: _taken(cwd, w)),
+        ("unapplied", lambda: _unapplied(cwd, home, sid, w)),
+    )
+    for rule, find in finds:
+        yes = due.rule(RULE[rule])
+        got = find() if yes else None
+        if yes and got:
+            yield rule, yes, got[0], got[1]
 
 
-def _behind(cwd: str | None, home: str) -> tuple[str, str] | None:
+def _behind(cwd: str | None, w: Place | None) -> tuple[str, str] | None:
     """(the branch's commit and its base's, the note to merge it in) when the branch is behind the branch it keeps up
     with, where the agent does git and may pull (work_level.keep_up's terms), else None: its chat's branch for a row's
     branch that goes into one (checklist.pr_base, as keep_up names it), else origin/<default>. git on this Mac only:
-    what it last fetched, never the network."""
+    what it last fetched, never the network. w: the chat's place, chat_place.where(cwd, home)."""
     import checklist, chat_place, flags, reads, work_level
 
-    note = work_level.keep_up(cwd, home)
-    w = chat_place.where(cwd, home) if note else None
+    note = work_level.keep_up(w)
+    w = w if note else None
     base = (checklist.pr_base(w[0]["key"], w[2]) or chat_place.default_of(w[0])) if w else None
     if not note or not w or not base:
         return None
@@ -122,18 +126,19 @@ def behind_note(cwd: str | None, home: str) -> str | None:
     """keep_current's note at one of its own moments (a commit made, a step ticked), only while the branch is behind
     the branch it keeps up with as this Mac last fetched it (_behind): never to a branch already up to date (13 Nov:
     it came after each commit and tick, and at each turn's end, with nothing to bring in)."""
-    b = _behind(cwd, home)
+    import chat_place
+
+    b = _behind(cwd, chat_place.where(cwd, home))
     return b[1] if b else None
 
 
-def _taken(cwd: str | None, home: str) -> tuple[str, str] | None:
+def _taken(cwd: str | None, w: Place | None) -> tuple[str, str] | None:
     """(the clash, the note to renumber) for the first migration this branch adds, committed or not, whose number
     origin/<default> already has for another file, else None. The number it suggests is past every one in that folder
     there and in the work copy, untracked files too. git on this Mac only, as _behind reads it. The state is
     the file and the one with its number, so it's sent once; a renumbered file is another clash, or none."""
     import applied, chat_place, gates
 
-    w = chat_place.where(cwd, home)
     default = chat_place.default_of(w[0]) if w else None
     if not w or not default:
         return None
@@ -166,16 +171,15 @@ def _taken(cwd: str | None, home: str) -> tuple[str, str] | None:
     return None
 
 
-def _unapplied(cwd: str | None, home: str, sid: str) -> tuple[str, str] | None:
+def _unapplied(cwd: str | None, home: str, sid: str, w: Place | None) -> tuple[str, str] | None:
     """(the file and its blob there, the note to apply it) for the first migration a commit of this chat added (its
     stamp in commit-marks.jsonl, a rebase's copy by its new ID) that is now on origin/<default>, with no record of an
     apply that ran it as it is there (_ran), else None. Only in a repo whose .shabash/rules.json
     names its apply command (migration_apply): elsewhere Shabash can't say how its migrations ship. git on this Mac
     only, as _behind reads it: a merge counts once this Mac fetched it. The state is the file and its blob, so each is
     sent once, and again only for a changed file."""
-    import applied, chat_place, gates, gitplace, rewrites
+    import applied, chat_marks, chat_place, gates, gitplace
 
-    w = chat_place.where(cwd, home)
     default = chat_place.default_of(w[0]) if w else None
     here = gitplace.find(cwd, "chat-tracking") if cwd else None
     if not w or not default or not here:
@@ -189,7 +193,7 @@ def _unapplied(cwd: str | None, home: str, sid: str) -> tuple[str, str] | None:
         if isinstance(named, list)
         else []
     )
-    shas = [str(m["sha"]) for m in rewrites.current_stamps(home) if m.get("sid") == sid and m.get("sha")]
+    shas = [str(m["sha"]) for m in chat_marks.current_stamps(home) if m.get("sid") == sid and m.get("sha")]
     if not how or not shas:
         return None
     base = f"origin/{default}"

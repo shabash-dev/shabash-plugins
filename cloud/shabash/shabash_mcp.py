@@ -180,14 +180,18 @@ PLAN_EXAMPLE = {
 
 
 def plan_description() -> str:
-    """save_plan's description: which change needs one is said only with Plan before coding on (R-plan-first)."""
+    """save_plan's description: which change needs one is said only with Plan before coding on (R-plan-first). How a
+    plan is researched and designed is said here and in its fields (Robin, 11 Dec: the plan format folded into
+    save_plan, the one way an agent plans since 1 Dec, so a team's own plan format page no longer applies)."""
     import rulebook
 
     first = rulebook.Due().rule("R-plan-first")
     needs = f": a change past {levers.PLAN_LINES} changed lines needs one, before its next edit; any other may save one"
     return (
-        f"Save the plan of this chat's thread, whole each time{needs if first else ''}. A fix: its cause, "
-        "and each ask's after, folders and a check. A change: every field. Shabash writes the thread's list, spec and "
+        f"Save the plan of this chat's thread, whole each time{needs if first else ''}. Research before you design: "
+        "list the questions the code can't settle (a library or API you don't know, a standard the work must follow, a "
+        "problem others have solved) and search the web for each, preferring official docs and engineers' own "
+        "write-ups; a small, clear change needs none. A fix: its cause, and each ask's after, folders and a check. A change: every field. Shabash writes the thread's list, spec and "
         "plan from what you save: each ask is a step (R1 is step S1), and each check names the ask it checks, with its "
         "way and run. Example: " + json.dumps(PLAN_EXAMPLE)
     )
@@ -388,19 +392,32 @@ TOOLS += [
             id=_text("A saved check's ID (C1), only to reword it"),
         ),
         cause=_text("A fix: what caused the bug"),
-        approach=_text("A change: how it's built"),
-        decisions=_list("What you picked", picked=_text("The way"), why=_text("Why"), id=_text("Its ID, once saved")),
-        turned_down=_list("Each way you didn't pick", way=_text("The way"), why=_text("Why not")),
+        approach=_text(
+            "A change: how it's built, naming every place in the code that already does what it changes and how many "
+            "there are; for a set of cases, the one type that lists them; for a screen, how GitHub, Linear or macOS "
+            "show the same thing"
+        ),
+        decisions=_list(
+            "What you picked, of two ways or more you weighed",
+            picked=_text("The way"),
+            why=_text("Why over the others, naming the research it follows, with its link"),
+            id=_text("Its ID, once saved"),
+        ),
+        turned_down=_list("Each way you weighed and didn't pick", way=_text("The way"), why=_text("Why not")),
         risks=_list(
-            "What could go wrong for the person",
-            text=_text("The risk"),
+            "The inputs no test covers yet that are most likely to break it for the person, most likely first, at "
+            "most five",
+            text=_text("The input, and what the person would expect"),
             check=_text("The saved check that covers it (C2)"),
             id=_text("Its ID, once saved"),
         ),
         no_risks=_text("With no risks: why there are none"),
-        cost=_text("What it costs to run"),
-        reuses=_texts("What it reuses, by name"),
-        standards=_texts(f"The ids of the standards you read (E9), from {GUIDE}"),
+        cost=_text("What it costs to run: each loop, lookup or call it adds, and its time at ten times the data"),
+        reuses=_texts("The helpers and parts it builds on, by name"),
+        standards=_texts(
+            f"Up to {levers.PLAN_STANDARDS_MAX} standards this change most needs, best first, by id (E9), from the list "
+            f"save_task gave or {GUIDE}"
+        ),
         docs=_texts("The sections of the repo's own docs you read, by id; leave it out when it has none"),
     ),
     _saves(
@@ -523,13 +540,13 @@ _TOLD: list[str] = []
 
 
 def _tell(sid: str, took: TookMark | None) -> None:
-    """What the hook tells the agent when it takes a mark (list_note._list_note, and mark_box.unnamed_note for a note
+    """What the hook tells the agent when it takes a mark (list_note.list_note, and mark_box.unnamed_note for a note
     that named no task), kept for this call's answer. The person's line for it is a hook's to say: the helper has
     none to say it on (a typed save_task's is said by the hook after the call: after_tool.typed_saved)."""
     import list_note, mark_box, shabash_line
 
     if took and mark_box.noted(took):
-        _TOLD.append(list_note._list_note(took, HOME, sid))
+        _TOLD.append(list_note.list_note(took, HOME, sid))
     if mark_box.UNNAMED.pop(sid, None):  # the helper outlives a hook run: said once, for this note
         _TOLD.append(mark_box.UNNAMED_SAID)
     shabash_line.forget()
@@ -991,7 +1008,7 @@ def answer(msg: Mapping[str, object]) -> dict[str, object] | None:
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"no method {method}"}}
 
 
-def main() -> None:
+def program_main() -> None:
     import flags
 
     if flags.app_gone():
@@ -1019,4 +1036,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    program_main()

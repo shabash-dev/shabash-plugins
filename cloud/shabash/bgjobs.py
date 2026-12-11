@@ -43,31 +43,43 @@ RESULT_KEYS = (b'"backgroundTaskId"', b'"isAsync"', b'"resumedAgentId"', b'"task
 KEPT = "chat-jobs"
 
 
-def lines_with(raw: bytes, marks: Sequence[bytes], whole: bool = False) -> list[bytes]:
-    """The lines of raw holding any of marks, in order, found by searching for each mark (bytes.find; a regex of the
-    marks together was five times slower on 626 MB), so the rest is never split, copied or parsed. whole: only lines
-    that end, leaving one still being written."""
+def lines_with(raw: bytes, marks: Sequence[bytes], whole: bool = False, start: int = 0) -> list[bytes]:
+    """The lines of raw holding any of marks, in order (_spans)."""
+    return [raw[s:e] for s, e, _ in _spans(raw, marks, whole, start)]
+
+
+def _spans(raw: bytes, marks: Sequence[bytes], whole: bool = False, start: int = 0) -> list[tuple[int, int, int]]:
+    """(where it starts, where it ends, which marks it holds: bit n for marks[n]) for each line of raw holding any of
+    marks, in order, found by searching for each mark (bytes.find; a regex of the marks together was five times slower
+    on 626 MB), so the rest is never split, copied or parsed: a caller copies only the lines it keeps (10 Dec: a 170 MB
+    chat's first Stop copied 86 MB of lines to keep 36). whole: only lines that end, leaving one still being written.
+    start: where a line starts (0, or just past a newline): only the lines from there on."""
     end = raw.rfind(b"\n") + 1 if whole else len(raw)
-    found: set[tuple[int, int]] = set()
-    for mark in marks:
-        i = raw.find(mark, 0, end)
+    found: dict[tuple[int, int], int] = {}
+    for n, mark in enumerate(marks):
+        i = raw.find(mark, start, end)
         while i != -1:
             s, e = raw.rfind(b"\n", 0, i) + 1, raw.find(b"\n", i, end)
             e = end if e == -1 else e
-            found.add((s, e))
+            found[(s, e)] = found.get((s, e), 0) | 1 << n
             i = raw.find(mark, e, end)
-    return [raw[s:e] for s, e in sorted(found)]
+    return [(s, e, bits) for (s, e), bits in sorted(found.items())]
 
 
-def is_job_line(line: bytes) -> bool:
-    """A line that can start or end a job: a tool's result holding one of RESULT_KEYS (job_change reads only
-    toolUseResult), or a notice (notices)."""
-    return b"<task-notification>" in line or (b'"toolUseResult"' in line and any(k in line for k in RESULT_KEYS))
+# what a line that can start or end a job holds: a notice (notices), or a tool's result (job_change reads only
+# toolUseResult) holding one of RESULT_KEYS; bits 0 and 1 of a _spans search that starts with them
+JOB_MARKS = (b"<task-notification>", b'"toolUseResult"')
+
+
+def _is_job(raw: bytes, s: int, e: int, bits: int) -> bool:
+    """Whether raw's line from s to e, found by _spans holding marks bits of JOB_MARKS (in that order), can start or
+    end a job: its RESULT_KEYS looked for in raw itself, so a line that can't is never copied."""
+    return bool(bits & 1) or bool(bits & 2) and any(raw.find(k, s, e) != -1 for k in RESULT_KEYS)
 
 
 def job_lines(raw: bytes, whole: bool = False) -> list[bytes]:
-    """The lines of a transcript that can start or end a job (is_job_line), in order."""
-    return [x for x in lines_with(raw, (b"<task-notification>", b'"toolUseResult"'), whole) if is_job_line(x)]
+    """The lines of a transcript that can start or end a job (_is_job), in order."""
+    return [raw[s:e] for s, e, bits in _spans(raw, JOB_MARKS, whole) if _is_job(raw, s, e, bits)]
 
 
 def notices(r: Mapping[str, object]) -> str:
@@ -192,11 +204,12 @@ def open_jobs(path: str, keep: str | None = None, since: str = "") -> list[str]:
 
 
 def per_file(
-    path: str, keep: str | None, kind: str, read: Callable[[bytes], TranscriptJobs]
+    path: str, keep: str | None, kind: str, read: Callable[[bytes, TranscriptJobs | None], TranscriptJobs]
 ) -> list[tuple[str, TranscriptJobs]] | None:
-    """[(transcript, read(its bytes))] for a chat's transcript, then each of its agents' (agent_files); None when the
-    chat's can't be read, and an agent's gone since it was listed is left out. keep: a file of Shabash's where each answer is kept
-    under kind by its transcript's version (time, size, inode), so only the files that changed are read again."""
+    """[(transcript, read(its bytes, its last read kept))] for a chat's transcript, then each of its agents'
+    (agent_files); None when the chat's can't be read, and an agent's gone since it was listed is left out. keep: a file
+    of Shabash's where each answer is kept under kind by its transcript's version (time, size, inode), so only the
+    files that changed are read again, and read gets the changed file's last answer to go on from (_what_started)."""
     chat = _chat(path, "chat-tracking")  # a chat's transcript and its agents', recorded by its folder
     every = _kept(keep)
     got_kept = every.get(kind)
@@ -208,12 +221,13 @@ def per_file(
             s = chat.stat(p)
             version = [s.st_mtime_ns, s.st_size, s.st_ino]
             hit = kept.get(p)
-            was = _kept_read(hit[1]) if isinstance(hit, list) and len(hit) == 2 and hit[0] == version else None
-            if was is not None:
+            pair: list[object] = hit if isinstance(hit, list) and len(hit) == 2 else [None, None]
+            was = _kept_read(pair[1])
+            if was is not None and pair[0] == version:
                 got = was
             else:
                 with chat.open_bytes(p) as fh:
-                    got = read(fh.read())
+                    got = read(fh.read(), was)
         except OSError:
             if p == path:
                 return None
@@ -268,26 +282,34 @@ def keep_events(raw: bytes, at: str = "") -> list[JobEvent]:
 
 def events_in(lines: Iterable[bytes], at: str = "") -> list[JobEvent]:
     """keep_events for lines already picked."""
+    return _events_at(lines, at)[0]
+
+
+def _events_at(lines: Iterable[bytes], at: str = "") -> tuple[list[JobEvent], str]:
+    """events_in, and the last time the lines gave (at when none did): where the lines after them go on from."""
     out: list[JobEvent] = []
     for r in records(lines):
         t = r.get("timestamp")
         at = t if isinstance(t, str) else at
         out += [[at, *e] for e in events_of(r)]
-    return out
+    return out, at
 
 
 def _kept_read(v: object) -> TranscriptJobs | None:
     """One transcript's read as the keep file holds it, or None when it isn't in TranscriptJobs' shape (a file an older
     build wrote, or one cut off): that transcript is then read again."""
     jobs, det = base.at(v, "jobs"), base.at(v, "detached")
+    end, digest, at = base.at(v, "end"), base.at(v, "sum"), base.at(v, "at")
     if not isinstance(jobs, list) or not isinstance(det, list):
         return None
+    if not isinstance(end, int) or isinstance(end, bool) or not isinstance(digest, str) or not isinstance(at, str):
+        return None  # kept before a read said where it ended (until 10 Dec): read whole once more
     events = [
         e for e in jobs if isinstance(e, list) and len(e) == 4 and all(x is None or isinstance(x, str) for x in e)
     ]
     if len(events) != len(jobs) or not all(isinstance(i, str) for i in det):
         return None
-    return {"jobs": events, "detached": [i for i in det if isinstance(i, str)]}
+    return {"jobs": events, "detached": [i for i in det if isinstance(i, str)], "end": end, "sum": digest, "at": at}
 
 
 def _kept(keep: str | None) -> dict[str, object]:
@@ -304,13 +326,13 @@ def _save(keep: str, now: dict[str, dict[str, list[object]]]) -> None:
     leaves the old one, and the next Stop reads the changed files again."""
     import os
 
+    import own
+
     try:
         os.makedirs(os.path.dirname(keep), exist_ok=True)
-        with open(keep + ".tmp", "w") as fh:
-            json.dump(now, fh)
-        os.replace(keep + ".tmp", keep)
-    except OSError:
-        pass  # the answer stands; only the next Stop's read is longer
+        own.replace_through_temp(keep, json.dumps(now), 0o666)  # a temp file of its own: two Stops never share one
+    except OSError:  # the answer stands; only the next Stop's read is longer
+        base.log_failure("bgjobs: keeping what was read")
 
 
 # ---------- Shell commands that leave something running after they return ----------
@@ -361,17 +383,43 @@ def detached(path: str, keep: str | None = None, named: Iterable[str] = ()) -> l
     return out
 
 
-def _what_started(raw: bytes) -> TranscriptJobs:
+def _what_started(raw: bytes, was: TranscriptJobs | None = None) -> TranscriptJobs:
     """One transcript's bytes read once for both open_jobs and detached: {"jobs": its events (keep_events), "detached":
-    the ids of its commands that detach}, from one search for the lines either needs. Never a command's words."""
-    lines = lines_with(raw, (b"<task-notification>", b'"toolUseResult"', b'"Bash"'), whole=True)
-    return {"jobs": events_in([x for x in lines if is_job_line(x)]), "detached": [i for i, _ in _detached_in(lines)]}
+    the ids of its commands that detach}, from one search for the lines either needs. Never a command's words. Its
+    lines that end, up to "end", their SHA-256 ("sum") and the last time they gave ("at"), say what a later read goes
+    on from. was: this file's last read: when its first was["end"] bytes are still the ones that read summed (Claude
+    Code adds to a transcript and never changes a line: 10 Dec, a 170 MB chat's every Stop read it all again, 0.5 s),
+    only the lines after them are read, and their events and ids follow was's; else the whole file is read. Each
+    line's events and ids are its own, and the times run on from was["at"], so the answer is the whole read's."""
+    import hashlib
+
+    end = raw.rfind(b"\n") + 1
+    start, at, jobs, det = 0, "", [], []
+    summed = hashlib.sha256()
+    if was is not None and 0 < was["end"] <= end:
+        summed.update(memoryview(raw)[: was["end"]])
+        if summed.hexdigest() == was["sum"]:
+            start, at, jobs, det = was["end"], was["at"], list(was["jobs"]), list(was["detached"])
+        else:
+            summed = hashlib.sha256()
+    summed.update(memoryview(raw)[start:end])  # on from was's bytes, or from the start: the sum of the first end bytes
+    spans = _spans(raw, (*JOB_MARKS, b'"Bash"'), whole=True, start=start)  # bit 2: a line naming Bash
+    events, at = _events_at([raw[s:e] for s, e, bits in spans if _is_job(raw, s, e, bits)], at)
+    return {
+        "jobs": jobs + events,
+        "detached": det + [i for i, _ in _detached_in([raw[s:e] for s, e, bits in spans if bits & 4])],
+        "end": end,
+        "sum": summed.hexdigest(),
+        "at": at,
+    }
 
 
 def _detached_in(lines: list[bytes]) -> list[list[str]]:
-    """detached for one transcript's lines, each as [id, command]."""
+    """detached for one transcript's lines, each as [id, command]. Only a line naming all three of what one is made of
+    (an assistant's record, a tool_use block, Bash) is parsed: a tool's result that quotes "Bash" is never one, and was
+    most of the bytes parsed (10 Dec: 21 MB of a 170 MB chat's lines, for 4.8 MB that could be one)."""
     out: list[list[str]] = []
-    for r in records(x for x in lines if b'"Bash"' in x):
+    for r in records(x for x in lines if b'"Bash"' in x and b'"assistant"' in x and b'"tool_use"' in x):
         msg = r.get("message")
         content = msg.get("content") if r.get("type") == "assistant" and isinstance(msg, dict) else None
         for b in content if isinstance(content, list) else []:

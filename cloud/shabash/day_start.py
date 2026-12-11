@@ -4,7 +4,7 @@ told. Part of the prompt hook (session_event.py)."""
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, flags, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
+import agentio, base, flags, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
 import chat_marks, event_log, mark_box, prompt_note  # the prompt hook's other parts (session_event.py)
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -22,14 +22,16 @@ def day_chat_logged(e: Event, kind: str, ours: bool) -> bool:
     home, sid = flags.home(), agentio.session_id(e)
     if not sid or not day_chat(e, kind, home, sid):
         return False
-    if mark_box._box_waiting(home, sid):
+    if mark_box.box_waiting(home, sid):
         try:
             os.remove(os.path.join(home, "day", sid))
-        except OSError:
+        except FileNotFoundError:
             pass  # gone already: the chat is an ordinary one either way
+        except OSError:
+            base.log_failure("day_start.forget_day")  # anything else is a failure, said; the same fallback follows
         return False
     if kind != "PostToolUse":
-        rec = event_log._record(e, kind)
+        rec = event_log.record(e, kind)
         event_log.log(home, {**rec, "day": True})
         prompt_note.say_popup(e, home, ours, rec.get("where"))
     # the note says to write the mailbox: for an agent that writes Shabash's files itself (no helper_file)

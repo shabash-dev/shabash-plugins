@@ -8,6 +8,8 @@ import own, taskbox, threadid  # the hooks' shared modules, most of them copies 
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from typing_extensions import TypeGuard  # typing's own from 3.10
 
     from records import ListFile, Project, TookMark
@@ -88,7 +90,7 @@ def known_thread(home: str, sid: str | None, p: Project | None, tid: str) -> boo
         return True
     import checklist
 
-    if p and (checklist._index(p["key"]).get("thread:" + tid) or checklist.find(p["key"], thread=tid)):
+    if p and (checklist.index_of(p["key"]).get("thread:" + tid) or checklist.find(p["key"], thread=tid)):
         return True  # its list, by the index or by its file's name (a list from before the index, or mid-migration)
     return checklist.by_id(tid) is not None
 
@@ -132,6 +134,13 @@ def jsonl(path: str) -> list[dict[str, object]]:
             return [m for m in bgjobs.records(fh) if isinstance(m.get("task"), str) and m["task"]]
     except OSError:  # none yet
         return []
+
+
+def current_stamps(home: str) -> list[Mapping[str, object]]:
+    """The commits stamped in commit-marks.jsonl as they are now (rewrites.current), each with its task (jsonl)."""
+    import rewrites
+
+    return rewrites.current(jsonl(os.path.join(home, rewrites.MARKS)))
 
 
 def _is_mark(m: dict[str, object]) -> TypeGuard[TookMark]:

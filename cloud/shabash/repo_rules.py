@@ -132,17 +132,7 @@ def _write(path: str, text: str, mode: int) -> None:
     over it. A link where the file goes is refused (OSError), so a planted link can't steer the write."""
     if own.islink(path, writes_here=True):  # a link where Shabash's write goes is refused
         raise OSError(f"{path} is a link")
-    tmp = f"{path}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(text)
-        os.chmod(tmp, mode)  # whatever the umask
-        os.replace(tmp, path)
-    except BaseException:
-        if own.lexists(tmp, writes_here=True):  # Shabash's own temp file, taken away
-            os.remove(tmp)
-        raise
+    own.replace_through_temp(path, text, mode, exact_mode=True)  # its own temp, removed if the write fails
 
 
 def tighten(key: str, above: object, below: object) -> tuple[object, bool]:
@@ -325,7 +315,7 @@ def never_told(answers: Mapping[str, object]) -> list[str]:
 
 
 def own_rules(answers: Mapping[str, object]) -> list[str]:
-    """The repo's own ways of working that only Claude can keep to, said as instructions (trust rule 5): tests, folders
+    """The repo's own ways of working that only Claude can keep to, said as instructions (trust rule 4): tests, folders
     that need a person, one concern per PR, and who signs off before a merge. The PR size isn't one of them: it has
     one number and one control (gates.budget, the pr-size block)."""
     told: list[str] = []
@@ -473,14 +463,30 @@ def checks_step(checks: list[str]) -> list[str]:
 
 def _chosen(root: str) -> repochoices.Choices:
     """The person's own choices for the repo at root, kept under its main checkout, whichever checkout root is."""
+    return repochoices.get(_kept_at(root))
+
+
+def _kept_at(root: str) -> str:
+    """The repo at root's main checkout, whichever checkout root is: where its choices are kept."""
     why = "how-it-ships"
-    return repochoices.get(gitplace.main_checkout(os.path.realpath(root), why, lambda d: flags.ticked(d, why)))
+    return gitplace.main_checkout(os.path.realpath(root), why, lambda d: flags.ticked(d, why))
+
+
+def checks_left(root: str) -> list[list[str]]:
+    """The repo at root's earlier commands for checks, whose step an open list there can still have (repochoices)."""
+    return repochoices.checks_left(_kept_at(root))
+
+
+def forget_checks_left(root: str, gone: list[list[str]]) -> None:
+    """Every open list of the repo at root was rewritten after these were left (repochoices.forget_checks_left)."""
+    repochoices.forget_checks_left(_kept_at(root), gone)
 
 
 def own_checks(root: str) -> list[str]:
     """The commands the person set for the repo at root in Checks for each repo, to run before each commit
-    (repochoices), while that repo's block for them is on (commit-checks): off, its commands are kept and asked of no
-    one. Not the ones before a merge into the default branch (checks_main): those run once there, not for each task."""
+    (repochoices), while that repo's block for them is on (commit-checks), which is on exactly where commands are saved
+    (blocks.BY_COMMANDS). Not the ones before a merge into the default branch (checks_main): those run once there, not
+    for each task."""
     import rulebook
 
     c = _chosen(root)
@@ -512,8 +518,9 @@ def ends_in(root: str) -> list[list[str]]:
 
 def made_in(root: str) -> set[str]:
     """Every step ship_tail can write for the repo at root (made_steps), with the one that names the person's commands
-    there, whether its block is on or not."""
-    return made_steps() | set(checks_step(_chosen(root)["checks"]))
+    there, whether its block is on or not, and each that named the ones an open list there can still have
+    (checks_left)."""
+    return made_steps().union(*(checks_step(c) for c in (_chosen(root)["checks"], *checks_left(root))))
 
 
 def made_steps() -> set[str]:

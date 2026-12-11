@@ -210,7 +210,7 @@ def held(e: Event, home: str, ours: bool = True) -> tuple[Said, str | None] | No
         import threadgate
 
         try:
-            gate = threadgate.held(e, home)
+            gate = threadgate.held(e, home, ours)
         except Exception:  # never in the way: written down, and the command goes on
             agentio.trace("threadgate")
             gate = None
@@ -240,7 +240,7 @@ def _around_gh(
 def _pr_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> tuple[Said, str | None] | None:
     """What holds the `gh pr merge` and `gh pr ready` in cmd, by the blocks of the repos they run in: a merge that names
     another repo isn't theirs to hold (mergegate._steps)."""
-    import mergegate, rulebook
+    import mergegate, repotop
 
     cwd = e.get("cwd")
     steps = mergegate.steps_in(cmd, cwd, github)
@@ -250,7 +250,7 @@ def _pr_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> t
     # reviewer agent writes in its description), each where the person added its block for the repo the command runs
     # in; the review only Claude Code's, the one tool Setup gives the reviewer agent
     # and for the person's merge choices and the PR's stage (mergestage.py): a merge only, where one of its blocks is on
-    due = rulebook.due(*mergegate.folders(cmd, cwd, github))  # each folder one may run in, after a `cd`
+    due = repotop.due(*mergegate.folders(cmd, cwd, github))  # each folder one may run in, after a `cd`
     checks = due.rule("R-merge-checks")
     review = due.rule("R-pr-review") if e.get("agent", "claude") == "claude" else None
     staged = due.rule("R-merge-choices") if "merge" in steps else None
@@ -327,9 +327,9 @@ def _commit_holds(e: Event, home: str, cmd: str, ours: bool = True) -> tuple[Sai
     both; and, with Plan before coding on, as _plan_first, a commit of a thread none of whose steps is started
     (_step_first), only in a chat Shabash is in (ours), as no other has a thread. Each is never in the way when it
     fails, as the holds above."""
-    import commitchecks, keygate, rulebook, tool_call
+    import commitchecks, keygate, repotop, tool_call
 
-    due = rulebook.due(tool_call.commit_folder(e) or e.get("cwd"))
+    due = repotop.due(tool_call.commit_folder(e) or e.get("cwd"))
     checks = due.rule("R-commit-checks")
     why = commitchecks.held(checks, e, cmd) if checks else None
     if why:
@@ -420,7 +420,7 @@ def _routes_held(
         def own(repo: str, folder: str = folder) -> bool:
             return not repo or not github.judged_there(folder, repo)
 
-        why = _route_refused(tool, inp, folder, _routes_in(folder, agent), own)
+        why = _route_refused(tool, inp, folder, _routes_in(folder, agent), own, github.names)
         if why:
             return why
     return None
@@ -432,14 +432,16 @@ def _route_refused(
     folder: str,
     routes: tuple[str, ...],
     own: Callable[[str], bool],
+    names: Callable[[], tuple[str, ...]],
 ) -> tuple[Said, str] | None:
-    """The refusal, in the repo folder is in, of a call made around `gh` that does one of routes (mergeroutes.held)."""
+    """The refusal, in the repo folder is in, of a call made around `gh` that does one of routes (mergeroutes.held).
+    names: the ticked repos' names (OnGitHub.names), asked only where one of routes is held here."""
     if not routes:
         return None
-    import mergeroutes, rulebook
+    import mergeroutes, repotop
 
-    yes = rulebook.due(folder).rule("R-merge-routes")
-    return mergeroutes.held(yes, tool, inp, routes, own) if yes else None
+    yes = repotop.due(folder).rule("R-merge-routes")
+    return mergeroutes.held(yes, tool, inp, routes, own, names) if yes else None
 
 
 def _named_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> tuple[Said, str | None] | None:
@@ -462,10 +464,10 @@ def _routes_named(
     that repo's blocks (_routes_in). A merge only: never a mark-ready or a PR opened."""
     import mergegate, mergeroutes
 
-    for repo in mergeroutes.named(tool, inp):
+    for repo in mergeroutes.named(tool, inp, github.names):
         for folder in mergegate.named_in(repo, [cwd], github):
             merge = tuple(line for line in _routes_in(folder, agent) if line == shabash_line.HELD_ROUTE)
-            why = _route_refused(tool, inp, folder, merge, repo.__eq__)
+            why = _route_refused(tool, inp, folder, merge, repo.__eq__, github.names)
             if why:
                 return why
     return None
@@ -698,9 +700,9 @@ def _plan_first(e: Event, home: str, tool: str, inp: Mapping[str, object]) -> Sa
     sid = agentio.session_id(e)
     if not sid or e.get("cloud") or (tool not in agentio.EDITS and tool != "Bash"):
         return None
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-plan-first")
+    yes = repotop.due().rule("R-plan-first")
     if not yes:
         return None
     try:
@@ -745,7 +747,7 @@ def _threads_of(e: Event, home: str, sid: str, paths: list[str]) -> dict[str, li
     if agent:
         import threadgate
 
-        sent = threadgate._sent_for(home, sid, str(agent))
+        sent = threadgate.sent_for(home, sid, str(agent))
         return {sent: paths} if sent else {}
     now = chat_marks.current_task(home, sid)
     if not now or not now[1]:
@@ -786,9 +788,9 @@ def _step_first(e: Event, home: str, cmd: str) -> Said | None:
     cwd = e.get("cwd")
     if not cwd or e.get("cloud"):
         return None
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-step-first")
+    yes = repotop.due().rule("R-step-first")
     if not yes:
         return None
     try:
@@ -801,7 +803,7 @@ def _step_first(e: Event, home: str, cmd: str) -> Said | None:
             d = tool_call.ran_in(run, m, cwd)
             tid = _branch_thread(home, d) if d else None
             asks = commit_asks.unstarted(threadlog.read(home, tid)) if tid and tid == chats else []
-            if tid and asks and threadgate._underway(d) is False and agentio.helper_here(e, "start_ask"):
+            if tid and asks and threadgate.underway(d) is False and agentio.helper_here(e, "start_ask"):
                 named = ", ".join(asks[:-1]) + " or " + asks[-1] if len(asks) > 1 else asks[0]
                 words = _held_for(e, tid, "start_ask", STEP_FIRST.format(asks=named), cmd)
                 if words:
@@ -988,8 +990,13 @@ def refuse(reason: Said, line: str | None = None) -> None:
     print(json.dumps(shabash_line.add(EVENT, agentio.decide(EVENT, reason), reason)))
 
 
-if __name__ == "__main__":
+def program_main() -> None:
+    """The hook before a tool runs, started by name (mac/shabash_engine.py) or as a script."""
     try:
         main()
     except Exception:  # never in the way: written down, and the step goes on
         agentio.trace("before_tool")
+
+
+if __name__ == "__main__":
+    program_main()

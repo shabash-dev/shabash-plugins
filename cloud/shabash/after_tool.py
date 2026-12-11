@@ -102,7 +102,7 @@ def not_carried(home: str, sid: str, rerun: list[tuple[str, str, int]]) -> str |
     return " ".join(check_runs.RERUN.format(check=c) for c in left) or None
 
 
-def _after_tool(e: Event, home: str, sid: str) -> str | None:
+def after_tool(e: Event, home: str, sid: str) -> str | None:
     """After a tool ran: a commit stamped with this session's task, an edit outside the task's repo noted (repo_rules),
     and either one clears a keep_going send (Claude isn't stuck). -> what Claude is told at once when the commit or PR
     came while the task still has steps open (early), else None."""
@@ -139,7 +139,7 @@ def _after_tool(e: Event, home: str, sid: str) -> str | None:
             agentio.trace("session_event new branch")
         if (made or edit) and sid:
             if own.exists(stop_sends.going_path(home, sid)):
-                stop_sends.note_going(home, sid, outcome="edited")  # the send did something
+                event_log.note_going(home, sid, outcome="edited")  # the send did something
                 stop_sends.did_something(home, sid)  # so the Stop that ends this turn may send on again
             stop_sends.moved_on(home, sid)
         # only a commit git says it made, or a PR gh says it opened (its link): a command that merely mentions them
@@ -331,7 +331,7 @@ def early(e: Event, left: list[str] | None, root: str | None = None, project: Pr
     """What Claude hears right after a commit on the default branch or a PR made while its task has steps open: the
     work goes on its own branch, a commit per piece, and its PR is opened by Shabash once the person moves the finished
     work on (gitwho.work_only), in only the git steps the person's level in this repo (root, its project) lets Claude do. A note,
-    never a block: Shabash's hooks only observe (rule 3). Never a recorded thread's (thread_moments). Every agent's, in its own answer (_after_tool's, through
+    never a block: Shabash's hooks only observe (rule 3). Never a recorded thread's (thread_moments). Every agent's, in its own answer (after_tool's, through
     agentio.context), as the other after-tool notes (Robin, 20 Oct)."""
     if not left:
         return None
@@ -369,9 +369,9 @@ def merged_moment(e: Event) -> Said | None:
     done = [(args, d) for verb, args, d, auto in merged if verb == "merge" and not auto]
     if not done:
         return None
-    import gitwho, rulebook
+    import gitwho, repotop
 
-    yes = rulebook.due().rule("R-work-copies")
+    yes = repotop.due().rule("R-work-copies")
     if not yes:
         return None
 
@@ -410,13 +410,13 @@ def keep_up_moment(e: Event, home: str, sid: str) -> str | None:
     try:
         import checklist, fixcheck
 
-        f = fixcheck._tool_input(e).get("file_path")
+        f = fixcheck.tool_input(e).get("file_path")
         real = checklist.listed(f) if isinstance(f, str) else None
         if not real:
             return None
         # an edit says what it changed: a tick is a `[x]` it adds. A whole file written says nothing of what it was, so a
         # step counts the first time this chat sees it ticked
-        inp = fixcheck._tool_input(e)
+        inp = fixcheck.tool_input(e)
         got = inp.get("edits")
         edits: list[object] = list(got) if isinstance(got, list) else [inp]
         if any(isinstance(c, dict) and "old_string" in c for c in edits):
@@ -447,23 +447,29 @@ def migration_moment(e: Event, home: str, sid: str) -> Said | None:
     Workflow, and the person's setup ending a list."""
     if not sid or e.get("tool_name") not in tool_call.EDIT_TOOLS:
         return None
-    import rulebook
+    import repotop
 
-    yes = rulebook.due().rule("R-migration-applied")
+    yes = repotop.due().rule("R-migration-applied")
     if not yes:
         return None
     try:
-        import fixcheck, gates, repo_rules
+        import fixcheck, gates, repo_rules, repotop
 
-        f = fixcheck._tool_input(e).get("file_path")
+        f = fixcheck.tool_input(e).get("file_path")
         if not isinstance(f, str):
             return None
-        w = chat_place.where(e.get("cwd"), home)
-        if not w or work_level.last_step(w, work_level.git_level(w[1], w[0])) == "":
+        cwd = e.get("cwd")
+        w = chat_place.where(cwd, home)
+        if not w or not cwd or work_level.last_step(w, work_level.git_level(w[1], w[0])) == "":
             return None
-        rel = os.path.relpath(os.path.realpath(f), os.path.realpath(w[1]))
+        # the file's path from the top of the chat's own checkout, never the repo's folder (w[1]): a work copy of its
+        # own is another tree, beside it or inside it (11 Dec: a migration edited in one was never matched)
+        top = repotop.toplevel(cwd)
+        if not top:
+            return None  # where() found a repo, but git doesn't name the checkout now: no path to match
+        rel = os.path.relpath(os.path.realpath(f), os.path.realpath(top))
         if rel.startswith(".."):
-            return None  # a file outside this chat's repo
+            return None  # a file outside this chat's checkout
         if not gates.paths_of([rel], gates.repo_rules(w[1]), "database migrations"):
             return None
         told = [x for x in repo_rules.migration_told(repo_rules.merged(w[1], e.get("cwd"))["answers"]) if x]
@@ -660,7 +666,7 @@ def typed_saved(e: Event, home: str, sid: str) -> None:
         shabash_line.say(chat_branch.branch_line(level, held[0], checklist.chat_branch(w[0]["key"], tid)), first=True)
 
 
-def _said_after_tool(e: Event, home: str, sid: str, took: TookMark | None) -> list[str]:
+def said_after_tool(e: Event, home: str, sid: str, took: TookMark | None) -> list[str]:
     """After a tool call: what the agent is told at once (a Cursor command's note, a wait started, the list's last step
     ticked; and for Claude, whose notes these are, the list the note made and a turn running long). The
     checks that read an edit see each file the step wrote as Claude Code's edit of it (edit_views)."""
@@ -668,7 +674,7 @@ def _said_after_tool(e: Event, home: str, sid: str, took: TookMark | None) -> li
     typed_saved(e, home, sid)
     # the list made from the note, said to Claude at once: a long turn would otherwise keep ticking the note, which only
     # names tasks (3 Oct: a whole task's ticks went there and the list stayed at 0 of 5)
-    said = [list_note._list_note(took, home, sid)] if claude and took and mark_box.noted(took) else []
+    said = [list_note.list_note(took, home, sid)] if claude and took and mark_box.noted(took) else []
     # Codex and Cursor save their task with Shabash's helper, so the list note above isn't theirs, but the branch the
     # task was linked to is (its git steps and, in a team's repo, its draft PR at the first commit: gitwho.draft_first;
     # for work only in files git ignores, that it has none), with its line for the person, as list_note says them to
@@ -689,9 +695,9 @@ def _said_after_tool(e: Event, home: str, sid: str, took: TookMark | None) -> li
     said += [
         x
         for x in [
-            design_checks._wait_started(e, home, sid),
+            design_checks.wait_started(e, home, sid),
             design_checks.asks_at_tick(e, home, sid),
-            *[design_checks._judged(v, home, sid) for v in views],
+            *[design_checks.judged(v, home, sid) for v in views],
             # Claude Code's alone, as they came (main's _say_after_claudes_tool): Codex and Cursor get them only with Robin's yes
             keep_up_moment(e, home, sid) if claude else None,
             merged_moment(e),  # every agent's: it went in each one's notes before it moved here (14 Nov)

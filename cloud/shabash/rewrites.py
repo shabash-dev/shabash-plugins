@@ -371,13 +371,6 @@ def current(marks: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]
     return [by_sha.get(newest.get(str(m.get("sha")), ""), m) for m in marks if not isinstance(m.get("copy_of"), str)]
 
 
-def current_stamps(home: str) -> list[Mapping[str, object]]:
-    """The commits stamped in commit-marks.jsonl as they are now (current), each with its task (chat_marks.jsonl)."""
-    import chat_marks
-
-    return current(chat_marks.jsonl(os.path.join(home, MARKS)))
-
-
 def stamps(home: str) -> list[dict[str, object]]:
     """Every line of commit-marks.jsonl, in order, the lines a stamp was taken back by included; [] when none is
     stamped yet. A line cut short is left out."""

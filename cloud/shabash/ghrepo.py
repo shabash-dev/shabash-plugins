@@ -22,9 +22,13 @@ Standard library only.
 from __future__ import annotations
 
 import re
-from typing import Sequence
+from typing import Callable, Optional, Sequence
 
-# in the data folder: {a remote's URL, as git's config has it: [the repo asked about, its parent's owner/name or ""]}
+# git(*args) in a checkout: its output; "" when git says no (no such remote or setting); None when it doesn't answer
+Git = Callable[..., Optional[str]]
+
+# in the data folder: {a ticked folder: [its remote's address, the repo asked about, {"parent": its parent or "", "id": its
+# id on GitHub, "names": the names asked about and answered for that id}]} (gitstate.fork_parent)
 FORKS_FILE = "gh-forks.json"
 # who has access to each ticked folder's repo on GitHub, as it last said (gitstate.access_people; gitwho.worked_kind)
 ACCESS_FILE = "gh-access.json"
@@ -71,6 +75,33 @@ def parse_github(url: str | None) -> str | None:
 def same(a: str | None, b: str | None) -> bool:
     """Two owner/name the same repo: GitHub's names are the same whatever their case."""
     return bool(a and b) and str(a).lower() == str(b).lower()
+
+
+def names_of(*names: str) -> list[str]:
+    """names, each once, whatever its case, in their order."""
+    out: list[str] = []
+    for n in names:
+        if n and not any(same(n, o) for o in out):
+            out.append(n)
+    return out
+
+
+def known_as(forks: object, folder: str, repo: str | None) -> list[str]:
+    """Every name GitHub gave the repo folder's PRs go to (repo), as FORKS_FILE keeps them for folder (the names asked
+    about and answered for one id on GitHub, gitstate._renamed): its old names with its new one. [repo] when what's kept
+    is about another repo (a fork's PRs going to its parent) or nothing is, and [] when repo isn't known. The name GitHub
+    gives it now comes first (gitstate._said)."""
+    entry = forks.get(folder) if isinstance(forks, dict) else None
+    said = entry[2] if isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], dict) else {}
+    names = [n for n in said.get("names") or [] if isinstance(n, str)]
+    return names_of(*names) if any(same(n, repo) for n in names) else [repo] if repo else []
+
+
+def reached_by(names: list[str], taken: list[str]) -> list[str]:
+    """The names a merge reaches a repo by: names (known_as, its name now first) less each old one another repo has
+    now (taken), since GitHub sends an old name to its repo only until another repo takes it (GitHub's docs, Renaming
+    a repository)."""
+    return names[:1] + [n for n in names[1:] if not any(same(n, t) for t in taken)]
 
 
 def same_address(a: str, b: str) -> bool:
@@ -135,6 +166,30 @@ def pr_repo(remotes: Sequence[tuple[str, str]], told: str | None, config: str) -
     if told is not None:
         return told or None
     return set_default(remotes, config) or push_repo(remotes, None)
+
+
+def remotes_asked(git: Git) -> list[tuple[str, str]] | None:
+    """(remote name, owner/name) for each of a checkout's remotes on GitHub, in git's order (`git remote`, then `git
+    remote get-url` for each); None when git doesn't answer one of them."""
+    names = git("remote")
+    urls = [git("remote", "get-url", n) for n in (names or "").split()]
+    if names is None or None in urls:
+        return None
+    return [(n, slug) for n, url in zip(names.split(), urls) if (slug := parse_github(url))]
+
+
+def resolved_asked(git: Git) -> str | None:
+    """set_default's input: the checkout's own `gh repo set-default`, as its git config has it."""
+    return git("config", "--local", "--get-regexp", RESOLVED)
+
+
+def pr_repo_asked(git: Git, told: str | None) -> str | None:
+    """pr_repo, asking git for the facts: none when the person answered (told), as theirs is the answer. None when
+    git doesn't answer, as for a checkout not on GitHub."""
+    if told is not None:
+        return told or None
+    remotes, config = remotes_asked(git), resolved_asked(git)
+    return None if remotes is None or config is None else pr_repo(remotes, None, config)
 
 
 def pr_head(repo: str | None, push: str | None, branch: str) -> str:
