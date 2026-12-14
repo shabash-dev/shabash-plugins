@@ -1,6 +1,16 @@
-# Shabash: standup, brag doc and session search for Claude Code and Codex
+# Check what your agent finished in Claude Code and Codex
 
-Your daily standup, your brag doc for a review, and any old session found again, written from the work you already did in Claude Code or Codex. It also tells you how many sessions Claude Code has already deleted, and stops it deleting more (it can't bring back ones already gone). Made by [Shabash](https://shaba.sh/?utm_source=github&utm_medium=readme&utm_campaign=shabash_plugin), an app for teams that use Claude Code.
+Ask Shabash “What did I leave unfinished?” or “Did we cover everything I asked for?” In Claude Code use `/shabash:overview`. In Codex mention `@shabash` and ask for an overview.
+
+Work shows the evidence for each request. Expand a row to prepare a follow-up prompt. Git and PRs show the repo checks you chose. Recap summarises confirmed outcomes. Open Connections for Shabash for Mac and Codex Cloud. Hosts without interactive cards get the same report as text.
+
+The free Claude Code and Codex plugin can show a report from this session alone. For one report you can also allow your agent to read the current repo’s changed file names, branches and upstream counts. GitHub is a separate choice. Your agent asks GitHub for PR titles, numbers, branches, merge status, links and merge dates for the repo you confirm. Choose Session only to skip both. The board receives the report in your session and saves no copy of its own.
+
+The optional shabash-workflow plugin receives prompt and shell tool events in memory to remind your agent about checklists and git steps. It writes no files and adds no blocks. Skip it if the Mac app already supplies hooks. Disable it in Plugins and start a fresh session to stop.
+
+For automatic reminders install `shabash-workflow` separately from the same marketplace and review the hooks before trusting them. It offers advice in local sessions. Your agent runs any git commands under your existing permissions. A hook event does not prove a command succeeded.
+
+## More ways to use Shabash
 
 - `/shabash:standup` writes your standup from your sessions and your own commits since the start of your last workday (all of Friday, on a Monday or a weekend), ready to paste into Slack.
 - `/shabash:search` finds an old session from words you typed in it, like a feature or an error, with the command to resume it. It looks through the prompts you typed in the last year.
@@ -31,7 +41,7 @@ The first command adds this repo as a plugin source, and the second installs the
 
 ## What it reads, and what Claude sees
 
-Everything runs through one script, [`plugins/shabash/scripts/work.py`](plugins/shabash/scripts/work.py). It reads:
+The six history commands run through one script, [`plugins/shabash/scripts/work.py`](plugins/shabash/scripts/work.py). It reads:
 
 - your prompt history: `~/.claude/history.jsonl` (Codex: `~/.codex/history.jsonl`), with each prompt's date and folder
 - for each session it lists, that session's transcript, only to find its title (Codex: the thread names in `~/.codex/session_index.jsonl`, and the first line of each transcript in `~/.codex/sessions` for its folder)

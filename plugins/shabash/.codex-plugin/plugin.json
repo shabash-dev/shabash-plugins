@@ -1,7 +1,7 @@
 {
   "name": "shabash",
-  "version": "0.3.8",
-  "description": "Daily standup, brag doc for performance reviews, Claude Code session search, chat export to markdown, and a fix for Claude Code deleting your old sessions, written from the history on your computer, for Claude Code and Codex: /shabash:standup, /shabash:brag, /shabash:search, /shabash:export, /shabash:threads, /shabash:keep. Nothing goes to Shabash.",
+  "version": "0.4.0",
+  "description": "Check what your agent finished, review Git and PRs, and recap your work. Includes standup, brag doc, session search, export and retention tools.",
   "author": {
     "name": "Shabash",
     "url": "https://shaba.sh"
@@ -35,18 +35,19 @@
     "com.openai": {
       "interface": {
         "displayName": "Shabash",
-        "shortDescription": "Standup, brag doc and search",
-        "longDescription": "Daily standup, brag doc for performance reviews, Claude Code session search, chat export to markdown, and a fix for Claude Code deleting your old sessions, written from the history on your computer, for Claude Code and Codex: /shabash:standup, /shabash:brag, /shabash:search, /shabash:export, /shabash:threads, /shabash:keep. Nothing goes to Shabash.",
+        "shortDescription": "Check work, Git and PRs",
+        "longDescription": "Check what your agent finished, review Git and PRs, and recap your work. Includes standup, brag doc, session search, export and retention tools.",
         "developerName": "Shabash",
         "category": "Productivity",
         "websiteURL": "https://shaba.sh",
         "privacyPolicyURL": "https://shaba.sh/privacy/#free-plugins-for-claude-code",
         "termsOfServiceURL": "https://shaba.sh/terms/",
-        "defaultPrompt": "Write my standup from yesterday's work",
+        "defaultPrompt": "What did I leave unfinished?",
         "logo": "./.claude-plugin/icon.png",
         "composerIcon": "./.claude-plugin/icon.png",
         "supportURL": "https://github.com/shabash-dev/shabash-plugins/issues"
       }
     }
-  }
+  },
+  "mcpServers": "./codex-mcp.json"
 }

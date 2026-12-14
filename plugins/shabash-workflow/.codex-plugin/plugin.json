@@ -1,0 +1,9 @@
+{
+  "name": "shabash-workflow",
+  "version": "0.4.0",
+  "description": "Optional local reminders for checklists and git steps. Receives prompt and shell tool events in memory. Skip if Shabash Mac hooks are active. Disable in Plugins to stop.",
+  "author": {
+    "name": "Shabash",
+    "url": "https://shaba.sh"
+  }
+}
