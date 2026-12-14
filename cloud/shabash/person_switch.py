@@ -1,4 +1,4 @@
-"""A switch as the person has it, keep going's included. Part of the prompt hook (session_event.py)."""
+"""A switch as the person has it, keep going's included. Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 

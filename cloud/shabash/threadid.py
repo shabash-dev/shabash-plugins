@@ -1,8 +1,7 @@
 """A thread's ID, and the one map from the IDs threads had before to the ones that replaced them.
 
 A thread's ID is `<project slug>/<16 random hex digits>` (secrets.token_hex), made once, by the prompt hook, when the
-thread is born, and never changed or worked out again (D67, Robin, 15 Oct: "we need unique hashes per thread"; "forget name
-matching"). Until then an ID was the project's slug and a slug of the task's first name, so two threads of one name
+thread is born, and never changed or worked out again (D67). Before that an ID was the project's slug and a slug of the task's first name, so two threads of one name
 were one, and an ID that read like a name invited matching by name. Every thread that had one of those got a random
 ID once (migrate_ids.py); the old ID → new ID map is kept in ~/.shabash/thread-ids.json and read as one dict, so an
 old ID met anywhere later (an old chat's job text, a stale page) is the same thread in one lookup (resolve).
@@ -31,14 +30,13 @@ def mint(project_slug: str) -> str:
 
 
 def minted(tid: object) -> bool:
-    """Whether tid is an ID made by mint (not a name-made one from before 15 Oct, or anything else)."""
+    """Whether tid is an ID made by mint (not an old name-made one, or anything else)."""
     return isinstance(tid, str) and MINTED.match(tid) is not None
 
 
-# The line a PR's description carried its thread's ID in, hidden on GitHub (an HTML comment), written when the PR opened
-# (Robin, 20 Oct: "when a PR is created, it needs to be created with the thread's id hash"; #147 was filed under the
-# chat's previous task). Since 6 Nov none is written: a PR is stamped by its number (prmarks), and the line is read only
-# to find a PR opened before then
+# The line a PR's description carried its thread's ID in, hidden on GitHub (an HTML comment), written when the PR opened,
+# so a PR isn't filed under the chat's previous task. None is written now: a PR is stamped by its number (prmarks), and
+# the line is read only to find a PR opened before that
 PR_LINE = re.compile(r"<!--\s*shabash-thread:\s*(\S+?)\s*-->")
 
 

@@ -1,24 +1,26 @@
-"""A list's text as checklist.py reads it (its part for the words alone): the patterns for each kind of line, a step's
-line written and read back, and the steps parsed out of a list's text. It reads no file and keeps no state, so it holds
-nothing a test sets; checklist.py re-exports every public name. Standalone like checklist.py (kinds.py alone), so the
-hooks can use it as is."""
+"""Read a list's text without its file.
+
+The patterns for each kind of line, a step's line written and read back, the steps parsed out of a list's text, its header lines (repos, short name) and the day a step waits for. It reads no file
+and keeps no state, so it holds nothing a test sets. Standalone (kinds.py alone), so the hooks can use it as is."""
 
 from __future__ import annotations
 
-import re
+import datetime, re
 import kinds
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
     from kinds import StepKind, StepResult
-    from records import ListStep
+    from records_carried import ListStep
 
 
 class Line:
-    """A one-line pattern matched against a line with its trailing spaces off (25 Oct): written as `(.+)$`, it reads
+    """Match a one-line pattern against a line with its trailing spaces off.
+
+    Written as `(.+)$`, it reads
     the rest of the line in one pass, where `(.+?)\\s*$` retried at every run of spaces and grew with the square of
-    the line's length (7.6 s on a step with 40,000 spaces). Its groups are what the lazy form gave."""
+    the line's length. Its groups are what the lazy form gave."""
 
     def __init__(self, pattern: str, blank: str = "") -> None:
         self.pattern, self.blank = re.compile(pattern), re.compile(blank) if blank else None
@@ -30,71 +32,72 @@ class Line:
 
 ITEM = Line(r"^\s*[-*]\s+\[( |x|X|>)\]\s+(.+)$", r"^\s*[-*]\s+\[( |x|X|>)\]\s+(\s)$")  # "- [ ]  ": a step, " "
 FOLLOW = re.compile(r"(?im)^##\s*follow[- ]?ups?\b.*$")
-# A list is the work alone (D60, Robin, 13 Oct: "i want the tasks to be pure to the work, so that they can actually
-# finish"): what's tried goes in `Test:` lines, under each step since 3 Dec and under Testing on a list from before
-# (and in a typed thread's spec), and what has to happen in review (a migration applied, a deploy, a sign-off) under
+# A list is the work alone, so it can finish (D60): what's tried goes in `Test:` lines, under each step, or under
+# Testing on an older list (and in a typed thread's spec), and what has to happen in review (a migration applied, a deploy, a sign-off) under
 # In review. Neither counts toward the list being finished
 TESTING = "## Testing"
 REVIEW = re.compile(r"(?im)^##\s*in review\b.*$")
 REVIEW_HEAD = "## In review"
 # the repos a task's work goes in, by name, under its title (docs/WHERE-WORK-LIVES.md): only for work from a folder of repos
 REPOS = re.compile(r"(?im)^Repos:[ \t]*(.*)$")
-# the thread this one follows up on (open or merged), by its id: links run in a line through time, never parent and child (Robin,
-# 9 Oct: "it's linear, not a hierarchy"), kept in the list so the link outlives the chat's marks
+# the thread this one follows up on (open or merged), by its id: links run in a line through time, never parent and
+# child, kept in the list so the link outlives the chat's marks
 CARRIES_ON = re.compile(r"(?im)^Carries on:[ \t]*([A-Za-z0-9/._:-]+)[ \t]*$")
 FOLLOWS_ID = re.compile(r"[A-Za-z0-9/._:-]+")  # the thread a recorded one carries on, as that line names one
 # the PR a list shipped in, as archive writes it when the PR merged: its thread is merged, Done by itself (settle)
 MERGED_LINE = "Merged in #{number} on {day}."
 MERGED_IN = re.compile(r"(?m)^Merged in #(\d+) on \d{4}-\d\d-\d\d\.[ \t]*$")
 # whose work it is when it's someone else's: a part handed to another engineer (docs/HOW-EACH-REPO-SHIPS.md)
-# what shows a finished task's goal is met, in Claude's words: the commit, the test that passed, the page (Robin, 9 Oct;
-# docs/HOW-EACH-REPO-SHIPS.md piece 6). Shown on the row; done never waits for it
+# what shows a finished task's goal is met, in Claude's words: the commit, the test that passed, the page
+# (docs/HOW-EACH-REPO-SHIPS.md piece 6). Shown on the row; done never waits for it
 PROOF = re.compile(r"(?im)^Proof:[ \t]*(\S[^\n]*)$")  # the rest of the line: words(), cut to levers.PROOF_SHOWN_MAX
 # a header line's name is levers.HEADER_CHARS at most, here and in COMPANY and SHORT (threadrecord.missing refuses
 # a longer one by that number; tests/test_threadrecord_missing.py holds the two together)
 OWNER = re.compile(r"(?im)^Owner:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
-# the work only changes files git ignores (Robin, 13 Nov): no branch, no PR, Done once ticked with its Proof line
+# the work only changes files git ignores: no branch, no PR, Done once ticked with its Proof line
 IGNORED = re.compile(r"(?im)^Files:[ \t]*ignored by git[ \t]*$")
 IGNORED_LINE = "Files: ignored by git"
 # where a thread stands and what's next, written by the chat that moved on to other work with steps still open, so whoever
-# picks it up knows (Robin, 16 Oct: a chat that moves to a new thread finishes or hands off the last one)
+# picks it up knows: a chat that moves to a new thread finishes or hands off the last one
 HANDOFF = re.compile(
     r"(?im)^Hand-off:[ \t]*(\S[^\n]*)$"
 )  # the rest of the line: words(), cut to levers.HANDOFF_SHOWN_MAX
-# which of the person's own companies the work is in, as Claude picked it (companies.py; D55, Robin, 12 Oct): only where
+# which of the person's own companies the work is in, as Claude picked it (companies.py; D55): only where
 # the person has named companies
 COMPANY = re.compile(r"(?im)^Company:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
-# the thread's name in a few words, as Claude wrote it (a `short:` line in the mailbox; Robin, 16 Oct): rows, the Map's
+# the thread's name in a few words, as Claude wrote it (a `short:` line in the mailbox): rows, the Map's
 # pills and the status line show it, the drawer the full name. Without one they show the full name
 SHORT = re.compile(r"(?im)^Short:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
 ROUTE = re.compile(r"(?im)^Route:[ \t]*(main|feature|none)[ \t]*$")
 SCOPE = re.compile(r"(?im)^Scope:[ \t]*(\S[^\n]{0,239}?)[ \t]*$")
-# a thread's check, written on its list and tried in review (13 Oct, none holds the work): "Test: …" Claude
+# a thread's check, written on its list and tried in review (none holds the work): "Test: …" Claude
 # can do later on this Mac, "Test (you): …" only the person can (their accounts, their eye), "Test (team): …" a
-# teammate does, "Test (over time, until 8 Nov): …" takes a while of use (D45, Robin, 11 Oct). Tried, it says how it
-# went: "Test passed: …", "Test (you) failed: …" (mark_test). A bullet before it reads the same: "- Test (you): …"
-# (20 Oct: a doc's `## Testing` part lists its checks as bullets, and they weren't read). Its words are the rest of the
-# line, however long (25 Oct: a check over 300 characters, the usual way being one marked failed with its problem,
-# wasn't read at all, and left the drawer, the PR and what holds the merge); taken greedily to the line's end, so
+# teammate does, "Test (over time, until <day>): …" takes a while of use (D45). Tried, it says how it
+# went: "Test passed: …", "Test (you) failed: …" (mark_test). A bullet before it reads the same: "- Test (you): …",
+# as a doc's `## Testing` part lists its checks. Its words are the rest of the line, however long (a check marked
+# failed carries its problem, and one cut short would leave the drawer, the PR and what holds the merge); taken greedily to the line's end, so
 # reading one costs the same however long it is and wherever its spaces are, and cut only where it's shown or sent
 TEST_LINE = re.compile(
     r"(?im)^(?:[-*][ \t]+)?Test(?:[ \t]*\(([^)\n]{1,60})\))?(?:[ \t]+(passed|failed))?:[ \t]*(\S[^\n]*)$"
 )
 TEST_RESULTS = kinds.TEST_RESULTS
-# a plan box whose words are a tried check: "- [x] Test passed: … · by Claude" (77 such lines in 112 lists on Robin's
-# Mac, 27 Nov), the box an agent ticked as it ran the check and wrote how it went. The box before it is the plan's;
+# a plan box whose words are a tried check: "- [x] Test passed: … · by Claude", the box an agent ticked as it ran the check and wrote how it went. The box before it is the plan's;
 # the check is read as any other tried one. A box with no result word ("- [x] Test: …") says a plan line was done, not
 # how its check went, so it stays unread, as before
 TEST_BOX = re.compile(r"(?i)^[-*][ \t]+\[[ xX]\][ \t]+(?=Test(?:[ \t]*\([^)\n]{1,60}\))?[ \t]+(?:passed|failed):)")
 
 
 def words(m: re.Match[str] | None, group: int = 1) -> str:
-    """A matched line's words, its trailing spaces and tabs off: the patterns above take the rest of the line."""
+    """Return a matched line's words, its trailing spaces and tabs off.
+
+    The patterns above take the rest of the line."""
     return (m.group(group) or "").rstrip(" \t") if m else ""
 
 
-def cut(text: str, n: int) -> str:
-    """text as a row shows it: at most n characters, the last an ellipsis when it was longer ("" when n is under 1)."""
+def shorten_text(text: str, n: int) -> str:
+    """Cut text as a row shows it: at most n characters, the last an ellipsis when it was longer.
+
+    Empty when n is under 1."""
     return text if len(text) <= n else text[: n - 1].rstrip() + "…" if n >= 1 else ""
 
 
@@ -102,7 +105,9 @@ SEEDED = "<!-- seeded by Shabash: a draft until Claude checks it against the cod
 
 
 def item_line(text: str, done: object = False) -> str:
-    """One step as a list's line, the form ITEM reads back: "- [x] text" when done, "- [ ] text" when not."""
+    """Write one step as a list's line, the form a step's pattern reads back.
+
+    "- [x] text" when done, "- [ ] text" when not."""
     return f"- [{'x' if done else ' '}] {text}"
 
 
@@ -110,8 +115,8 @@ def slug(x: object, n: int = 80) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", str(x)).strip("-")[:n] or "work"
 
 
-# the lines an agent writes indented under a step (Robin, 19 Nov: the drawer shows what kind of thing each step was and
-# what happened, easy to skim): its kind, and its result once ticked, `UX issue · Fixed`, from the fixed sets in
+# the lines an agent writes indented under a step (the drawer shows what kind of thing each step was and what
+# happened, easy to skim): its kind, and its result once ticked, `UX issue · Fixed`, from the fixed sets in
 # kinds.py; and `Now:`, `Why:` or, under Shabash's own cause step, `Cause:`. On lines of their own, so a step's words
 # (how the ledger, the tick marks and the cloud's ticks know it) never change when its result is added
 _KIND_LOOKUP: dict[str, StepKind] = {k.lower(): k for k in kinds.STEP_KINDS}
@@ -120,13 +125,17 @@ STEP_LINE = re.compile(r"(Now|Why|Cause):\s*(\S.*)", re.I)  # matched on a strip
 
 
 def is_under_step(line: str) -> bool:
-    """Whether a line is indented under the step above it, and isn't a step itself: where its kind and lines go."""
+    """Whether a line is indented under the step above it, and isn't a step itself.
+
+    Its kind and lines go there."""
     return line[:1] in (" ", "\t") and bool(line.strip()) and not ITEM.match(line)
 
 
 def step_line(item: ListStep, line: str) -> None:
-    """A line indented under a step, read onto it: its kind and result, or its Now, Why or Cause; any other line (a
-    step's words carried on, a note) is left as it was, read by nothing."""
+    """Read a line indented under a step onto it.
+
+    Its kind and result, or its Now, Why or Cause; any other line (a step's words carried on, a note) is left as it
+    was, read by nothing."""
     t = line.strip()
     m = STEP_LINE.fullmatch(t)
     if m:
@@ -146,8 +155,9 @@ def step_line(item: ListStep, line: str) -> None:
 
 
 def parse(text: str) -> tuple[list[ListStep], list[str]]:
-    """(items above Follow-up, follow-up lines not yet started) from a checklist's text, each item with the lines
-    indented under it (step_line)."""
+    """Parse a list's text into its steps and its follow-ups not yet started.
+
+    The steps are those above Follow-up, each with the lines indented under it (step_line)."""
     m = FOLLOW.search(text)
     head, tail = (text[: m.start()], text[m.end() :]) if m else (text, "")
     r = REVIEW.search(head)
@@ -171,8 +181,10 @@ def parse(text: str) -> tuple[list[ListStep], list[str]]:
 
 
 def kinds_done(items: list[ListStep]) -> dict[str, int]:
-    """How many steps done were of each kind (Robin, 19 Nov: the row's peek and /thread say
-    it): by the kind, or by the result for one looked into and found fine or not done, in kinds.py's order."""
+    """Count the steps done of each kind.
+
+    By the kind, or by the result for one looked into and found fine or not done, in kinds.py's order; the row's
+    peek and /thread say it."""
     n: dict[str, int] = {}
     for i in items:
         if i["done"] and i.get("kind"):
@@ -183,7 +195,9 @@ def kinds_done(items: list[ListStep]) -> dict[str, int]:
 
 
 def review_in(text: str) -> list[ListStep]:
-    """The steps under a list's In review heading, up to Follow-up: what has to happen once the work is in its PR."""
+    """Return the steps under a list's In review heading, up to Follow-up.
+
+    What has to happen once the work is in its PR."""
     r = REVIEW.search(text or "")
     if not r:
         return []
@@ -194,8 +208,10 @@ def review_in(text: str) -> list[ListStep]:
 
 
 def title_of(text: str) -> str | None:
-    """A list's name: its `# ` line, else its first line when that's plain words (9 Oct: a list whose name was written
-    without the `#` had no name, so its thread showed none)."""
+    """Return a list's name.
+
+    Its `# ` line, else its first line when that's plain words, so a list whose name was written without the `#`
+    still names its thread."""
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     named = next((l[2:].strip() for l in lines if l.startswith("# ")), None)
     if named is not None or not lines:
@@ -206,9 +222,134 @@ def title_of(text: str) -> str | None:
 
 
 def follow_text(line: str) -> str | None:
-    """A follow-up line's words as parse lists them: a box not started or done, or a plain bullet (as Shabash writes
-    them); None for any other line."""
+    """Return a follow-up line's words as parse lists them.
+
+    A box not started or done, or a plain bullet, as Shabash writes them; None for any other line."""
     m = ITEM.match(line)
     if m:
         return m.group(2) if m.group(1) not in ">xX" else None
     return line.strip()[1:].strip() if line.strip().startswith(("-", "*")) else None
+
+
+FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+STEP_ID = re.compile(r"\((S\d{1,2})\)$")  # a list step's spec id at its end, `(S3)` (read_doc)
+
+
+def repo_name(x: object) -> str:
+    """Return a repo's name as the mailbox, a list's Repos line and Shabash's notes all write it.
+
+    Its folder's name with only letters, digits, dots, dashes, underscores and slashes ("My App" is "MyApp"), at most
+    60 characters."""
+    return re.sub(r"[^A-Za-z0-9._/-]", "", str(x or ""))[:60]
+
+
+def repo_list(names: object) -> list[str]:
+    """Return repo names as one list keeps them: cleaned, each once, in order, up to the maximum.
+
+    At most levers.REPOS_NAMED_MAX. Empty names are left out; anything but a list or tuple gives []."""
+    import levers
+
+    given = names if isinstance(names, (list, tuple)) else []  # a list of names (one string is no list)
+    out = [n for n in dict.fromkeys(repo_name(x) for x in given if isinstance(x, str)) if n]
+    return out[: levers.REPOS_NAMED_MAX]
+
+
+def repo_names(text: str) -> list[str]:
+    """Return the repos a list's Repos line names, in its order; empty without one."""
+    m = REPOS.search(text or "")
+    return repo_list(m.group(1).split(",")) if m else []
+
+
+def short_of(text: str) -> str:
+    """Return a list's short name from its Short line, as Claude wrote it; "" for none.
+
+    With none, its rows show the full name."""
+    m = SHORT.search(text or "")
+    return m.group(1) if m else ""
+
+
+def _goes_on(line: str, next_line: bool) -> bool:
+    """Whether a line that isn't blank is written under the step above it.
+
+    That's when it's indented, or the rest of its paragraph: on the next_line, and no step, heading or fence of its
+    own."""
+    return line[:1].isspace() or (next_line and not (line.startswith("#") or ITEM.match(line) or FENCE.match(line)))
+
+
+def has_under(lines: list[str], at: int) -> bool:
+    """Whether anything is written under the step at the given line."""
+    k = next((k for k in range(at + 1, len(lines)) if lines[k].strip()), None)
+    return k is not None and _goes_on(lines[k], k == at + 1)
+
+
+def after_review(lines: list[str], top: int, end: int) -> int:
+    """Return where a new step goes in the In review section: after its last step and what's under it.
+
+    top is the section's heading line. With no step, after its heading."""
+    stop = next((k for k in range(top + 1, end) if re.match(r"##?\s", lines[k])), end)
+    at = max((k for k in range(top + 1, stop) if ITEM.match(lines[k])), default=top) + 1
+    for k in range(at, stop):
+        if not lines[k].strip():
+            continue
+        if not _goes_on(lines[k], k == at):
+            break
+        at = k + 1
+    return at
+
+
+def review_start(lines: list[str], follow: int, steps: list[str]) -> tuple[int, list[str]]:
+    """Return where a list with no In review section gets one, and its lines.
+
+    It goes above Follow-up, or at the end. Its lines are the heading and steps, with a blank line on each side where
+    there isn't one."""
+    said = max((k + 1 for k in range(follow) if lines[k].strip()), default=0)
+    blank = follow - said
+    below = [""] if follow < len(lines) and blank < 2 else []
+    return min(said + 1, follow), [*([] if blank else [""]), REVIEW_HEAD, *steps, *below]
+
+
+# a step that waits for a day, said first and ended by a colon: "Around <month> <day>: …", "After <yyyy-mm-dd>:
+# …", "On <day> <month>: …" (D50: waits get a date). Any other wording ("a week of use") names no day, and nothing is read
+# from it
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MON = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+DATED = re.compile(
+    r"^(?:(?:around|on|after|from|not before|not until|until|by)\s+)?"
+    rf"(?:(\d{{4}})-(\d{{2}})-(\d{{2}})|{_MON}\s+(\d{{1,2}})(?:st|nd|rd|th)?|(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MON})"
+    r"(?:,?\s+(\d{4}))?\s*:",
+    re.I,
+)
+
+
+# "… (after: <yyyy-mm-dd>)" ending a line, as the mailbox's backlog writes it. A start inside a run of spaces is refused,
+# since it can only match where the run's own start does: a long run of spaces is read once, not again from each
+AFTER = re.compile(r"(?:(?<!\s)|(?!\s))\s*\(?\bafter:?\s+(\d{4}-\d{2}-\d{2})\)?\s*$", re.I)
+
+
+def waits_until(text: object, today: datetime.date) -> str | None:
+    """Return the day a step waits for, when it says one that hasn't come yet; else None.
+
+    The day is YYYY-MM-DD, from a date the step starts with (DATED) or a trailing "(after: YYYY-MM-DD)" (AFTER). A
+    day with no year is the next one on or after today, or one less than a month gone: a wait just past is due, not
+    next year's. A date that can't be is None."""
+    said = str(text or "").strip()
+    m = DATED.match(said)
+    if not m:
+        end = AFTER.search(said)
+        return end.group(1) if end and end.group(1) > today.isoformat() else None
+    iso_y, iso_m, iso_d, mon_a, day_a, day_b, mon_b, year = m.groups()
+    try:
+        if iso_y:
+            day = datetime.date(int(iso_y), int(iso_m), int(iso_d))
+        else:
+            mon = MONTHS.index((mon_a or mon_b).lower()[:3]) + 1
+            d = int(day_a or day_b)
+            y = int(year) if year else today.year
+            day = datetime.date(y, mon, d)
+            if not year and (today - day).days > 31:
+                day = datetime.date(y + 1, mon, d)
+    except ValueError:  # no such day (a 31st of a 30-day month): not a date
+        return None
+    return day.isoformat() if day > today else None

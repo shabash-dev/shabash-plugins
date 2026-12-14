@@ -12,7 +12,7 @@ _VALUE = r"""(?:[^\s;&|'"]|'[^']*'|"[^"]*")+"""  # an option's value: plain, quo
 # git's own options that take the next word as their value, as git reads them (git.c handle_options): every other
 # option of git's is one word, its value after = where it takes one (`--git-dir=.git`, `--exec-path=…`). The one
 # list every reader of a git step skips them by (git_args, _git), so none reads `git --work-tree w --git-dir w/.git
-# commit` as anything but a commit (4 Dec: the regex read only -C and -c so)
+# commit` as anything but a commit
 GIT_VALUED = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source")
 
 

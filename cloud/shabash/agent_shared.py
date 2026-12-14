@@ -1,0 +1,155 @@
+"""The pieces several agents' records share.
+
+Claude Code's hook shapes, entries and commands, which other agents' hooks copy, and what an agent with a hooks file
+of its own in those shapes is to Shabash.
+
+Plain data, like each agent_*.py that spreads these into its PROFILE (agents.Profile documents every field). Each
+agent's file imports this one and no other agent's. The hooks and the PR receipt carry a copy
+(plugin/hooks/agent_shared.py, plugin/scripts/agent_shared.py, mac/build.sh) and import it on every prompt.
+"""
+
+from __future__ import annotations
+
+TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
+if TYPE_CHECKING:
+    from typing import Mapping
+
+
+def never_said(_e: Mapping[str, object]) -> bool | None:
+    """Say nothing of whether a shell step passed, for an agent whose hooks never report it.
+
+    Always None, so no check's result is recorded from it (check_runs). Codex's, Grok Build's, Copilot CLI's and
+    Goose's."""
+    return None
+
+
+# how commands are typed, named and filed in Claude Code: /test, or /thread-test when the person has a /test of their
+# own, one Markdown file each. Cursor's and Grok Build's are the same
+COMMANDS: dict[str, object] = dict(
+    typed="/",
+    command_names=("{}", "thread-{}"),
+    command_word="command",
+    command_files=("{}.md",),
+    old_commands=(),
+)
+
+# what Claude Code's hooks send: its own event and tool names, with no field of their own to tell them apart. Codex's
+# are the same (learn.chatgpt.com/docs/hooks), and Grok Build, Copilot CLI, Goose and OpenCode start from them
+HOOK_SHAPES: dict[str, object] = dict(
+    version_field=None,
+    hook_events={},
+    hook_tools={},
+    hook_fields={},
+    shell_events=(),
+    hook_when={},
+    hook_what={},  # hooks_claude.WHAT and NOTE say its entries, in its own name (hooks_claude.said_by)
+    hook_note={},
+)
+
+# where an agent's hooks hear no agent the chat sends, so none is told anything at its start or stop, and it runs
+# neither of Shabash's agents, the PR reviewer and the plan reader (agents.py's hook_fallback)
+NO_AGENTS: dict[str, str | None] = {"SubagentStart": None, "SubagentStop": None, "reviewer": None, "reader": None}
+
+# no SessionStart it can answer (its prompt's runs instead), no hook for an agent it sends, and no reviewer or plan
+# reader: Codex's and Goose's
+NO_START_ANSWER: dict[str, str | None] = {"SessionStart": "UserPromptSubmit", **NO_AGENTS}
+
+# the hook entries for a chat ending, a message sent and a turn ending, under Claude Code's event names
+CHAT_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
+    "SessionEnd": [(None, "session_end.py")],
+    "UserPromptSubmit": [(None, "session_event.py")],
+    "Stop": [(None, "session_event.py")],
+}
+
+# after a shell step, where the agent names it `Bash` exactly: the PR receipt, then what the session is doing
+# (Codex's and OpenCode's)
+BASH_AFTER: list[tuple[str | None, str]] = [("^Bash$", "pr_receipt.py"), (None, "session_event.py")]
+
+# every Claude Code hook entry: the session ending, what a session is doing (working, waiting for you), and the PR
+# receipt after the agent opens a PR or pushes to one. Grok Build's and Copilot CLI's Claude-shaped hooks run these
+CLAUDE_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
+    **CHAT_ENTRIES,
+    # an agent the chat sent starts or finishes: its work goes onto its thread's branch (agentwork.py)
+    "SubagentStart": [(None, "session_event.py")],
+    "SubagentStop": [(None, "session_event.py")],
+    "Notification": [(None, "session_event.py")],
+    "PostToolUse": [
+        ("Bash|mcp__github__create_pull_request", "pr_receipt.py"),
+        ("*", "session_event.py"),
+    ],
+    # a Cursor chat starting (Cursor runs these hooks too, as its own events); and a Claude chat Claude Code
+    # compacted, resumed or cleared, whose thread's rules go to Claude again (session_event.given_again)
+    "SessionStart": [(None, "session_event.py")],
+    # Claude Code about to compact the chat: what its summary keeps, each thread's list, spec and plan and the person's
+    # decisions (compact_note)
+    "PreCompact": [(None, "session_event.py")],
+    # the steps Shabash holds: a merge before its checks, a commit on another thread's branch (before_tool.py)
+    # and a chat Shabash opened reading Claude Code's settings files (chatlock.py)
+    "PreToolUse": [
+        (
+            "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*merge_pull_request|mcp__t3-code__pull_request_(create|update|merge)",
+            "before_tool.py",
+        )
+    ],
+}
+
+# where an agent runs in all three places: its CLI, its Mac app and its cloud (Codex and Cursor)
+RUNS_IN = ("terminal", "app", "cloud")
+
+# an agent that runs only in a terminal: no Mac app to open, find it by or open its work in, no trust steps in an app,
+# and a folder of its own that never moves (Grok Build, Copilot CLI, Goose, OpenCode)
+TERMINAL_ONLY: dict[str, object] = dict(
+    trust_steps=(), mac_app=None, app_says_here=False, home_moves=False, app_opens_work=False
+)
+
+# what an agent with a hooks file of its own in Claude Code's shapes is to Shabash: its own switch, Claude's hook
+# format and nothing of Claude's run, its turns and waits from its hooks, no archive at its end, no fallback chat or
+# app resume (Codex, Grok Build)
+OWN_CLAUDE_SHAPED_HOOKS: dict[str, object] = dict(
+    own_switch=True,
+    says_waiting=True,
+    note_each_prompt=True,
+    followups=None,
+    names_chat=False,
+    hook_format="claude",
+    runs_claude_hooks=False,
+    turn_from_hooks=True,
+    stop_gives_last=True,
+    tells_passed=False,  # not seen to say how a shell step went (never_said)
+    archived_at_end=False,
+    if_missing=None,
+    app_resumes=False,
+)
+
+# the same, for an agent whose prompt hook only watches (its answer is dropped), so its to-do note goes in at the chat's
+# start, and with no event for waiting on the person: Copilot CLI's, Goose's and OpenCode's
+WATCHED_PROMPT_HOOKS: dict[str, object] = {**OWN_CLAUDE_SHAPED_HOOKS, "note_each_prompt": False, "says_waiting": False}
+
+# what only Claude Code does, off: run Shabash's reviewer agent, and write a task's file under ~/.shabash without
+# asking; and no refusal keys of its own beside Claude Code's, which Copilot CLI and Goose add over this
+NO_CLAUDE_EXTRAS: dict[str, object] = dict(deny_fields=None, has_review_agent=False, writes_lists_unasked=False)
+
+# an agent that gets Shabash's hooks and nothing else: no helper, no thread commands, no line of its own (Goose's and
+# OpenCode's, each a plugin of Shabash's own), its hooks able only to hold a step or send it on
+HOOKS_ONLY: dict[str, object] = dict(
+    commands_dir=None,
+    typed="/",
+    command_names=(),
+    command_files=(),
+    old_commands=(),
+    reads_commands_of=(),
+    **TERMINAL_ONLY,
+    **WATCHED_PROMPT_HOOKS,
+    helper_file=None,
+    typed_from_hooks=True,
+    reads_claude_skills=False,
+    held_to_tools=False,
+    looked_for_first=False,
+    shows_line=False,
+    says_compacted=False,
+    hook_fallback=NO_START_ANSWER,
+    blocked_says=None,
+    row_link=False,
+    commands_copied=False,
+    start_session_flag=None,
+)

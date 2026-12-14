@@ -31,7 +31,8 @@ DEFAULT_CHECKS = [
 ]
 
 # what one of these said before, by its id: a run of those words is still a run of it, and a saved copy nobody edited says
-# today's (yourchecks.wordings, yourchecks.current). Until 8 Dec "ship" asked for a smaller diff with the PR size block off
+# today's (yourchecks.wordings, yourchecks.current). "ship"'s earlier words asked for a smaller diff even with the PR
+# size block off
 EARLIER = {
     "ship": "Get the current work ready for review. Check the diff size and split it into smaller, reviewable pieces if it is large. Make sure nothing debug-only, commented-out or secret is left in. Write a clear PR description: what changed, why, how it was tested, and what reviewers should look at first.",
 }

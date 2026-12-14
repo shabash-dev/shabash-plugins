@@ -1,6 +1,6 @@
 """A tool call as the hooks read it: what it printed, the shell command it ran without its heredocs' text, the
 folder a git command ran in, the file an edit changes, the branch a command made and the flags of `gh pr create`.
-Part of the prompt hook (session_event.py)."""
+Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import agentio, threadid, gitcmd  # the hooks' shared modules, most of them copi
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from session_types import Event, Place
+    from session_types import Event, ChatPlace
 
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -35,8 +35,8 @@ def makes_git(e: Event) -> bool:
 
 
 # a commit, stamped as it's made with the task the session has marked: which row it belongs to, from the agent's own
-# word at that moment, not from how the session is split up afterwards (30 Sep: a carousel commit showed on the
-# one-liner's row because the sorter lumped the two). One line each in ~/.shabash/commit-marks.jsonl.
+# word at that moment, not from how the session is split up afterwards, which can lump two tasks' commits on one
+# row. One line each in ~/.shabash/commit-marks.jsonl.
 COMMIT_CMD = gitcmd.COMMIT_CMD  # a command that runs git commit (one pattern with the engine)
 PR_CMD = re.compile(r"\bgh\b[^|;&\n]*\bpr\s+create\b")
 PR_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
@@ -66,20 +66,20 @@ def command(e: Event) -> str:
     return " ".join(cmd) if isinstance(cmd, list) else str(cmd)
 
 
-# the folder a command's commit ran in: `git -C <dir> commit`, else the last `cd <dir>` before it (8 Oct: a commit
-# made in a work copy with `cd <copy> && git commit -q` was looked for in the chat's folder, and went unstamped)
+# the folder a command's commit ran in: `git -C <dir> commit`, else the last `cd <dir>` before it, so a commit
+# made in a work copy with `cd <copy> && git commit -q` is looked for in that copy, not the chat's folder
 CD = re.compile(r"(?:^|[;&|(]\s*)cd[ \t]+(\"[^\"]+\"|'[^']+'|[^\s;&|)]+)", re.M)
 # a heredoc's body is text the command passes along (a commit message, a script), never commands it runs
 WORD = re.compile(r"\w+")
 
 
 def shell(cmd: str) -> str:
-    """A command without its heredocs' bodies: what it runs, for telling a commit from text that mentions one (8 Oct:
-    a commit message saying "git -C … commit" was read as where the commit ran). Each `<<` through the first later
+    """A command without its heredocs' bodies: what it runs, for telling a commit from text that mentions one, such as
+    a commit message saying "git -C … commit". Each `<<` through the first later
     line that is its word alone (spaces and tabs around it) becomes `<<`. A word with no quote around it may close on
-    a shorter start of itself (`<<EOFX` closes on a line `EOF`), as bash's reading did here before; a heredoc with no
-    closing line stays. One pass: the lines are indexed by their text first (26 Oct: the pattern this replaced tried
-    every line again from each `<<`, minutes on a long word after one)."""
+    a shorter start of itself (`<<EOFX` closes on a line `EOF`), as the earlier bash-like reading did; a heredoc with no
+    closing line stays. One pass: the lines are indexed by their text first, never tried again
+    from each `<<`, which takes minutes on a long command."""
     import bisect
 
     starts = [0] + [i + 1 for i, ch in enumerate(cmd) if ch == "\n"]
@@ -126,8 +126,8 @@ INLINE_CAT = re.compile(
 
 def inlined(cmd: str) -> str:
     """The command with each `"$(cat <<W … W)"` written as the double-quoted text it gives (trailing newlines off, a
-    `<<-` body's leading tabs off), so the text a flag is given is read as that flag's own word (1 Dec: shell() took
-    the body of `gh pr create --body "$(cat <<'EOF' …` out, and its `Over the size:` line went unseen)."""
+    `<<-` body's leading tabs off), so the text a flag is given is read as that flag's own word: shell() alone takes
+    the body of `gh pr create --body "$(cat <<'EOF' …` out, and lines in it would go unseen."""
 
     def text(m: re.Match[str]) -> str:
         body = m.group(4)[1:]  # its lines, each after a newline
@@ -151,10 +151,11 @@ def commit_folder(e: Event) -> str:
 
 def ran_in(cmd: str, m: re.Match[str], cwd: str) -> str | None:
     """The folder the git command m matched in cmd ran in: where its own options put it (gitcmd.git_args: -C,
-    --work-tree, --git-dir), from the last cd before it, else cwd. None when that's in a variable, which can't be read
-    from the text."""
-    cds = [x.group(1) for x in CD.finditer(cmd[: m.start()])]
-    d = os.path.expanduser((cds[-1] if cds else cwd).strip("\"'"))
+    --work-tree, --git-dir), from where the cds before it took the shell, each from where the one before left it
+    (`cd .. && cd ..` is two up), else cwd. None when that's in a variable, which can't be read from the text."""
+    d = cwd
+    for x in CD.finditer(cmd[: m.start()]):
+        d = os.path.join(d, os.path.expanduser(x.group(1).strip("\"'")))
     got = gitcmd.git_args(shlex_split(m.group(0)), d)
     d = got[1] if got else d
     return None if "$" in d or "`" in d else os.path.normpath(os.path.join(cwd, d))
@@ -186,13 +187,13 @@ def pr_flag(cmd: str, m: re.Match[str], long: str) -> str | None:
 
 def expanded(value: str | None) -> bool:
     """A value the shell fills in when it runs (`$b`, `${b}`, `$(...)` or a backtick): its words in the command aren't
-    what gh was given (7 Nov: `--head $b` in a loop was stamped as the branch `$b`)."""
+    what gh was given, so `--head $b` in a loop is never stamped as the branch `$b`."""
     return bool(value) and ("$" in str(value) or "`" in str(value))
 
 
-def pr_branch(cmd: str, m: re.Match[str], w: Place | None) -> str | None:
+def pr_branch(cmd: str, m: re.Match[str], w: ChatPlace | None) -> str | None:
     """The branch the `gh pr create` m in cmd opens a PR from: its --head, else the branch checked out where it ran."""
-    return pr_flag(cmd, m, "--head") or (w[2] if w else None)
+    return pr_flag(cmd, m, "--head") or (w.branch if w else None)
 
 
 def pr_base(cmd: str, m: re.Match[str]) -> str | None:

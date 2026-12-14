@@ -1,14 +1,14 @@
-"""Which thread each PR is the work of, by its number in its repo: ~/.shabash/pr-marks.jsonl, the one sure link from a
-PR to its thread (Robin, 13 Oct: by ids; 6 Nov: "we should be able to find the thread by the pr id").
+"""Which thread each PR is the work of, by its number in its repo.
+
+The file is ~/.shabash/pr-marks.jsonl, the one sure link from a PR to its thread, matched by ID.
 
 A line is stamped when the link is made, and the file is never edited: the hook's when gh opens a PR
 (commit_stamps.stamp_pr), and the app's when it first lists a PR opened
 anywhere else from a branch linked to a thread, or any PR whose description carries an ID line, merged or a
 teammate's (review.stamp_by_branch). A newer line marked `unfiled` takes back the earlier stamps of its PR in its repo.
 
-A stamp made since 6 Nov says how it was made (HOWS), and only those are sure: before then a stamp could name the
-thread its chat had moved on to (20 Oct: #147), so the page closed a thread by its PR's ID line only, never by an old
-stamp (Robin, 29 Oct).
+Only a stamp that says how it was made (HOWS) is sure. An older stamp could name the thread its chat had moved on to,
+so a thread is closed by its PR's sure stamp or ID line (of_pr), never by an older stamp.
 
 Standalone (the standard library, flags, own, bgjobs, threadid and threadlog), so the hooks carry a copy (plugin/hooks/prmarks.py,
 made by mac/build.sh)."""
@@ -16,7 +16,7 @@ made by mac/build.sh)."""
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Collection, Literal, Mapping, Optional, Sequence, Tuple, get_args
+from typing import TYPE_CHECKING, Collection, Literal, Mapping, NamedTuple, Optional, Sequence, get_args
 
 import base  # a JSON-lines file's records (a line cut off mid-write skipped), and its locked append
 import flags  # the data folder, found the way the hooks find it
@@ -32,10 +32,26 @@ How = Literal["opened", "branch", "line"]  # gh opened it where Shabash saw; fil
 HOWS: tuple[How, ...] = get_args(How)
 ID_MAX = 400  # longer than any thread id the hook makes; a longer one isn't an id (marks.whole_id)
 
-Stamp = Tuple[Optional[str], str, bool, int]  # (repo key or None, thread id, whether it's sure, its line in the file)
-# a PR as a stamp names it: (number, repo key or None, owner/name from its address or None, thread or None, chat's
-# session ID or None), the `unfiled` lines applied to its thread
-Made = Tuple[int, Optional[str], Optional[str], Optional[str], Optional[str]]
+
+class Stamp(NamedTuple):
+    """One line's link from a PR to a thread, as _stamps keeps it under the PR's number."""
+
+    repo: Optional[str]  # the repo key it was stamped in, None: any repo's
+    thread: str  # the thread, by ID
+    sure: bool  # it says how it was made (HOWS)
+    line: int  # its line in the file
+
+
+class Made(NamedTuple):
+    """A PR as a stamp names it, with its thread taken back by any later unfiled line."""
+
+    number: int
+    repo: Optional[str]  # the repo key it was stamped in
+    address: Optional[str]  # owner/name from its address, None without one
+    thread: Optional[str]  # its thread, by ID, None for a chat's PR to main or one unfiled
+    session: Optional[str]  # the chat that opened it, by session ID, None when the line names none
+
+
 # the file as last read, by its identity: its stamps both ways and its lines, so a run over every thread reads it once
 _READ: list[tuple[tuple[str, int, int], dict[int, list[Stamp]], list[Made], list[dict[str, object]]]] = []
 
@@ -45,33 +61,41 @@ def path(home: str | None = None) -> str:
 
 
 def by_thread(home: str | None = None) -> dict[str, int]:
-    """{thread id: the PR number stamped last for it}, each ID as it is now, the `unfiled` lines applied
+    """Return the PR number stamped last for each thread, by thread ID.
+
+    {thread id: the PR number stamped last for it}, each ID as it is now, the `unfiled` lines applied
     (threadstore's thread → PR)."""
     lines = sorted((at, t, n) for n, xs in _stamps(home).items() for _, t, _, at in xs)
     return {t: n for _, t, n in lines}
 
 
 def of_thread(repo: str | None, tid: str, home: str | None = None) -> list[int]:
-    """The PR numbers whose sure stamp names thread tid in the repo with key repo (thread_of), lowest first."""
+    """Return the PR numbers whose sure stamp names one thread in one repo, lowest first.
+
+    The thread is tid, in the repo with key repo, as thread_of reads it."""
     return sorted(n for n in _stamps(home) if thread_of(repo, n, home=home, sure=True) == tid)
 
 
 def _stamps(home: str | None) -> dict[int, list[Stamp]]:
-    """{PR number: its stamps, oldest first}, the `unfiled` lines applied. Read again when the file changes."""
+    """Return each PR number's stamps, oldest first, with the unfiled lines applied.
+
+    {PR number: its stamps, oldest first}, the `unfiled` lines applied. Read again when the file changes."""
     return _read(home)[0]
 
 
 def made(repo: str | None, address: str, home: str | None = None) -> list[Made]:
-    """Every PR stamped in one repo, oldest first, with or without a thread: by the owner/name in its address (address,
-    any case), the PR's own repo, so a PR opened with `--repo` elsewhere never counts here; else, for a stamp with no
+    """Return every PR stamped in one repo, oldest first, with or without a thread.
+
+    A PR counts by the owner/name in its address (address, any case), the PR's own repo, so a PR opened with `--repo` elsewhere never counts here; else, for a stamp with no
     address, by the repo key it carries. A chat's PR to main names its chat by session ID and no thread."""
     want = address.lower()
-    return [m for m in _read(home)[1] if ((m[2] or "").lower() == want if m[2] else m[1] == repo)]
+    return [m for m in _read(home)[1] if ((m.address or "").lower() == want if m.address else m.repo == repo)]
 
 
 def opened_in(address: str, number: int, home: str | None = None) -> set[str]:
-    """The repo keys of the chats that opened PR number of the GitHub repo address (owner/name, any case): its
-    `opened` stamps, the ones gh pr create made where Shabash saw. Never a `branch` or `line` stamp: those file a PR
+    """Return the repo keys of the chats that opened one PR of a GitHub repo.
+
+    The PR is number of the GitHub repo address (owner/name, any case), and the chats are its `opened` stamps, the ones gh pr create made where Shabash saw. Never a `branch` or `line` stamp: those file a PR
     to a thread from a folder that read it, whoever opened it."""
     import re
 
@@ -85,16 +109,19 @@ def opened_in(address: str, number: int, home: str | None = None) -> set[str]:
 
 
 def _same(addr: re.Match[str] | None, said: object, x: Made) -> bool:
-    """Whether an `unfiled` line (its address match, its raw repo) names the PR one of made's stamps is: by the
+    """Whether an unfiled line names the same PR as one of the stamps that made counts.
+
+    The line is given by its address match and its raw repo. It names the PR one of made's stamps is by the
     owner/name in its address when it has one, else by its repo key (none: every repo's), as made counts stamps."""
     if addr is not None:
-        return bool((x[2] or "").lower() == str(addr.group(1)).lower())
-    return said in (None, x[1])
+        return bool((x.address or "").lower() == str(addr.group(1)).lower())
+    return said in (None, x.repo)
 
 
 def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[dict[str, object]]]:
-    """The file's stamps both ways (_stamps, made), the `unfiled` lines applied, and its lines as written. Read again
-    when the file changes."""
+    """Read the file's stamps both ways, with the unfiled lines applied, and its lines as written.
+
+    The stamps both ways are _stamps' and made's. Read again when the file changes."""
     import re
 
     p = path(home)
@@ -113,36 +140,53 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
         n, tid = m.get("number"), m.get("id")
         if not isinstance(n, int) or isinstance(n, bool):
             continue
-        repo, said = base.text(m.get("repo")) or None, m.get("repo")
+        repo, said = base.ensure_text(m.get("repo")) or None, m.get("repo")
         addr = re.match(ADDRESS, str(m.get("url") or ""))
         if m.get("unfiled"):
-            out[n] = [x for x in out.get(n, []) if said not in (None, x[0])]
+            out[n] = [x for x in out.get(n, []) if said not in (None, x.repo)]
             # a PR's own stamps: by its address when the line has one, else by its repo key, as made counts them
             if not (m.get("url") and (addr is None or int(addr.group(2)) != n)):  # unreadable: nothing sure
-                prs = [(x[0], x[1], x[2], None if x[0] == n and _same(addr, said, x) else x[3], x[4]) for x in prs]
+                prs = [x._replace(thread=None) if x.number == n and _same(addr, said, x) else x for x in prs]
             continue
         sure, tid = (
             m.get("how") in HOWS,
             str(threadid.resolve(tid)) if isinstance(tid, str) and 0 < len(tid) <= ID_MAX else None,
         )
         if tid:
-            out.setdefault(n, []).append((repo, tid, sure, i))
+            out.setdefault(n, []).append(Stamp(repo, tid, sure, i))
         if m.get("url") and (addr is None or int(addr.group(2)) != n):
             continue  # an address that can't be read, or names another number, says nothing sure of this PR
-        prs.append((n, repo, addr.group(1) if addr else None, tid, str(m["sid"]) if m.get("sid") else None))
+        prs.append(Made(n, repo, addr.group(1) if addr else None, tid, str(m["sid"]) if m.get("sid") else None))
     _READ[:] = [(at, out, prs, lines)]
     return out, prs, lines
 
 
-def of_chat(repo: str | None, sid: str, home: str | None = None) -> list[int]:
-    """The PRs chat sid opened in the repo with key repo with no thread of their own (a chat's PR to main, an agent's
-    it sent: stamped by its session ID), oldest first, the `unfiled` lines applied."""
-    return [n for n, r, _, tid, s in _read(home)[1] if s == sid and not tid and r == repo]
+def of_chat(repo: str | None, sid: str, home: str | None = None) -> list[Made]:
+    """Return the PRs one chat opened in one repo with no thread of their own, oldest first.
+
+    The chat is sid, the repo the one with key repo: a chat's PR to main, or an agent's it sent, stamped by its
+    session ID. The `unfiled` lines are applied. A PR opened with `--repo` elsewhere is here too: is_at tells it
+    from this repo's PR of the same number."""
+    return [m for m in _read(home)[1] if m.session == sid and not m.thread and m.repo == repo]
+
+
+def is_at(m: Made, url: object) -> bool:
+    """Whether a stamped PR is the PR at a GitHub address.
+
+    The same owner/name, in any case, and number. A stamp with no address names its PR by number in the repo it was stamped in, so it is by number alone."""
+    import re
+
+    at = re.match(ADDRESS, url) if isinstance(url, str) else None
+    if m.address is None:
+        return at is None or int(at.group(2)) == m.number
+    return at is not None and at.group(1).lower() == m.address.lower() and int(at.group(2)) == m.number
 
 
 def stamps_of(tid: str, home: str | None = None) -> list[dict[str, object]]:
-    """Each stamp in force for a PR whose thread is tid (thread_of, in the stamp's own repo), as its line says it,
-    oldest first: what an old thread moved into the record takes (oldthreads)."""
+    """Return each stamp in force for a PR of one thread, as its line says it, oldest first.
+
+    The thread is tid, as thread_of reads it in the stamp's own repo. This is what an old thread moved into the record
+    takes (oldthreads)."""
     lines = _read(home)[2]
     return [dict(lines[i]) for i in sorted(_in_force(home).get(tid, ()))]  # copies: the cache stays as read
 
@@ -152,7 +196,9 @@ _IN_FORCE: list[tuple[tuple[str, int, int], dict[str, set[int]]]] = []
 
 
 def _in_force(home: str | None) -> dict[str, set[int]]:
-    """{thread: the lines of its stamps in force}: each stamp whose PR's thread (thread_of, in the stamp's own repo)
+    """Return the lines of each thread's stamps in force.
+
+    {thread: the lines of its stamps in force}: each stamp whose PR's thread (thread_of, in the stamp's own repo)
     is the thread it names. Worked out once for each state of the file, so a run over every thread (stamps_of) reads
     it once."""
     stamps = _stamps(home)
@@ -176,8 +222,10 @@ def thread_of(
     home: str | None = None,
     sure: bool = False,
 ) -> str | None:
-    """The thread stamped last for PR number in the repo with key repo (a stamp with no repo counts for any), when it's
-    one of among (the project's thread IDs) if given; sure: only a stamp that says how it was made. None when none is."""
+    """Return the thread stamped last for one PR in one repo, or None when none is.
+
+    The PR is number in the repo with key repo (a stamp with no repo counts for any), and the thread one of among
+    (the project's thread IDs) if given; sure: only a stamp that says how it was made."""
     if not isinstance(number, int) or isinstance(number, bool):
         return None
     for r, t, s, _ in reversed(_stamps(home).get(number, [])):
@@ -186,15 +234,26 @@ def thread_of(
     return None
 
 
-def of_pr(repo: str | None, pr: Mapping[str, object], home: str | None = None) -> str | None:
-    """The thread a PR as gh listed it ({number, body}) is the work of: a sure stamp's for its number in repo, in the
-    data folder home, else the ID line its description carries (threadid.in_pr), for a PR from before 6 Nov."""
-    return thread_of(repo, pr.get("number"), home=home, sure=True) or threadid.in_pr(pr.get("body"))
+def of_pr(
+    repo: str | None, pr: Mapping[str, object], home: str | None = None, among: Collection[str] | None = None
+) -> str | None:
+    """Return the thread a PR is the work of, by its sure stamp, else its description's ID line.
+
+    pr is the PR as gh listed it: {number, body}, or an open PR as ghprs.remote keeps it, with its ID line already read into "thread" and its
+    body dropped. The stamp is the last sure one for its number in repo, in the data folder home, that names one of
+    among (the project's threads) when given. The ID line is for a PR opened before stamps, and isn't checked against
+    among. This is the one rule for a PR's own thread: the hooks' merge hold and the page's rows (row_threads) both
+    call it."""
+    return thread_of(repo, pr.get("number"), among, home=home, sure=True) or (
+        threadid.resolve(pr["thread"]) if "thread" in pr else threadid.in_pr(pr.get("body"))
+    )
 
 
 def stamp(recs: Sequence[Mapping[str, object]], home: str | None = None, by: str | None = None) -> None:
-    """Adds each record (number, url, repo, how, and id with task, or no_thread) as a line, all at once: several hooks
-    and the app write here, one at a time. Each one that names its thread is also a `pr` line of that thread's own log
+    """Add each record as a line of the file, all at once.
+
+    Each record has number, url, repo, how, and id with task, or no_thread. Several hooks and the app write here, one
+    at a time. Each one that names its thread is also a `pr` line of that thread's own log
     (threadlog), made by `by`: the agent whose hook saw gh open it, else Shabash, which found it on GitHub."""
     if not recs:
         return
@@ -202,13 +261,13 @@ def stamp(recs: Sequence[Mapping[str, object]], home: str | None = None, by: str
     import threadlog
 
     for r in recs:
-        n = base.whole(r.get("number"))
+        n = base.maybe_whole(r.get("number"))
         if n is not None and r.get("id"):
             threadlog.note(
                 home or flags.home(),
                 r["id"],
                 {
-                    "at": base.text(r.get("at")),
+                    "at": base.ensure_text(r.get("at")),
                     "by": by or threadlog.SHABASH,
                     "kind": "pr",
                     "number": n,

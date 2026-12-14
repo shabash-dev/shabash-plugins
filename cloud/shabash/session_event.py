@@ -33,8 +33,7 @@ import kinds  # the closed sets, the events filed among them (agents loads it al
 import levers  # the product's counts and windows (a copy of the engine's, like flags)
 import own  # the data folder's files
 import shabash_line  # the line the person sees when Shabash steps in
-import whose_chat  # whether this chat is one Shabash is in
-from base import text
+from base import ensure_text
 
 # the hook's parts, one concern each: this file is its main() and the events it answers alone. A module is compiled
 # once and kept between runs; the file a hook starts as is compiled on every run
@@ -46,7 +45,7 @@ os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, promp
 TYPE_CHECKING = False  # never true when it runs: this hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from records import TookMark
+    from records_session import TookMark
     from session_types import Callable, Event, PlaceFn
 
 
@@ -54,23 +53,23 @@ def _keep_checks(e: Event, home: str, sid: str) -> None:
     """The repo's checks this turn says it did (checks_note.keep_done)."""
     import checks_note
 
-    try:
+    # the turn ends as it would; the PR's receipt still finds the line in the chat
+    with agentio.traced("session_event checks done"):
         checks_note.keep_done(home, sid, event_log.last_message(e), chat_place.where(e.get("cwd"), home))
-    except Exception:  # the turn ends as it would; the PR's receipt still finds the line in the chat
-        agentio.trace("session_event checks done")
 
 
 def _asking(mark: str, kind: str, e: Event, rec: Mapping[str, object]) -> None:
     """The marker file that says Claude is asking: made by a notification that asks, removed once the person has
     answered (a tool ran, a prompt came, the turn ended). An idle notice isn't a question."""
     try:
-        idle = kind == "Notification" and (
-            e.get("notification_type") == "idle_prompt" or "waiting for your input" in text(rec.get("msg")).lower()
+        idle = kind == kinds.NOTIFICATION and (
+            e.get("notification_type") == "idle_prompt"
+            or "waiting for your input" in ensure_text(rec.get("msg")).lower()
         )
-        if kind == "Notification" and not idle:
+        if kind == kinds.NOTIFICATION and not idle:
             os.makedirs(os.path.dirname(mark), exist_ok=True)
             open(mark, "w").close()
-        elif kind in ("Resumed", "UserPromptSubmit", "Stop") and own.exists(mark):
+        elif kind in ("Resumed", kinds.PROMPT, kinds.STOP) and own.exists(mark):
             os.remove(mark)
     except OSError:  # the marker is a courtesy: the next event sets it right
         pass
@@ -81,11 +80,11 @@ def _asking(mark: str, kind: str, e: Event, rec: Mapping[str, object]) -> None:
 # goes onto its thread's branch at the chat's Stop), and Claude Code about to compact the chat (compact_note: what its
 # summary keeps)
 ANSWERED_ALONE: dict[str, Callable[[Event], None]] = {
-    "SessionStart": lambda e: given_again(e) if agentio.profile(e).note_each_prompt else start_note(e),
+    kinds.SESSION_START: lambda e: given_again(e) if agentio.profile(e).note_each_prompt else start_note(e),
     "SubagentStart": lambda e: agent_started(e),
-    "SubagentStop": lambda e: agent_stopped(e),
-    "PostToolUseFailure": lambda e: step_failed(e),
-    "PreCompact": lambda e: compact_note.answer(e),
+    kinds.SUBAGENT_STOP: lambda e: agent_stopped(e),
+    kinds.TOOL_FAILED: lambda e: step_failed(e),
+    kinds.PRE_COMPACT: lambda e: compact_note.answer(e),
 }
 
 
@@ -94,7 +93,7 @@ def step_failed(e: Event) -> None:
     as a run of one of its thread's checks, that check's failed result is kept (after_tool.check_ran). Nothing else is
     read or kept of it, and the agent is told nothing."""
     home, sid = flags.home(), agentio.session_id(e)
-    tidy_event(e, "PostToolUse")
+    tidy_event(e, kinds.POST_TOOL)
     e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
     after_tool.check_ran(e, home, sid, tell=False)
 
@@ -153,47 +152,38 @@ def _wrote(tool: str, said: object) -> tuple[str | None, str] | None:
 def tidy_event(e: Event, kind: str) -> None:
     """In a Tidy up chat, a step that can change files ended, or the turn did, or the person's next message came: whose
     each change since is, is kept for Undo (tidystate). Never in the chat's way."""
-    try:
+    with agentio.traced("tidystate.after"):
         tidy = openedchats.tidy_of(agentio.session_id(e))
         if not tidy:
             return
         import tidystate
 
-        if kind in ("Stop", "UserPromptSubmit"):
+        if kind in (kinds.STOP, kinds.PROMPT):
             tidystate.turn(tidy)
-        elif kind == "PostToolUse" and (step := agentio.writes(e)):
+        elif kind == kinds.POST_TOOL and (step := agentio.writes(e)):
             tidystate.after(tidy, *step, _wrote(str(e.get("tool_name")), e.get("tool_response")))
-    except Exception:
-        agentio.trace("tidystate.after")
 
 
 def chore_event(e: Event, kind: str, ours: bool) -> None:
-    """A chore chat Shabash opened (openedchats.chore_chat: a clean-up, Tidy up, Share...), at any message in it: what
-    it's doing is logged, marked "chore", so the app knows the window and the folder are in use and makes no thread of
-    it (live.events, rows.new_sessions), and what it sends to GitHub is. No task is taken, no list, branch or issue is
-    linked to it, and its Stop is never answered with more work, so it never joins the thread whose list its job names
-    (Generate steps). /thread is answered (row_link.open_row). ours: Shabash sent this prompt, so the line about macOS's
-    popup may show (prompt_note.say_popup)."""
+    """Log any message in a chore chat Shabash opened (openedchats.chore_chat: a clean-up, Tidy up, Share...).
+
+    What it's doing is logged, marked "chore", so the app knows the window and the folder are in use and makes no
+    thread of it (live.events, rows.new_sessions), and what it sends to GitHub is. No task is taken, no list, branch or
+    issue is linked to it, and its Stop is never answered with more work, so it never joins the thread whose list its
+    job names (Generate steps). /thread is answered (row_link.open_row). ours: Shabash sent this prompt, so the line
+    about macOS's popup may show (prompt_note.say_popup)."""
     tidy_event(e, kind)
-    home, sid = flags.home(), agentio.session_id(e)
-    e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
-    mark = os.path.join(home, "asking", sid) if sid else None
+    home = flags.home()
+    sid, mark = _chat_of(e, home)
     turns.note_said(e, kind, home, sid)
     if prompt_note.opens_row(e, kind):
         return
-    if kind == "PostToolUse":
-        if not _tool_logged(e, home, mark):
-            return
-        kind = "Resumed"
-    os.makedirs(home, exist_ok=True)
-    rec = event_log.record(e, kind)
-    prompt_note.say_popup(e, home, ours, rec.get("where"))
-    if mark:
-        _asking(mark, kind, e, rec)
+    logged = _logged_as(e, kind, home, mark)
+    if logged is None:
+        return
+    rec = _record(e, logged, home, ours, mark)
     event_log.log(home, {**rec, "chore": True})
-    out = shabash_line.alone(e)
-    if out:
-        print(json.dumps(out))
+    _answer(shabash_line.alone(e))
 
 
 def no_thread(e: Event, kind: str, ours: bool) -> bool:
@@ -213,20 +203,19 @@ def heard() -> Event | None:
     e = agentio.event()
     if e is None:
         return None  # Shabash was deleted or is in the Trash, or the input isn't JSON
-    if not agentio.answered(e) or not whose_chat.ours(e):
-        return None  # an agent that's off, or a chat Shabash isn't in
-    # Cursor runs Shabash's own entry in ~/.cursor/hooks.json and the copy in ~/.claude/settings.json: the copy steps
-    # aside wherever the entry is there, so each event is counted once
-    return None if agentio.twin(e, "session_event") else e
+    # an agent that's off, a chat Shabash isn't in, or the copy in ~/.claude/settings.json Cursor runs beside Shabash's
+    # own entry in ~/.cursor/hooks.json, which steps aside so each event is counted once
+    return e if agentio.heard(e, "session_event") else None
 
 
 def main() -> None:
+    """Answer one hook event: log it on its chat's line, and say what Shabash tells the agent, if anything."""
     e = heard()
     if e is None:
         return
     kind = e.get("hook_event_name") or ""
-    if kind == "PermissionRequest":
-        kind = "Notification"  # Codex is about to ask you: what Claude's permission prompt says
+    if kind == kinds.PERMISSION_REQUEST:
+        kind = kinds.NOTIFICATION  # Codex is about to ask you: what Claude's permission prompt says
     if kind in ANSWERED_ALONE:
         return ANSWERED_ALONE[kind](e)
     if kind not in kinds.FILED_EVENTS:
@@ -236,56 +225,103 @@ def main() -> None:
     if no_thread(e, kind, ours):
         return
     home = flags.home()
-    # while Claude is asking, a marker file says so; the first tool that runs after means you answered
+    sid, mark = _chat_of(e, home)
+    place, took = _note_turn(e, kind, home, sid)
+    if prompt_note.opens_row(e, kind):
+        return
+    if kind == kinds.POST_TOOL:
+        _answer_tool(e, home, sid, took)
+    logged = _logged_as(e, kind, home, mark)
+    if logged is None:
+        return  # the usual tool step: two stats, nothing written
+    rec = _record(e, logged, home, ours, mark)
+    _answer_turn(e, logged, home, sid, rec, place)
+
+
+def _chat_of(e: Event, home: str) -> tuple[str, str | None]:
+    """Return the event's chat and its asking mark, and set the event's folder to the chat's.
+
+    chat_place.chat_cwd finds that folder.     While Claude is asking, the mark (a file) says so; the first tool that runs after means the person answered."""
     sid = agentio.session_id(e)
     e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
-    mark = os.path.join(home, "asking", sid) if sid else None
-    # where this folder is in Shabash, asked once by whoever wants it first; a cloud session's branch is the cloud's
+    return sid, (os.path.join(home, "asking", sid) if sid else None)
+
+
+def _note_turn(e: Event, kind: str, home: str, sid: str) -> tuple[PlaceFn, TookMark | None]:
+    """Note the event on its chat before it's logged.
+
+    That is the task named, the turn, what was said, and the branch.
+
+    Returns where the folder is in Shabash (asked once, by whoever wants it first; a cloud session's branch is the
+    cloud's) and the task mark taken (mark_box.take_task). What was said is noted before the event's line is logged:
+    the app reads both at that line."""
     cloud = (e["branch"] if isinstance(e.get("branch"), str) else None,) if e.get("cloud") is True else None
     place = chat_place.place_of(e.get("cwd"), home, sid, cloud)
     took = mark_box.take_task(e, kind, home, sid, place)
     mark_box.log_task(home, e.get("session_id"), took)
     turns.note_turn(e, kind, home, sid)
-    turns.note_said(e, kind, home, sid)  # before the event's line is logged: the app reads both at that line
+    turns.note_said(e, kind, home, sid)
     chat_branch.note_branch(kind, home, sid, place)
-    if prompt_note.opens_row(e, kind):
-        return
-    if kind == "PostToolUse":
-        _answer_tool(e, home, sid, took)
-        if not _tool_logged(e, home, mark):
-            return  # the usual case: two stats, nothing written
-        kind = "Resumed"
+    return place, took
+
+
+def _logged_as(e: Event, kind: str, home: str, mark: str | None) -> str | None:
+    """Return the kind the event is logged as, or None when it isn't logged.
+
+    A tool step is logged only when Claude was asking (its mark is there), as "Resumed": the person answered. Its sends
+    to GitHub and applied changes are logged either way (_tool_logged)."""
+    if kind != kinds.POST_TOOL:
+        return kind
+    return "Resumed" if _tool_logged(e, home, mark) else None
+
+
+def _record(e: Event, kind: str, home: str, ours: bool, mark: str | None) -> dict[str, object]:
+    """Return the event's log line, with what it says of the popup and the asking mark.
+
+    event_log.record builds the line for events.jsonl.     ours: Shabash sent this prompt, so the line about macOS's popup may show (prompt_note.say_popup)."""
     os.makedirs(home, exist_ok=True)
     rec = event_log.record(e, kind)
     prompt_note.say_popup(e, home, ours, rec.get("where"))
     if mark:
         _asking(mark, kind, e, rec)
+    return rec
+
+
+def _answer_turn(e: Event, kind: str, home: str, sid: str, rec: dict[str, object], place: PlaceFn) -> None:
+    """Log the event's line and answer it, a Stop with what it sends and a prompt with its notes.
+
+    Any other event gets its line alone.
+
+    Claude writes its notes' files itself; Codex saves them with Shabash's helper, so it gets notes once that's set
+    up; Cursor's prompt hook can't carry notes, so Cursor gets them when a chat starts (start_note), and a thread
+    command's, and a block turned on or off since, with its first tool step (keep_command). The person's decisions are
+    handed over after the turn's last word is logged, so the decision is never older than the row."""
     cleanup_ask.note_jobs(e, home, sid, rec)
-    go = _stop(e, home, sid, rec) if kind == "Stop" else None
-    # Claude writes its notes' files itself; Codex saves them with Shabash's helper, so it gets notes once that's set
-    # up; Cursor's prompt hook can't carry notes, so Cursor gets them when a chat starts (start_note), and a thread
-    # command's, and a block turned on or off since, with its first tool step (keep_command)
+    go = _stop(e, home, sid, rec) if kind == kinds.STOP else None
     p = agentio.profile(e)
-    if kind == "UserPromptSubmit" and (not p.helper_file or agentio.helper_here(e)):
+    if kind == kinds.PROMPT and (not p.helper_file or agentio.helper_here(e)):
         (_say_notes if p.note_each_prompt else prompt_note.keep_command)(e, home, sid, place)
     event_log.log(home, rec)
-    parks.hand_over(kind, home, sid)  # after the turn's last word is logged: the decision is never older than the row
-    out = shabash_line.add(e, agentio.carry_on(e, home, go), go) if go else shabash_line.alone(e)
+    parks.hand_over(kind, home, sid)
+    _answer(shabash_line.add(e, agentio.carry_on(e, home, go), go) if go else shabash_line.alone(e))
+
+
+def _answer(out: Mapping[str, object] | None) -> None:
+    """Print the hook's answer to the agent, in its shape, when there is one."""
     if out:
         print(json.dumps(out))
 
 
 def _answer_tool(e: Event, home: str, sid: str, took: TookMark | None) -> None:
-    """A tool step's answer: the run's step counted, then what Shabash tells Claude after it, in one answer per call,
-    in each agent's shape, or the line alone when Claude is told nothing."""
+    """Count the run's step, then print the hook's answer for one tool call: what Shabash tells Claude after it, in
+    each agent's shape, or the line alone when Claude is told nothing. Writes the step count, commit stamps and task
+    state on the way (_run_step, after_tool)."""
     _run_step(home, sid)
     said = after_tool.said_after_tool(e, home, sid, took)
     after = after_tool.after_tool(e, home, sid)
     if after and not mark_box.noted(took):
         said.append(after)
-    out = shabash_line.add(e, agentio.context(e, " ".join(said)), *said) if said else shabash_line.alone(e)
-    if out:
-        print(json.dumps(out))
+    _answer(shabash_line.add(e, agentio.context(e, " ".join(said)), *said) if said else shabash_line.alone(e))
 
 
 def _tool_logged(e: Event, home: str, mark: str | None) -> bool:
@@ -333,41 +369,64 @@ def _run_step(home: str, sid: str | None) -> None:
 
 
 def given_again(e: Event) -> None:
-    """Claude Code started, resumed, cleared or compacted this chat (SessionStart): the standing rules it was told
-    (standing) go in full again. After a compaction they go at once, with the note, since the rest of a turn can
-    run after it before the person's next message; a resumed or cleared chat gets them with its next message. A resumed
-    chat still reads what it was told, so which rules that was is kept (standing_rules.due_again)."""
+    """Give a chat its standing rules in full again when Claude Code started, resumed, cleared or compacted it.
+
+    After a compaction they go at once, with the note, since the rest of a turn can run after it before the person's
+    next message; a resumed or cleared chat gets them with its next message. A subagent's own compaction (Claude
+    Code's agent_id on the event; its session_id is the chat's) is neither: the chat still holds what it was told, and
+    the agent gets its SubagentStart words back from Claude Code itself. A chat's start also prunes the chats' records."""
     home, sid = flags.home(), agentio.session_id(e)
-    if not sid or not agentio.profile(e).says_compacted:
+    if not sid or e.get("agent_id") or not agentio.profile(e).says_compacted:
         return
-    if e.get("source") in ("compact", "clear"):
-        standing_rules.forget_given(home, sid)
-    else:
-        standing_rules.due_again(home, sid)
+    _rules_due_again(e, home, sid)
     cleanup_ask.note_resumed(e, home, sid)
     import chat_tools
 
     chat_tools.began(e)
-    if e.get("source") == "startup":  # once a chat: each chat's records, kept a while, then taken out
-        import status_note
+    if e.get("source") == "startup":
+        _prune_chat_records(home)
+    if e.get("source") == "compact":
+        _compacted_note(e, home, sid)
 
-        for kind in (
-            standing_rules.GIVEN,
-            standing_rules.NOTE,
-            "keptup",
-            "migrationtold",
-            chat_tools.KIND,
-            status_note.GOAL,
-        ):
-            standing_rules.prune(os.path.join(home, kind), levers.CHAT_RECORDS_KEPT_DAYS)
-        # the app sorts by this one, so a chat left open and quiet keeps it as long as its thread is listed
-        standing_rules.prune(os.path.join(home, turns.SAID), levers.THREAD_QUIET_DAYS)
-    # Start of day's chat gets no task note (day_chat_logged), unless Claude named other work there
-    if e.get("source") == "compact" and not (
-        day_start.day_chat(e, "SessionStart", home, sid) and not mark_box.box_waiting(home, sid)
+
+def _rules_due_again(e: Event, home: str, sid: str) -> None:
+    """Mark the standing rules due again, as the chat's start, resume, clear or compaction leaves them.
+
+    A compacted or cleared chat no longer holds what it was told; a resumed one still reads it, so which rules it was
+    told is kept."""
+    if e.get("source") in ("compact", "clear"):
+        standing_rules.forget_given(home, sid)
+    else:
+        standing_rules.due_again(home, sid)
+
+
+def _prune_chat_records(home: str) -> None:
+    """Take out each chat's records once they're past their keep window: once a chat, at its start.
+
+    The record the app sorts by (turns.SAID) is kept as long as its thread is listed, so a chat left open and quiet
+    keeps it."""
+    import chat_tools, status_note
+
+    for kind in (
+        standing_rules.GIVEN,
+        standing_rules.NOTE,
+        "keptup",
+        "migrationtold",
+        chat_tools.KIND,
+        status_note.GOAL,
     ):
-        e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
-        _say_notes(e, home, sid, chat_place.place_of(e.get("cwd"), home, sid))
+        standing_rules.prune(os.path.join(home, kind), levers.CHAT_RECORDS_KEPT_DAYS)
+    standing_rules.prune(os.path.join(home, turns.SAID), levers.THREAD_QUIET_DAYS)
+
+
+def _compacted_note(e: Event, home: str, sid: str) -> None:
+    """Give a compacted chat its note at once, since the rest of a turn can run before the next message.
+
+    _say_notes gives it. Start of day's chat gets none (day_start.day_chat_logged), unless Claude named other work there."""
+    if day_start.day_chat(e, kinds.SESSION_START, home, sid) and not mark_box.box_waiting(home, sid):
+        return
+    e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
+    _say_notes(e, home, sid, chat_place.place_of(e.get("cwd"), home, sid))
 
 
 def _say_notes(e: Event, home: str, sid: str, place: PlaceFn) -> None:
@@ -400,7 +459,7 @@ def start_note(e: Event) -> None:
         home,
         {
             "sid": e.get("session_id"),
-            "event": "SessionStart",
+            "event": kinds.SESSION_START,
             "agent": e.get("agent"),
             "cwd": e.get("cwd"),
             "at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -410,10 +469,8 @@ def start_note(e: Event) -> None:
 
 def program_main() -> None:
     """The hook for a session's event, started by name (mac/shabash_engine.py) or as a script."""
-    try:
+    with agentio.traced("session_event"):  # a hook must never get in the way of a session
         main()
-    except Exception:
-        agentio.trace("session_event")  # a hook must never get in the way of a session
 
 
 if __name__ == "__main__":

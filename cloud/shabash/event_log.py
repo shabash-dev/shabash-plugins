@@ -1,6 +1,6 @@
 """The line events.jsonl gets for each event: when, where, the agent's process and terminal, and how a turn ended
 (its NEEDS YOU line); and going.jsonl's line for each send at a turn's end and what the turn after it did
-(note_going). Part of the prompt hook (session_event.py)."""
+(note_going). Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
@@ -42,8 +42,8 @@ def last_said(transcript: str, why: str) -> str | None:
     return None
 
 
-# a line that starts "NEEDS YOU:" (after a list mark or bold), never the words quoted mid-sentence: on 7 Oct a reply
-# that explained the convention ("it ends with `NEEDS YOU:`, and the app notifies you…") showed as Claude asking
+# a line that starts "NEEDS YOU:" (after a list mark or bold), never the words quoted mid-sentence: a reply that
+# explains the convention ("it ends with `NEEDS YOU:`, and the app notifies you…") isn't Claude asking
 NEEDS = re.compile(r"^[ \t>*_-]*NEEDS YOU:[*_]*[ \t]*(\S.*)$", re.M)
 
 
@@ -254,12 +254,12 @@ def record(e: Event, kind: str) -> dict[str, object]:
         "at": datetime.datetime.now().isoformat(timespec="seconds"),
         "cwd": e.get("cwd"),
     }
-    rec.update(agents.stored(e["agent"]))
+    rec.update(agents.make_agent_field(e["agent"]))
     if e.get("transcript_path"):
         rec["transcript"] = e["transcript_path"]  # its last write says whether Claude is still going
-    if kind == "Notification":
+    if kind == kinds.NOTIFICATION:
         if (
-            e.get("hook_event_name") == "PermissionRequest"
+            e.get("hook_event_name") == kinds.PERMISSION_REQUEST
         ):  # Codex: what it wants to run, as Claude's prompt would say it
             inp = agentio.tool_input(e)
             what = inp.get("description") or inp.get("command") or e.get("tool_name") or ""
@@ -269,7 +269,7 @@ def record(e: Event, kind: str) -> dict[str, object]:
             rec["msg"] = str(e.get("message") or "")[:200]
             if e.get("notification_type"):
                 rec["type"] = e["notification_type"]
-    if kind == "UserPromptSubmit":
+    if kind == kinds.PROMPT:
         # its latest prompt: finds a PR's review chat (rows.review_sessions); never a title
         rec["prompt"] = str(e.get("prompt") or "").strip()[:120]
     if e.get("cloud") is True:
@@ -281,7 +281,7 @@ def record(e: Event, kind: str) -> dict[str, object]:
             rec["server"] = e["server"][:80]  # on a server of the person's own, by its name (cloudinbox.server_script)
         if isinstance(e.get("at"), str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", e["at"]):
             rec["at"] = e["at"]
-    elif kind in ("Stop", "Notification", "UserPromptSubmit", "Resumed"):
+    elif kind in (kinds.STOP, kinds.NOTIFICATION, kinds.PROMPT, "Resumed"):
         # where this session lives, so Shabash can bring the right window forward: tmux, a terminal app, an editor
         # (VS Code, JetBrains) or the desktop app, from the process list above Claude, never the environment (rule 2).
         # Every line that can be a session's latest says its pid, so it's open only by its own process (live._from_procs)
@@ -289,14 +289,14 @@ def record(e: Event, kind: str) -> dict[str, object]:
         note_window(rec, tty, pid)
         if around:
             rec["where"] = around
-    if kind == "Stop":
+    if kind == kinds.STOP:
         rec.update(_turn_end(e))
     return rec
 
 
 def note_going(home: str, sid: str, **k: str) -> None:
     """One line in ~/.shabash/going.jsonl: a send and what it was for, or what the turn after it did. Counts only,
-    never what was said (Robin, 8 Oct: on for everyone once fewer than about 1 send in 4 does nothing)."""
+    never what was said: the count that shows whether sends on do something."""
     import datetime
 
     try:
@@ -316,9 +316,8 @@ def log(home: str, rec: Mapping[str, object]) -> None:
 def still_running(head: bytes, tail: bytes) -> bytes:
     """From the lines a cut drops, each chat's last stretch (its lines from its latest prompt on) when the chat has no
     line in what's kept and its process still runs: the only record of that chat's window, which Resume brings forward,
-    and of what its turn ended on (3 Nov: four chats open in Terminal had their lines cut after a day and a half quiet,
-    so Resume reopened them). A few lines per open chat, so the log stays bounded; a chat whose process ended goes with
-    the cut, as before."""
+    and of what its turn ended on, so a quiet chat still open in Terminal isn't reopened by Resume. A few lines per open
+    chat, so the log stays bounded; a chat whose process ended goes with the cut, as before."""
     kept = {rec.get("sid") for rec in map(_parsed, tail.splitlines()) if rec}
     stretch: dict[str, list[bytes]] = {}
     pids: dict[str, int] = {}
@@ -327,7 +326,7 @@ def still_running(head: bytes, tail: bytes) -> bytes:
         sid = (rec or {}).get("sid")
         if not rec or not isinstance(sid, str) or sid in kept:
             continue
-        if kinds.logged_event(rec) == "UserPromptSubmit" or sid not in stretch:
+        if kinds.logged_event(rec) == kinds.PROMPT or sid not in stretch:
             stretch.pop(sid, None)  # re-added last, so the chats kept stay in the order they last wrote
             stretch[sid] = []
         stretch[sid].append(line)

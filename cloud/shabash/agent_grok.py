@@ -2,23 +2,22 @@
 the files of its own in a repo, and what its hooks can and can't do.
 
 Plain data, the fields agents.Profile lists and documents, read by agents.py, which makes its profile. Nothing
-imported but the shared pieces Grok matches: agent_claude's (Claude-compatible hooks and slash commands) and
-agent_codex's (a hooks file of its own in Claude's shapes).
+imported but the shared pieces Grok matches, agent_shared's: Claude-compatible hooks and slash commands, and a hooks
+file of its own in Claude's shapes.
 The hooks and the PR receipt carry a copy (plugin/hooks/, mac/build.sh) and import it on every prompt.
 """
 
 from __future__ import annotations
 
-import agent_claude  # slash commands and Claude-shaped hooks: Grok's events use the same names
-import agent_codex  # what an agent with its own Claude-shaped hooks file is: Grok is the same
+import agent_shared  # slash commands, Claude-shaped hooks and a hooks file of its own: Grok's are the same
 
 # whether the shell step a hook event reports passed: never said, as Codex's, until tools/hook_probe.py has been run
 # in Grok Build and shows a field that tells a passed step from a failed one (docs/SETTINGS.md §4.9). So no check's result
 # is recorded from Grok (check_runs), and it has no entry for a failed step (agent_claude.FAILED_STEP)
-ran = agent_codex.ran
+read_step_result = agent_shared.never_said
 
 # Grok's own tool names, each as Claude Code's (its docs' tool name aliases: docs.grok.com/build/features/hooks;
-# github.com/xai-org/grok-build docs/user-guide/10-hooks.md, read 3 Dec)
+# github.com/xai-org/grok-build docs/user-guide/10-hooks.md)
 TOOLS = {
     "run_terminal_command": "Bash",
     "read_file": "Read",
@@ -73,20 +72,20 @@ PROFILE: dict[str, object] = dict(
     # Grok loads every ~/.grok/hooks/*.json; Shabash writes one file so Install/Remove find only its own
     hooks_file="~/.grok/hooks/shabash.json",
     commands_dir="~/.grok/commands",
-    **agent_claude.COMMANDS,  # "/" and {}.md, same as Claude Code and Cursor
+    **agent_shared.COMMANDS,  # "/" and {}.md, same as Claude Code and Cursor
     reads_commands_of=("codex",),  # also picks up ~/.agents/skills when present
     program="grok",
     get_from="x.ai/cli",
     install_cmd="curl -fsSL https://x.ai/cli/install.sh | bash",
     install="Install Grok Build from x.ai/cli",
-    **agent_codex.TERMINAL_ONLY,
+    **agent_shared.TERMINAL_ONLY,
     procs=("grok", "xai-grok-pager"),
     # headless one-shot; refine flags once a sample headless run is checked
     headless=("grok", "-p", "--output-format", "text"),
     # Claude-compatible events in a hooks file of its own, and Grok keeps its sessions (no archive at the end). It also
     # runs the hooks in ~/.claude/settings.json and ~/.cursor/hooks.json, Shabash's copies there included, which step
     # aside for its own entry's (agentio.twin); Shabash writes only ~/.grok/hooks
-    **{**agent_codex.OWN_CLAUDE_SHAPED_HOOKS, "runs_claude_hooks": True},
+    **{**agent_shared.OWN_CLAUDE_SHAPED_HOOKS, "runs_claude_hooks": True},
     helper_file="~/.grok/config.toml",  # MCP helper can land here later
     typed_from_hooks=True,
     reads_claude_skills=True,  # also reads .claude/skills and Claude marketplaces
@@ -103,13 +102,14 @@ PROFILE: dict[str, object] = dict(
     shows_line=False,
     says_compacted=False,  # SessionStart does not say when it compacted
     reader="grok",
+    runs_checkout_guard=False,
     checks_unread="Grok Build's isn't read yet",
     settings_files=("config.toml",),
     # its fields in camelCase: hookEventName, which no other agent sends, tells its events apart (its repo's guide
     # gives it Grok's own name, "pre_tool_use", beside Claude's as hook_event_name, "PreToolUse"; agentio.normalize
     # reads either); its tool names are its own (TOOLS)
     **{
-        **agent_claude.HOOK_SHAPES,
+        **agent_shared.HOOK_SHAPES,
         "version_field": "hookEventName",
         "hook_tools": TOOLS,
         "hook_fields": {
@@ -132,13 +132,14 @@ PROFILE: dict[str, object] = dict(
     # Grok's own name (_own_matchers), which is the step agentio.twin's copies step aside for
     hook_entries={
         k: [(own, script) for m, script in v for own in _own_matchers(m)]
-        for k, v in agent_claude.HOOK_ENTRIES.items()
+        for k, v in agent_shared.CLAUDE_ENTRIES.items()
         if k != "PreCompact"
     },
     row_link=False,
     commands_copied=False,
     commands_record="commands_grok",
     resume_args=("-r", "{}"),
+    resume_mark=("source", "cli"),  # only a chat started from its CLI reopens in a terminal
     start_session_flag="--session-id",
     missing_says=(
         "This work was done in Grok Build, but Shabash can't find the grok command. Install Grok Build "
@@ -149,4 +150,5 @@ PROFILE: dict[str, object] = dict(
     missing_command="which grok",
     # its built-in explore and general-purpose subagents (docs.x.ai/build/features/subagents)
     subagent_lookups="send broad searches to an explore subagent and screenshot checks to a general-purpose subagent; ",
+    **agent_shared.NO_CLAUDE_EXTRAS,
 )

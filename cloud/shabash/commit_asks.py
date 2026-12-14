@@ -1,5 +1,8 @@
-"""Which of a typed thread's asks a commit changed (docs/THREAD-RECORD.md step 3), kept with the commit's stamp
-(commit-marks.jsonl) and its line in the thread's log:
+"""Record which of a typed thread's steps a commit changed.
+
+An ask here is a step of the work (threadrecord.Ask), never the person's typed messages (asks.py). Which asks a
+commit changed (docs/THREAD-RECORD.md step 3) is kept with the commit's stamp (commit-marks.jsonl) and its line in
+the thread's log:
 
   ask      the ask last started in the commit's chat (a `started` line)
   touches  the asks whose plan folders hold a file the commit changed (`git diff-tree --raw`); the files' names
@@ -14,7 +17,7 @@ and a commit touches an ask only through a folder of the commit's own repo.
            never outside, since bringing the default branch in isn't work outside the plan, and the record never asks
            which ask it counts for (threadrecord.fold's undecided)
 
-  added    the lines it added and removed, from `git diff-tree --numstat` (Robin, 4 Dec: trust rule 1), a binary
+  added    the lines it added and removed, from `git diff-tree --numstat` (trust rule 1), a binary
   removed  file's counted as none, as git counts none; never for a merge, which git gives no lines for against one
            parent, nor for one of more files than are counted (rewrites.counted). A rebase's copy is counted again
            when it's stamped (rewrites.stamp_copies), since a conflict resolved on the way can change it
@@ -76,7 +79,7 @@ def fields(home: str, tid: str | None, sid: str, folder: str | None, sha: str, c
     (git's reflog says it brings another commit's work: commit_stamps.carried), which no pass is carried to. Raises
     OSError (git, or a log that can't be read)."""
     events = threadlog.read(home, tid) if tid else []
-    if not folder or not threadrecord.typed(events):
+    if not folder or not threadlog.typed(events):
         return {}, None
     parents = _git(folder, "rev-list", "--parents", "-n", "1", sha)
     raw = _git(folder, "diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha)
@@ -148,8 +151,8 @@ def _held(events: list[threadlog.Event]) -> dict[str, bool]:
 
 def _stamps(data: bytes, word: str) -> list[dict[str, object]]:
     """The stamps among commit-marks.jsonl's bytes whose line holds word as a JSON string, in the file's order. Only
-    those lines are parsed: the file is searched as bytes, so its cost is its size, not its lines (5,578 lines on
-    27 Nov, and growing)."""
+    those lines are parsed: the file is searched as bytes, so its cost is its size, not its lines (thousands of
+    lines, and growing)."""
     needle, out, at = json.dumps(word).encode(), [], 0
     while (hit := data.find(needle, at)) >= 0:
         start, end = data.rfind(b"\n", 0, hit) + 1, data.find(b"\n", hit)
@@ -238,7 +241,7 @@ def _strings(x: object) -> list[str]:
 
 def _line(m: Mapping[str, object]) -> threadlog.Event:
     """A commit's line from its stamp, by Shabash, which saw the stamp and not who made the commit."""
-    line: threadlog.Event = {"by": threadlog.SHABASH, "kind": "commit", "sha": base.text(m.get("sha"))}
+    line: threadlog.Event = {"by": threadlog.SHABASH, "kind": "commit", "sha": base.ensure_text(m.get("sha"))}
     for k in ("subject", "sid", "branch", "repo", "copy_of"):
         line[k] = base.maybe_text(m.get(k))
     ask, touches, outside, brought = (m.get(k) for k in FIELDS)
@@ -269,7 +272,7 @@ def stamped(home: str, tid: str, events: list[threadlog.Event]) -> list[threadlo
     for m in _in_force(tid, words.get(tid, set()), last.__getitem__, _held(events), ()):
         line = _line(m)
         line.pop("ask", None), line.pop("touches", None), line.pop("outside", None)
-        line["at"] = base.text(m.get("at"))
+        line["at"] = base.ensure_text(m.get("at"))
         out.append(line)
     return out
 
@@ -283,11 +286,11 @@ def made_good(home: str, tid: str, but: Collection[str] = ()) -> int:
     that still can't be written, or a log that can't be read, is said in errors.log and tried at the next write."""
     try:
         events = threadlog.read(home, tid)
-        missed = _missed(home, tid, _held(events), but) if threadrecord.typed(events) else []
+        missed = _missed(home, tid, _held(events), but) if threadlog.typed(events) else []
 
         def make(log: int) -> threadlog.Event | None:
             held = _held(threadlog.events(log))  # the log as it is while it's this writer's alone
-            return next((_line(m) for m in missed if not held.get(base.text(m.get("sha")))), None)
+            return next((_line(m) for m in missed if not held.get(base.ensure_text(m.get("sha")))), None)
 
         return sum(threadlog.append_made(home, tid, make) is not None for _ in missed)
     except (OSError, ValueError):

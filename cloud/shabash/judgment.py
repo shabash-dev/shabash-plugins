@@ -5,9 +5,9 @@ thread's plan names its design and its checks itself (threadrecord.PLAN_NEEDS), 
 And the ids of the sections a thread's plan may say it read (section_ids, for thread_calls), and which helpers a
 plan's `reuses` names that its repo hasn't got (not_in_repo, a `git grep` by name).
 
-The misses they come from: on 9 Oct, unpushed commits matched to GitHub's by their message, which only covered for
-copies pushed under new hashes (the fix was to push the one commit; 42cd579, reverted in ae6f69c); on 13 Oct, a chat
-filed under the first folder it ran in and cut to its top 5 branches, so the branch its PR was made on was dropped.
+What each guards against: commits matched to GitHub's by their message cover for copies pushed under new hashes
+instead of pushing the one commit; a chat filed under the first folder it ran in and cut to its top branches drops
+the branch its PR was made on.
 
 Hook-only: imports nothing outside the standard library but the modules the hooks carry (fixcheck, docsread, reads)."""
 
@@ -23,7 +23,7 @@ import docsread, fixcheck, reads  # reads: the git it runs, and why (a copy of t
 TEXT = r"(subject|title|message|msg|summary|label|name|body|description)s?"
 # each kind of guess and its pattern over an added line, matched without regard to case
 GUESS_PATTERNS = {
-    # a commit's message or subject read from git, to match on (42cd579 matched commits by %B)
+    # a commit's message or subject read from git, to match on
     # not a shortcut: the pattern that finds one
     "message": r"--(format|pretty)=\S*%[sBb](?![a-z])|--grep\b|%\((subject|contents|body)\)",
     # not a shortcut: the pattern that finds a similarity match
@@ -33,14 +33,14 @@ GUESS_PATTERNS = {
     rf"\bby_{TEXT}\b|\{{\s*\w+(\[[\"']{TEXT}[\"']\]|\.{TEXT})\s*:",
     # two times said to be the same thing because they're close
     "window": r"\babs\([^)]*\b\w*(time|ts|date|stamp|mtime|ctime|created|updated|at)\w*\b[^)]*\)\s*<=?",
-    # an id or key built from a name (12 Oct: a thread id made from a slug of the task's name, to find its row)
+    # an id or key built from a name, such as a thread id made from a slug of the task's name to find its row
     "slug": r"\b(?:\w*_)?(?:t?id|key)s?\b[^\n=]*(?<![!<>=])=(?!=)[^\n]*\bslug\w*\(|f[\"'][^\"'\n]*\{[^}\n]*\bslug\w*\(",
 }
-# one value kept of many, which later steps then treat as the fact (13 Oct: a chat filed under the first folder it ran
-# in, cut to its top 5 branches, given the one thread it spent longest on, so a PR's branch was dropped). Case matters
+# one value kept of many, which later steps then treat as the fact (a chat filed under the first folder it ran in, cut
+# to its top branches, given the one thread it spent longest on, drops a PR's branch). Case matters
 KEPT_PATTERNS = {
     # a stored field that keeps its first value while later records say otherwise. A literal on the right (`x = x
-    # || {}`, `port ??= 3000`) sets up a default; the 13 Oct line took its value from another record
+    # || {}`, `port ??= 3000`) sets up a default; one that takes its value from another record is the shortcut
     "first": r"(\b\w+(?:\[[^\]]+\]|\.\w+)+)\s*(?:=\s*\1\s+(?:or|\|\||\?\?)\s+|\?\?=\s*)"
     r"(?!\s*(?:[\[{\d'\"`]|(?:true|false|None|null|undefined)\b))",
     "top": r"\bmost_common\(\s*\d",
@@ -106,7 +106,7 @@ def guesses(diff: str) -> list[tuple[str, int, str]]:
     return out
 
 
-# ---------- a thread's plan and its repo's own docs (docsread.py; Robin, 12 Nov) ----------
+# ---------- a thread's plan and its repo's own docs (docsread.py) ----------
 
 
 def section_ids(real: str) -> set[str]:
@@ -115,14 +115,14 @@ def section_ids(real: str) -> set[str]:
     return {x["id"] for d in docsread.for_list(real, "plan") for x in d["contents"]}
 
 
-# ---------- a typed plan's `reuses`, looked for in its repo (Robin, 20 Nov: quality by default) ----------
+# ---------- a typed plan's `reuses`, looked for in its repo ----------
 
-BACKTICKED = re.compile(r"`([A-Za-z_][\w.]{2,80})`")  # a name in backticks: `base.text`, `badge`
+BACKTICKED = re.compile(r"`([A-Za-z_][\w.]{2,80})`")  # a name in backticks: `base.ensure_text`, `badge`
 
 
 def reused(names: list[str]) -> list[str]:
     """The helper names a plan's `reuses` gives in backticks, as the plan guide asks (standards.DESIGN_LINES) and the
-    old plan's `Reuses:` line was read, once each, in order: each by the name its file defines (`base.text` is
+    old plan's `Reuses:` line was read, once each, in order: each by the name its file defines (`base.ensure_text` is
     `text`). Words outside backticks (`none`, a sentence) name no helper, so they're never looked for."""
     out: dict[str, None] = {}
     for n in names:
@@ -138,7 +138,7 @@ DEFINED = re.compile(r"(?:def|class|function|const|let)\s+(\w+)|(?<!\w)(\w+) = "
 
 def not_in_repo(names: list[str], cwd: str) -> list[str]:
     """The names no tracked file of cwd's repo defines (DEFINES: a function, class or value of that name, so a common
-    word used anywhere doesn't count), over the whole repo whatever folder the chat is in (Robin, 20 Nov: `git grep`
+    word used anywhere doesn't count), over the whole repo whatever folder the chat is in (a `git grep`
     of a ticked repo, on this Mac, nothing kept or sent): one git call for all of them. [] outside a folder the person
     ticked, or when git can't say (written down)."""
     import agentio, flags, subprocess
@@ -166,8 +166,8 @@ _NAMES: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {}
 def tracks(top: str, name: str, folder: bool = False) -> bool:
     """Whether a file of that name (its last part, `theme.json`) is tracked anywhere in the repo at top, so a line an
     agent writes is told to hold no file names only for files the repo has, never for a word with a dot (`Next.js`,
-    `shaba.sh`). One `git ls-files` a repo, kept until its HEAD moves (Robin, 20 Nov: git of a ticked repo, on this
-    Mac, nothing kept or sent). False outside a folder the person ticked, or when git can't say (written down).
+    `shaba.sh`). One `git ls-files` a repo, kept until its HEAD moves (git of a ticked repo, on this
+    Mac, nothing sent). False outside a folder the person ticked, or when git can't say (written down).
     folder: whether a folder of that name at the repo's top holds a tracked file, so a line's `web/app` is a path and
     `read/write` isn't."""
     import agentio, flags, gitplace, subprocess

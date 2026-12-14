@@ -1,6 +1,6 @@
 {
   "name": "shabash",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Check what your agent finished, review Git and PRs, and recap your work. Includes standup, brag doc, session search, export and retention tools.",
   "author": {
     "name": "Shabash",

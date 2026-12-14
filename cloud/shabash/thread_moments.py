@@ -2,7 +2,7 @@
 it: a decision for a commit outside the plan, the check to run once an ask has its commit, what a PR opened short of,
 and, in Claude Code, its own plan mode ended with no plan saved (docs/THREAD-RECORD.md step 4, the step plan's section 3). One
 function a moment, each -> one short line naming its call (a Said), or None. Only for a typed thread: an old thread, a
-chat with no task and a subagent are told nothing here, and early stays an old thread's. Part of the prompt hook
+chat with no task and a subagent are told nothing here, and early stays an old thread's. Part of the session-event hook
 (after_tool.after_tool calls each one where it stamps); none is behind a switch but the plan-mode line, which
 speaks for the hold before an edit (R-plan-first) and is under Plan before coding as it is."""
 
@@ -55,8 +55,8 @@ def chat_record(e: Event, home: str, sid: str) -> tuple[str, Record] | None:
     """(thread, its Record) of the chat's current thread when it's typed and the step is the chat's own: a subagent
     can't call the helper for its chat, so it is told none of these."""
     now = chat_marks.current_task(home, sid) if sid and not e.get("agent_id") else None
-    record = record_of(home, now[1]) if now else None
-    return (str(now[1]), record) if now and record else None
+    record = record_of(home, now.thread_id) if now else None
+    return (str(now.thread_id), record) if now and record else None
 
 
 def to_run(record: Record, ask: str) -> list[str]:
@@ -170,7 +170,7 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
         w = chat_place.where(folder, home) if verb == "ready" and "--undo" not in said else None
         if not w or mergegate.not_given(pick, folder):
             continue
-        repo = str(w[0]["key"])
+        repo = str(w.project["key"])
         named = pick[0] if pick and not pick[0].startswith("-") else None  # merges puts the PR first, then -R
         number = named.rstrip("/").rsplit("/", 1)[-1] if named else ""
         number = pr_of_branch(named, folder) if named and not number.isdigit() else number
@@ -179,8 +179,8 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
             prs += [(int(number), tid)] if tid else []
         elif not named:
             now = chat_marks.current_task(home, sid)
-            ns = prmarks.of_thread(repo, str(now[1]), home=home) if now and now[1] else []
-            prs += [(ns[0], str(now[1]))] if now and len(ns) == 1 else []
+            ns = prmarks.of_thread(repo, str(now.thread_id), home=home) if now and now.thread_id else []
+            prs += [(ns[0], str(now.thread_id))] if now and len(ns) == 1 else []
     return at_pr(e, home, sid, prs)
 
 
@@ -225,7 +225,7 @@ def plan_ended(e: Event, home: str, sid: str) -> Said | None:
     read, and whether the person approved it isn't known), with Plan before coding on, on a typed change's thread that needs
     a plan (Record.plan_needed) with an open ask that no saved plan has (Record.unplanned): PLAN_ENDED, under the
     hold's rule. Claude Code alone has the tool."""
-    if e.get("tool_name") != "ExitPlanMode" or agents.of(e) != "claude":
+    if e.get("tool_name") != "ExitPlanMode" or agents.find_agent(e) != "claude":
         return None
     import repotop
 

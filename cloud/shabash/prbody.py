@@ -1,12 +1,12 @@
 """One layout for every PR Shabash asks an agent to open: by a job (loop.py) and by /pr (thread_cmd.py)
-(Robin, 26 Oct, option A on the PR description page). `## Before you merge` comes first everywhere, so nobody merges
+`## Before you merge` comes first everywhere, so nobody merges
 past a migration or a sign-off; the receipt lifts it and leads the PR with its own block (receipt.claude_says_left).
 
-  FORMAT, TEMPLATES   where a repo keeps its own: the team's format (.shabash/pr.md, words on how to write it), else
-                      its PR template (headings to fill), each by its path
-  find(root, why)     the one the repo has, {"path", "kind"} ("format" or "template"), or None
-  ask(found)          what Claude is asked for the description, for a job and for /pr
-  text(root, found)   the template's own words, for Done's draft, which has no Claude to fill it: /pr fills it later
+  FORMAT, TEMPLATES       where a repo keeps its own: the team's format (.shabash/pr.md, words on how to write it), else
+                          its PR template (headings to fill), each by its path
+  find(root, why)         the one the repo has, {"path", "kind"} ("format" or "template"), or None
+  write_pr_prompt(found)  what Claude is asked for the description, for a job and for /pr
+  text(root, found)       the template's own words, for Done's draft, which has no Claude to fill it: /pr fills it later
 
 Standard library and reads only: the hooks carry a copy (mac/build.sh)."""
 
@@ -18,7 +18,7 @@ import flags, reads
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (the hooks carry a copy); mypy reads it the same
 if TYPE_CHECKING:
-    from records import PrGuide
+    from records_carried import PrGuide
 
 FORMAT = os.path.join(".shabash", "pr.md")  # the team's own format, in words, replacing Shabash's
 TEMPLATES = (  # GitHub's own places for a PR template, the first found wins (GitHub's order)
@@ -60,14 +60,14 @@ def find(root: str | None, why: str) -> PrGuide | None:
     return None
 
 
-# a recorded thread's parts after Before you merge, as Shabash writes them from its record (threadfiles.pr_text)
+# a recorded thread's parts after Before you merge, as Shabash writes them from its record (threadpr.pr_text)
 DOES, TESTING, DECISIONS, RISKS = "## What this does", "## Testing", "## Decisions", "## Risks"
 
 
-def ask(found: PrGuide | None, written: str | None = None, reviewed: bool = False) -> str:
+def write_pr_prompt(found: PrGuide | None, written: str | None = None, reviewed: bool = False) -> str:
     """What Claude is asked for the PR's description: the team's format or template when the repo has one, with
     `## Before you merge` above it; else, for a recorded thread, the file Shabash wrote it in from the thread's record
-    (written, threadfiles.write_pr), which Claude adds only what the record can't know to: the reviewer's
+    (written, threadpr.write_pr), which Claude adds only what the record can't know to: the reviewer's
     `## Review` part, when reviewed, and a step for after the merge; else Shabash's layout."""
     if written and not found:
         review = "the reviewer's `## Review` part at its end, and " if reviewed else ""

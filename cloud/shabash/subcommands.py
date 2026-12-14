@@ -1,7 +1,7 @@
 """Every git and gh subcommand Shabash runs, and how the read record names a program run: the closed lists Setup's
-Folders and GitHub steps show before you allow them (Robin, 21 Oct: "explicitly say exactly what it is searching for
-and reading"), and the one rule that turns a command into the words the record keeps ("git status", "gh pr list"),
-never anything the person's text could be in. reads.run names each run here and fails the suite on a git or gh
+Folders and GitHub steps show before you allow them, which say exactly what Shabash searches
+for and reads (trust rule 7), and the one rule that turns a command into the words the record keeps ("git status", "gh pr list"),
+never anything the person's text could be in. reads.record_run names each run here and fails the suite on a git or gh
 subcommand not in RUNS; tools/runs_check.py checks the list against the code both ways. Plain Python with no imports
 of Shabash's, as reads.py is: mac/build.sh copies both beside the hooks and the receipt.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import os, re
 
 # every subcommand of git and gh Shabash runs, as program_of names it: what Setup's Folders and GitHub steps list
-# before you allow them. Running one that isn't here fails the suite (reads.run), and one here that no code runs
+# before you allow them. Running one that isn't here fails the suite (reads.record_run), and one here that no code runs
 # fails lint (tools/runs_check.py), so a change that runs a new one adds it here, and Setup says it.
 RUNS = {
     "git": (

@@ -9,7 +9,7 @@ TYPE_CHECKING = False  # the hints below are for a type checker: the Stop hook n
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Optional
     from typing_extensions import TypeGuard  # typing's own from 3.10
-    from records import CheckFailed, GhCheck, GhPR
+    from records_carried import CheckFailed, GhCheck, GhPR
 
 
 def is_gh_pr(x: object) -> TypeGuard[GhPR]:
@@ -102,7 +102,7 @@ def job_links(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
 
 def pr_heads(home: str) -> Callable[[str], Optional[tuple[str, dict[str, str], dict[str, str]]]]:
     """A reader of an open PR's head commit, its jobs (jobs) and their pages (job_links), by the PR's address, from
-    GitHub's last answers as the app keeps them (github.json in the data folder, github.answer's: nothing is asked
+    GitHub's last answers as the app keeps them (github.json in the data folder, ghwatch.answer's: nothing is asked
     anew), read again only when the file changes. Where two answers hold the PR (two checkouts of one repo), the one
     GitHub gave later, which saw its newer head. None for a PR no answer holds open, or whose head reports no job."""
 

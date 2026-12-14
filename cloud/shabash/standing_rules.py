@@ -1,10 +1,11 @@
 """The standing rules a chat is told: in full the first time for a thread, short after, and in full again once
-Claude Code compacts the chat. Part of the prompt hook (session_event.py)."""
+Claude Code compacts the chat. Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
 import os  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import base, own  # the hooks' shared modules, most of them copies of the engine's
+import kinds  # the hook events' names
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -13,8 +14,8 @@ if TYPE_CHECKING:
 
 
 # a standing rule (the git standard for the branch, the repo's ship rules, how to name, file and park work) goes to a
-# chat in full once, then nothing until it changes (Robin, 20 Oct: about 700 words on every message, the same rules each
-# time; 29 Oct: the notes say each thing once). The record is fixcheck.once's, of this kind, one file per chat
+# chat in full once, then nothing until it changes: the notes say each thing once, never the same rules with every
+# message. The record is fixcheck.once's, of this kind, one file per chat
 GIVEN = "given"
 OFF = "off"  # in a mark's hash cell: the chat was told this rule is off or replaced (gave)
 
@@ -25,7 +26,7 @@ def standing(
     """full the first time this chat gets these words for this thread (tid; None for words that name no thread: once
     a chat) since it started or Claude Code last compacted, cleared or resumed it (forget_given, due_again), else "": a new thread,
     a changed setting or checkout, new words, all go in
-    full. Codex and Cursor (tool) too, once a thread (Robin, 14 Nov: the right rule at the right time); Shabash isn't
+    full. Codex and Cursor (tool) too, once a thread; Shabash isn't
     told when they compact a chat, so a rule said once may be lost there until their next session.
     The mark names the rule full was made from (its own, or yes, for words without its tag) and the repo (root), so it's
     taken back when the person turns the rule off (taken_back). A rule with its own tag, or whose part is its id
@@ -63,7 +64,7 @@ REPLACED = (
 
 def replaced(home: str, sid: str) -> str | None:
     """REPLACED, once until the chat is resumed or rewound (due_again), in a chat with rules from a Shabash whose marks
-    didn't name them (three cells, until 8 Dec), so it can't be told which the person has turned off since. Each rule
+    didn't name them (three cells), so it can't be told which the person has turned off since. Each rule
     that's on goes in full again by itself: its mark is written another way now. A long rule said once does too
     (said_once)."""
     import fixcheck
@@ -77,8 +78,8 @@ def replaced(home: str, sid: str) -> str | None:
 
 
 def taken_back(home: str, sid: str, root: str) -> str | None:
-    """The line for the standing rules this chat was given in this repo that the person has turned off since (Robin,
-    8 Dec: "hooks should be updating when u flip switches in settings too"), said once: their marks say OFF after it
+    """The line for the standing rules this chat was given in this repo that the person has turned off since, so a
+    switch flipped in Settings reaches the chat, said once: their marks say OFF after it
     (gave), so one turned on again goes in full. A resume or a rewind may have cut the line out of what Claude reads and
     left the rule, so it's said again after one (due_again). By the rule's control alone (rulebook.Due), never by what
     its words say now."""
@@ -132,7 +133,7 @@ def gave(home: str, sid: str, said: str) -> None:
 
 
 # what's said after a merge, in full once a chat (gitwho.AFTER_MERGE, about 1,300 characters), and after that this line in its
-# place (13 Nov: one chat was given it 21 times, in notes on each message and at each turn's end)
+# place, never in full again in notes on each message and at each turn's end
 AFTER_MERGE_AGAIN = (
     "Right after a merge you make, remove the merged branch's work copies and delete the branch, the way Shabash said "
     "earlier in this chat. "
@@ -144,8 +145,8 @@ _ONCE: list[tuple[str, str]] = []  # this hook run's long words said once a chat
 
 def once_text(full: str, again: str) -> str:
     """full, as a note says it now: said_once gives it in full the first time this chat is told it (since it started or
-    Claude Code last compacted, resumed or cleared it) and again, its one short line, in its place after that (Robin,
-    1 Dec: each step re-reads the whole chat, so a long rule said again is read again at every later step)."""
+    Claude Code last compacted, resumed or cleared it) and again, its one short line, in its place after that, since
+    each step re-reads the whole chat, so a long rule said again is read again at every later step."""
     if full:
         _ONCE.append((full, again))
     return full
@@ -160,7 +161,7 @@ def said_once(e: Event, text: str) -> str:
     says the chat's earlier rules are replaced (REPLACED) leaves none of these to point back to."""
     import gitwho, rulebook
 
-    tagged_merge = rulebook.tag(rulebook.BY_ID["R-work-copies"]) + gitwho.AFTER_MERGE  # as its note says it
+    tagged_merge = rulebook.write_rule_tag(rulebook.BY_ID["R-work-copies"]) + gitwho.AFTER_MERGE  # as its note says it
     longs: list[tuple[str, str, str]] = [(gitwho.AFTER_MERGE, AFTER_MERGE_AGAIN.strip(), tagged_merge)]
     longs += [(full, again, full) for full, again in _ONCE]
     _ONCE.clear()
@@ -187,7 +188,7 @@ def said_once(e: Event, text: str) -> str:
         )
         if key in given:
             first, _, rest = text.partition(full)  # said once in the note, however many of its parts carry it
-            for copy in (tagged, full):  # a later copy goes with its tag (rulebook.tag)
+            for copy in (tagged, full):  # a later copy goes with its tag (rulebook.write_rule_tag)
                 rest = rest.replace(copy + " ", "").replace(copy, "")
             text = first + again + rest
         else:
@@ -205,10 +206,7 @@ def forget_given(home: str, sid: str) -> None:
 
 
 def _forget_note(home: str, sid: str) -> None:
-    try:
-        os.remove(os.path.join(home, NOTE, sid))
-    except FileNotFoundError:
-        pass  # no note yet
+    base.remove_if_there(os.path.join(home, NOTE, sid))  # no note yet
 
 
 def due_again(home: str, sid: str) -> None:
@@ -224,15 +222,14 @@ def due_again(home: str, sid: str) -> None:
 
 
 # The note on a chat's prompt (prompt_note.notes) goes in full when anything in it changed since it last went in full,
-# else this line in its place (Robin, 1 Dec: each step re-reads the whole chat, and the same note went with every
-# message). The whole note, never only its changed parts, so Claude never pieces where the work stands from older
+# else this line in its place, since each step re-reads the whole chat. The whole note, never only its changed parts, so Claude never pieces where the work stands from older
 # notes, and the line only once the full note is seen in the chat's transcript, under its prompt on the chain Claude
 # reads now: a hook's answer Claude Code dropped (a timeout, another prompt hook that blocked, a prompt stopped during
 # the hook) was never read. The record, one file per chat, holds no words of the note, which carries the agent's own
 # (its asks and steps live only in its thread's log and files): {"hash": the note last said in full (_note_key),
 # "said_hash": its words as Claude was given them (turns.note_hash), "pid": the prompt they went with, "check": the
-# prompt whose turn isn't yet checked for a rewind, "short": whether that turn got this line}. A record from before
-# 3 Dec also has "text" and "said", the words: never read, and gone at its next write
+# prompt whose turn isn't yet checked for a rewind, "short": whether that turn got this line}. An older record
+# also has "text" and "said", the words: never read, and gone at its next write
 NOTE = "note-given"
 SAME_NOTE = "Shabash: the note on your last message still holds; nothing in it changed."
 
@@ -253,7 +250,7 @@ def _note_record(home: str, sid: str) -> dict[str, object]:
 
 
 def _no_words(rec: dict[str, object]) -> dict[str, object]:
-    """A record without the words a record from before 3 Dec kept ("text", "said"): never read, and not written again."""
+    """Return a record without the words an older record kept, which are never read and not written again."""
     return {k: v for k, v in rec.items() if k not in ("text", "said")}
 
 
@@ -348,14 +345,14 @@ def rewound(e: Event, home: str, sid: str) -> str | None:
 
     if not _settled(home, sid, turns.cut_before(turns.own_transcript(e), check)):
         return None
-    if not (e.get("hook_event_name") in ("PreToolUse", "PostToolUse") and rec.get("short")):
+    if not (e.get("hook_event_name") in (kinds.PRE_TOOL, kinds.POST_TOOL) and rec.get("short")):
         return None
     import prompt_note, shabash_line
 
     queued, lines = len(_GIVING), shabash_line.said()
     text = prompt_note.notes(e, home, sid, dry=True)  # only its words: no part writes a file
-    # nor says a line, and its standing rules aren't counted as given (gave), as the words given back before 3 Dec
-    # weren't: the next message gets them in full again. What this hook run queued before stays queued
+    # nor says a line, and its standing rules aren't counted as given (gave): the next message gets them in full
+    # again. What this hook run queued before stays queued
     shabash_line.back_to(lines)
     del _GIVING[queued:]
     return text or None

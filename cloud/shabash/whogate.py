@@ -1,6 +1,7 @@
-"""How far the person lets their agent take git in a repo holds at the step (Robin, 5 Nov: "we need to make sure you
-can't 'ignore' shabash"). How far Claude takes work in a repo is gitwho.who_level: the who-does-git block's value
-for the repo (commit, push or pr, picked in Repos → Workflow: blocks.who_of), capped by what Claude Code's
+"""How far the person lets their agent take git in a repo holds at the step, so the agent can't ignore it.
+
+How far Claude takes work in a repo is gitwho.who_level: the who-does-git block's value
+for the repo (commit, push or pr, picked in Workflow: blocks.who_of), capped by what Claude Code's
 permissions allow. The notes said it; now a step past it is refused, naming who takes it:
 
   step                                                      the least level that allows it
@@ -14,12 +15,12 @@ Each step is judged by the repo it runs in: its own -C, else the last `cd` befor
 `bash -c` runs is read too. Backing out a stopped step (`--abort`, `--quit`) goes on. A step the level allows goes on,
 and with the value pr (the default) nothing is refused here (who merges each PR is mergestage's). Nothing is held in a
 folder Shabash doesn't know
-or where the person hasn't added the who-does-git block for the repo (blocks.py; Robin, 3 Dec: none until added). One step passes where the person does git themselves, the
+or where the person hasn't added the who-does-git block for the repo (blocks.py; none until added). One step passes where the person does git themselves, the
 one its chat's mark names: a `git commit` in a chat Shabash opened from their Save, Restore or Start saving versions
 press, or a `git push` that neither forces (forces) nor deletes (deletes) in one from their Back up
 press (its subagents too), only in the one turn their first message after the agent's ask starts
-(openedchats.may_save; Robin, 22 Nov: no git step unless the agent asks and the person says yes; 23 Nov: Back up's
-push), and only when Claude Code's record says the person sent it (turns.persons_turn). The hook knows that a message
+(openedchats.may_save: no git step unless the agent asks and the person says yes), and only when Claude Code's record
+says the person sent it (turns.persons_turn). The hook knows that a message
 came, not what it says: the job's words tell the agent to save only on a yes. A refusal, never a permission rule: no setting changes
 (AGENTS.md rules 3 and 4). Shabash's own notes ask for no step the level refuses (agentwork tells no agent to commit
 where the person does git). before_tool.held runs this for a command that names git or gh; mergeroutes refuses a
@@ -78,7 +79,7 @@ def _in(cmd: str, cwd: str, home: str, e: Event, github: OnGitHub | None) -> Sai
         return None
     import mergegate
 
-    for verb, folder in mergegate.placed(cmd, cwd, github):  # however they're written (Robin, 8 Dec)
+    for verb, folder in mergegate.placed(cmd, cwd, github):  # however they're written
         why = _past(f"gh pr {verb}", str(folder or cwd), home, e, forced=False)
         if why:
             return why
@@ -131,8 +132,8 @@ def _past(step: str, where: str, home: str, e: Event, forced: bool) -> Said | No
     import chat_place, repotop, work_level
 
     w = chat_place.repo_at(where, home)
-    yes = repotop.due(w[1]).rule("R-who-does-git") if w else None
-    lv = work_level.who_level(w[1]) if w and yes else None
+    yes = repotop.due(w.folder).rule("R-who-does-git") if w else None
+    lv = work_level.who_level(w.folder) if w and yes else None
     if not yes or lv not in WHO or ORDER.index(_needs(step)) <= ORDER.index(lv):
         return None  # not a folder Shabash knows, the block not added, Claude takes it all the way, or it's allowed
     if lv == "hand" and step == "git commit" and answered(e, "commit"):

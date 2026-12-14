@@ -1,6 +1,6 @@
-"""What the hooks read of the docs a person added (citeddocs.py, Robin, 12 Nov), and only
+"""What the hooks read of the docs a person added (citeddocs.py), and only
 that: the store's list of docs, where each doc's JSON and section files are (Shabash's copy), and its sections' ids and
-contents. The hooks read only the copy, so a doc edited, moved or deleted since stays in use (Robin, 7 Dec); whether
+contents. The hooks read only the copy, so a doc edited, moved or deleted since stays in use; whether
 its files changed is for its row, by each one's size and last-changed time looked up by name, never by opening it.
 citeddocs builds on these; the hooks carry a copy, so nothing here writes, or imports what the
 hooks don't carry."""
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import TypeGuard  # typing's own from 3.10
 
-    from records import SectionRead
+    from records_job import SectionRead
 
     Stat = Callable[[str], "tuple[int, float] | None"]  # a file's (size, last-changed time) by name, None when gone
 
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
         steps: List[str]
         checked: str  # the hash of the JSON last found ready; "" before
         seen: Dict[str, List[float]]  # each file's (size, last-changed time) as copied (citeddocs.stamp)
-        asked: float  # when the chat that copies it was last opened (citeddocs.add)
+        asked: float  # when the chat that copies it was last opened (citeddocs.add_doc)
         wrote: float  # the last-changed time of the JSON last found ready
 
     class CitedDoc(TypedDict):
@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 
 
 # in the data folder: [{"id", "name", "folder", "repo", "steps", "checked", "seen", "asked", "wrote"}], one per doc added for a repo. repo:
-# the project key the doc is used for (Robin, 12 Nov: "docs uploaded need to be tagged per repo"), whose rows alone are
+# the project key the doc is used for (each doc is tagged with one repo), whose rows alone are
 # shown its contents, its superscripts drawn in that repo's color. checked: the hash of the JSON last found ready, so a
 # JSON Claude writes again (after a change) is checked, stamped and its sections written again
 STORE = "cited-docs.json"
@@ -247,18 +247,18 @@ def docs_named(text: str) -> list[str] | None:
 
 def for_list(lst: str, step: str | None) -> list[CitedDoc]:
     """The ready docs of the thread whose list is at lst, ticked for step (cited): its repo's, matched by the project
-    key checklist.path files a list under, both by real path (a tick's list is its real path, checklist.listed)."""
-    import checklist
+    key listindex.path files a list under, both by real path (a tick's list is its real path, listindex.listed)."""
+    import listindex
 
     here = os.path.dirname(os.path.realpath(lst))
-    return cited(checklist.ROOT, checklist.DATA, step, lambda repo: os.path.realpath(checklist.folder(repo)) == here)
+    return cited(listindex.ROOT, listindex.DATA, step, lambda repo: os.path.realpath(listindex.folder(repo)) == here)
 
 
 def sections_read(lst: str, step: str | None) -> list[SectionRead]:
     """The sections the thread's plan read (plan_read) that are in its repo's ready docs ticked for step, in the
     plan's order: [{"id", "title", "doc" (its doc's id), "name" (its doc's), "repo", "file"}]. What the drawer cites
     (None: whichever steps the doc is ticked for now, since the plan read it) and the work is checked against at a step: a tick (build), /test (test) and the PR's review (pr).
-    A plan saved before ids had their doc's (8 Dec) cites only in_doc's part, which can't say whose section it
+    A plan saved before ids had their doc's cites only in_doc's part, which can't say whose section it
     read: it's every doc's that has one, of those ready and ticked for step."""
 
     docs = for_list(lst, step)
@@ -281,16 +281,16 @@ def sections_read(lst: str, step: str | None) -> list[SectionRead]:
 
 
 def plan_read(lst: str) -> list[str]:
-    """The section ids the thread's plan says it read: a recorded thread's saved plan's, by id (checklist.from_record's
+    """The section ids the thread's plan says it read: a recorded thread's saved plan's, by id (listread.from_record's
     `docs_read`), never from the plan file Shabash writes from it, which has no DOCS_READ line; any other's, a moved
     thread's old plan among them, from its plan's DOCS_READ line (docs_named). With design checks off, none: the plan
-    is hidden (checklist.doc_files)."""
-    import checklist, flags
+    is hidden (threaddocs.doc_files)."""
+    import flags, listread, threaddocs
 
-    c = checklist.read_file(lst)
+    c = listread.read_file(lst)
     if c and "docs_read" in c:
         return list(c["docs_read"]) if flags.person_on("design_checks") else []
-    return docs_named(dict(checklist.doc_files(lst)).get(checklist.plan_path(lst)) or "") or []
+    return docs_named(dict(threaddocs.doc_files(lst)).get(threaddocs.plan_path(lst)) or "") or []
 
 
 def read_for(lst: str, step: str) -> list[tuple[str, str]]:

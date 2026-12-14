@@ -10,36 +10,36 @@ import base, json, re, reads
 TYPE_CHECKING = False  # true only for a type checker
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Iterator, Mapping, Sequence
-    from records import JobEvent, JobsState, TranscriptJobs
+    from records_files import JobEvent, JobsState, TranscriptJobs
 
 # ---------- Background work a session started and hasn't heard back from ----------
 # A Bash command run in the background, an agent started in the background, a workflow or a Monitor watch keeps working
 # after Claude's reply has ended: Claude Code records it in the tool's result, and says when it's over in a
 # <task-notification> it hands Claude, or in TaskStop's result. Between the two the chat looks finished to the hooks
-# (Stop), and Done closed one mid-merge (Robin, 6 Oct: "that mistake should never happen"). Starts and stops are read
+# (Stop), and Done must never close a chat whose job is still running. Starts and stops are read
 # from the fields Claude Code itself writes beside a tool's result (toolUseResult), never from the result's text: a
 # file read, a diff or a log that quotes "Command running in background with ID: ..." starts nothing.
 NOTICE_RE = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
 NOTICE_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 NOTICE_STATUS = re.compile(r"<status>([^<]*)</status>")
-# a notice's status that says the job is still going; any other status ends it. Seen in real transcripts (6 Oct):
+# a notice's status that says the job is still going; any other status ends it. Seen in real transcripts:
 # completed and failed; killed and stopped also end it. None still-running was seen; "running" is kept as one so a
 # progress notice, if Claude Code sends one, doesn't end a job early
 JOB_STILL_RUNNING = frozenset({"running"})
 NOTICE_ORIGIN = "task-notification"  # how Claude Code marks a message it wrote to hand Claude a notice
 # Claude Code queues each notice the moment its job ends, as {"type": "queue-operation", "operation": "enqueue",
-# "content": "<task-notification>..."}, and hands it over later, or never: on 10 Nov a Monitor's notice was only
-# enqueued, and the one dequeue after it handed over another message, so its job read as running for the rest of the
-# session. The enqueue is the end, whatever happens to delivery
+# "content": "<task-notification>..."}, and hands it over later, or never: a notice only enqueued, with the dequeue
+# after it handing over another message, would leave its job running for the rest of the session. The enqueue is the
+# end, whatever happens to delivery
 QUEUED_NOTICE = ("queue-operation", "enqueue", "<task-notification>")
 
 
 # the keys of a tool's result that can start or stop a job (job_change): an agent started in the background by its
-# isAsync, not its agentId, which an agent's own transcript writes on every line (26 Oct: one chat's 137 agents, 626 MB,
-# every line of them naming an agentId)
+# isAsync, not its agentId, which an agent's own transcript writes on every line, so it would match every line of a
+# chat's agents
 RESULT_KEYS = (b'"backgroundTaskId"', b'"isAsync"', b'"resumedAgentId"', b'"task_id"', b'"taskId"')
 # the name each transcript's read is kept under in a chat's keep file: a new one when what's kept changes shape, so an
-# old file's events, where an agent's start was a kind of its own (until 8 Dec), are read again
+# old file's events, where an agent's start was a kind of its own, are read again
 KEPT = "chat-jobs"
 
 
@@ -51,8 +51,8 @@ def lines_with(raw: bytes, marks: Sequence[bytes], whole: bool = False, start: i
 def _spans(raw: bytes, marks: Sequence[bytes], whole: bool = False, start: int = 0) -> list[tuple[int, int, int]]:
     """(where it starts, where it ends, which marks it holds: bit n for marks[n]) for each line of raw holding any of
     marks, in order, found by searching for each mark (bytes.find; a regex of the marks together was five times slower
-    on 626 MB), so the rest is never split, copied or parsed: a caller copies only the lines it keeps (10 Dec: a 170 MB
-    chat's first Stop copied 86 MB of lines to keep 36). whole: only lines that end, leaving one still being written.
+    on 626 MB), so the rest is never split, copied or parsed: a caller copies only the lines it keeps, never the whole
+    transcript. whole: only lines that end, leaving one still being written.
     start: where a line starts (0, or just past a newline): only the lines from there on."""
     end = raw.rfind(b"\n") + 1 if whole else len(raw)
     found: dict[tuple[int, int], int] = {}
@@ -66,7 +66,7 @@ def _spans(raw: bytes, marks: Sequence[bytes], whole: bool = False, start: int =
     return [(s, e, bits) for (s, e), bits in sorted(found.items())]
 
 
-# what a line that can start or end a job holds: a notice (notices), or a tool's result (job_change reads only
+# what a line that can start or end a job holds: a notice (read_task_notices), or a tool's result (job_change reads only
 # toolUseResult) holding one of RESULT_KEYS; bits 0 and 1 of a _spans search that starts with them
 JOB_MARKS = (b"<task-notification>", b'"toolUseResult"')
 
@@ -82,7 +82,7 @@ def job_lines(raw: bytes, whole: bool = False) -> list[bytes]:
     return [raw[s:e] for s, e, bits in _spans(raw, JOB_MARKS, whole) if _is_job(raw, s, e, bits)]
 
 
-def notices(r: Mapping[str, object]) -> str:
+def read_task_notices(r: Mapping[str, object]) -> str:
     """The text of the task notices a transcript record hands Claude, or "": a user message Claude Code wrote for one
     (its own turn after the reply ended), or one it slipped in mid-turn (a queued command), each marked as a notice by
     Claude Code, or a notice Claude Code queued when its job ended (QUEUED_NOTICE), handed over or not. A notice
@@ -130,7 +130,7 @@ def job_change(r: Mapping[str, object]) -> tuple[str, str] | None:
         return "start", a
     t = text("taskId")
     if t and isinstance(tr.get("taskType"), str) and tr.get("status") == "async_launched":
-        return "start", t  # a workflow (Robin, 9 Oct: a row didn't pulse while its Claude ran one)
+        return "start", t  # a workflow: its row pulses while its Claude runs one
     if t and isinstance(tr.get("persistent"), bool) and "timeoutMs" in tr:
         return "start", t  # a Monitor watch
     if (ra := text("resumedAgentId")) and tr.get("success") is True:
@@ -140,7 +140,7 @@ def job_change(r: Mapping[str, object]) -> tuple[str, str] | None:
     return None
 
 
-def records(lines: Iterable[str | bytes]) -> Iterator[dict[str, object]]:
+def read_json_records(lines: Iterable[str | bytes]) -> Iterator[dict[str, object]]:
     """Each line that reads as a JSON object, in the order given (base.json_object, which takes bytes lines too): a
     transcript's records, or any JSON-lines file's. A line cut off or still being written is skipped."""
     return (d for d in map(base.json_object, lines) if d is not None)
@@ -152,7 +152,7 @@ def events_of(r: Mapping[str, object]) -> list[JobEvent]:
     at = base.maybe_text(r.get("timestamp"))
     ch = job_change(r)
     out: list[JobEvent] = [[ch[0], ch[1], at]] if ch else []
-    for block in NOTICE_RE.findall(notices(r)):
+    for block in NOTICE_RE.findall(read_task_notices(r)):
         jid, status = NOTICE_ID.search(block), NOTICE_STATUS.search(block)
         if jid and (status.group(1) if status else "").strip().lower() not in JOB_STILL_RUNNING:
             out.append(["ended", jid.group(1).strip(), at])
@@ -190,8 +190,7 @@ def open_jobs(path: str, keep: str | None = None, since: str = "") -> list[str]:
     """The ids of the background jobs a chat started and hasn't seen end, oldest first; [] when its transcript can't be
     read. The chat's agents count as the chat: Claude Code keeps each agent's transcript in <chat>/subagents/, and a
     command an agent ran past its time limit is moved to the background there, never named in the chat's own file
-    until it ends (25 Oct: a reviewer agent's script, its `pkill` refused by the sandbox, ran for 75 minutes after the
-    chat had stopped, and no Stop saw it). Every file's events are taken in time order, since a job one file starts
+    until it ends, so a job an agent left running after the chat stopped is seen only there. Every file's events are taken in time order, since a job one file starts
     can end in another (TaskStop in the chat, or its notice reaching it). keep: a file of Shabash's where each
     transcript's events are kept by its version (time, size, inode), so a Stop reads only the files that changed (26
     Oct: one chat's 137 agents held 626 MB; a finished agent's file never changes, and can still name a job that runs).
@@ -239,7 +238,7 @@ def per_file(
     return out
 
 
-def subagents(path: str) -> str:
+def find_subagents_folder(path: str) -> str:
     """The folder Claude Code keeps a chat's agents' transcripts in, beside the chat's own (<chat>/subagents/), each
     agent's named agent-<agent_id>.jsonl."""
     import os
@@ -255,7 +254,7 @@ def agent_files(chat: reads.at, path: str) -> list[str]:
 
     if not flags.claude_on():
         return []
-    agents = subagents(path)
+    agents = find_subagents_folder(path)
     try:
         names = sorted(n for n in chat.listdir(agents) if n.endswith(".jsonl") and not n.startswith("."))
     except OSError:  # no agents in this chat: the usual case
@@ -288,7 +287,7 @@ def events_in(lines: Iterable[bytes], at: str = "") -> list[JobEvent]:
 def _events_at(lines: Iterable[bytes], at: str = "") -> tuple[list[JobEvent], str]:
     """events_in, and the last time the lines gave (at when none did): where the lines after them go on from."""
     out: list[JobEvent] = []
-    for r in records(lines):
+    for r in read_json_records(lines):
         t = r.get("timestamp")
         at = t if isinstance(t, str) else at
         out += [[at, *e] for e in events_of(r)]
@@ -298,12 +297,12 @@ def _events_at(lines: Iterable[bytes], at: str = "") -> tuple[list[JobEvent], st
 def _kept_read(v: object) -> TranscriptJobs | None:
     """One transcript's read as the keep file holds it, or None when it isn't in TranscriptJobs' shape (a file an older
     build wrote, or one cut off): that transcript is then read again."""
-    jobs, det = base.at(v, "jobs"), base.at(v, "detached")
-    end, digest, at = base.at(v, "end"), base.at(v, "sum"), base.at(v, "at")
+    jobs, det = base.find_value_at(v, "jobs"), base.find_value_at(v, "detached")
+    end, digest, at = base.find_value_at(v, "end"), base.find_value_at(v, "sum"), base.find_value_at(v, "at")
     if not isinstance(jobs, list) or not isinstance(det, list):
         return None
     if not isinstance(end, int) or isinstance(end, bool) or not isinstance(digest, str) or not isinstance(at, str):
-        return None  # kept before a read said where it ended (until 10 Dec): read whole once more
+        return None  # kept before a read said where it ended: read whole once more
     events = [
         e for e in jobs if isinstance(e, list) and len(e) == 4 and all(x is None or isinstance(x, str) for x in e)
     ]
@@ -354,14 +353,14 @@ HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:\n\s*\2\s*(?=\n|$)
 QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 
 
-def detaches(command: str) -> bool:
+def is_detaching_command(command: str) -> bool:
     """Whether a shell command leaves something running after it returns (DETACH_RE), read from the shell's own words:
     a here-document's lines and quoted strings are another program's input, so `set(a) & set(b)` in a Python script
     or "nohup" in a message starts nothing."""
     return bool(DETACH_RE.search(QUOTED_RE.sub("''", HEREDOC_RE.sub("<<", command))))
 
 
-def detached(path: str, keep: str | None = None, named: Iterable[str] = ()) -> list[tuple[str, str]]:
+def list_detached_commands(path: str, keep: str | None = None, named: Iterable[str] = ()) -> list[tuple[str, str]]:
     """[(the tool call's id, the command)] for each Bash command in a chat's transcript, or its agents' (agent_files),
     that leaves something running after it returns (DETACH_RE), and isn't one of named: the chat's own first, then
     each agent's, each oldest first; [] when the chat's can't be read. An agent's `cmd &` runs on after the agent ends,
@@ -388,7 +387,7 @@ def _what_started(raw: bytes, was: TranscriptJobs | None = None) -> TranscriptJo
     the ids of its commands that detach}, from one search for the lines either needs. Never a command's words. Its
     lines that end, up to "end", their SHA-256 ("sum") and the last time they gave ("at"), say what a later read goes
     on from. was: this file's last read: when its first was["end"] bytes are still the ones that read summed (Claude
-    Code adds to a transcript and never changes a line: 10 Dec, a 170 MB chat's every Stop read it all again, 0.5 s),
+    Code adds to a transcript and never changes a line, so a long chat isn't read whole at every Stop),
     only the lines after them are read, and their events and ids follow was's; else the whole file is read. Each
     line's events and ids are its own, and the times run on from was["at"], so the answer is the whole read's."""
     import hashlib
@@ -417,16 +416,16 @@ def _what_started(raw: bytes, was: TranscriptJobs | None = None) -> TranscriptJo
 def _detached_in(lines: list[bytes]) -> list[list[str]]:
     """detached for one transcript's lines, each as [id, command]. Only a line naming all three of what one is made of
     (an assistant's record, a tool_use block, Bash) is parsed: a tool's result that quotes "Bash" is never one, and was
-    most of the bytes parsed (10 Dec: 21 MB of a 170 MB chat's lines, for 4.8 MB that could be one)."""
+    most of the bytes parsed."""
     out: list[list[str]] = []
-    for r in records(x for x in lines if b'"Bash"' in x and b'"assistant"' in x and b'"tool_use"' in x):
+    for r in read_json_records(x for x in lines if b'"Bash"' in x and b'"assistant"' in x and b'"tool_use"' in x):
         msg = r.get("message")
         content = msg.get("content") if r.get("type") == "assistant" and isinstance(msg, dict) else None
         for b in content if isinstance(content, list) else []:
             if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"):
                 continue
-            cmd, bid = base.at(b, "input", "command"), b.get("id")
-            if isinstance(bid, str) and isinstance(cmd, str) and detaches(cmd):
+            cmd, bid = base.find_value_at(b, "input", "command"), b.get("id")
+            if isinstance(bid, str) and isinstance(cmd, str) and is_detaching_command(cmd):
                 out.append([bid, cmd])
     return out
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook: the steps Shabash holds before Claude Code, Codex or Cursor takes them, each by the person's own
 switches and choices. Every refusal of a commit, push, PR or merge holds only where the person added its block for the
-repo the step runs in (blocks.py; Robin, 3 Dec: none until added), the block named last on its line below. Never fails a
+repo the step runs in (blocks.py; a repo has none until the person adds one), the block named last on its line below. Never fails a
 session: any error is written down and means no opinion.
 
   a merge around gh pr merge  gh api, curl or GitHub's MCP tool merging or marking a PR ready is refused, naming the
@@ -30,11 +30,15 @@ session: any error is written down and means no opinion.
                               (~/.shabash/repo-choices.json) or
                               their Settings (~/.shabash/shabash.config.json) is refused: only the person sets them;
                               so is changing Claude Code's chat records, where the commit checks read what ran
-  a chat Shabash opened       never opens Claude Code's settings files, and one that copies docs writes only the copy
+  a chat Shabash opened       never opens Claude Code's settings files, and one opened to write one file writes only it
                               (chatlock.py)
   an edit of a tracked file   with Plan before coding on, in a recorded change past levers.PLAN_LINES while an open ask has
-                              no saved plan, or in a recorded question, until it is sized again: _plan_first
+                              no saved plan, or in a recorded question, until it is sized again; with the
+                              plan-approval block, in a recorded fix or change until the person approved its last
+                              saved plan: _plan_first
   a turn's first step         the prompt's note given back when a rewind cut it out (standing_rules.rewound)
+  a wait on others' processes a shell loop that sleeps until processes found by name are gone (or there): a note
+                              naming the fix, a wait on the agent's own process; never a hold (waitcheck.py)
 
 A command that names none of these costs a few string tests, one look for opened-chats.json and one for the
 chat's note-given record.
@@ -55,17 +59,17 @@ os.umask(0o077)  # what this hook writes in ~/.shabash is yours alone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 if TYPE_CHECKING:
-    from rulebook import Said  # a rule that is on, and its refusal
+    from rulebook import Said, Yes  # a rule that is on, and its refusal
 import agentio  # Codex and Cursor run this hook too
 import blocks  # the blocks the person added for each repo, each refusal of a commit, push, PR or merge
 import flags  # the person's own switches, and the folders they ticked in Setup
 import own  # the data folder's files
 import reads
+import chat_lines  # the person's words for each hold
 import shabash_line  # the line the person sees when Shabash steps in
 import standing_rules  # the prompt's note, given back before a turn's first step when a rewind cut it out
 import whose_chat  # whether this chat is one Shabash is in
-
-EVENT: Event = {}  # the step being checked, normalized (agentio): which agent to answer, and how
+import kinds  # the hook events' names
 
 
 def main() -> None:
@@ -78,28 +82,23 @@ def main() -> None:
     if not isinstance(raw, dict):
         raise TypeError("the step Claude sent isn't an object")  # written down by the caller, as any failure here
     e = agentio.normalize(raw)
-    if e.get("hook_event_name") not in (None, "PreToolUse") or not agentio.refused(e):
+    if e.get("hook_event_name") not in (None, kinds.PRE_TOOL) or not agentio.refused(e):
         return  # not a step about to run, or an agent that's off: nothing it does is held (rule 1)
-    global EVENT
-    EVENT = e
     if not whose_chat.ours(e):
         outside = held(e, flags.home(), ours=False)
         if outside and not agentio.twin(e, "before_tool"):
-            refuse(*outside)
+            refuse(e, *outside)
         return
     if agentio.twin(e, "before_tool"):
         return  # Cursor's copy of a step its own entry checks
-    # Claude Code has this repo's shared-checkout guard in .claude/settings.json. Codex's global hook must invoke the
-    # same repo-local guard itself; otherwise its Bash and apply_patch tools can still edit the checkout all sessions
-    # start from (Robin, 30 Nov).
-    if e.get("agent") == "codex":
+    if agentio.profile(e).runs_checkout_guard:
         guarded = shared_checkout_answer(e)
         if guarded:
             print(json.dumps(guarded))
             return
     why = held(e, flags.home())
     if why:
-        refuse(*why)
+        refuse(e, *why)
         return
     if not agentio.answered(e):
         return  # a settings file that can't be read: the refusals above hold, and nothing is kept or said
@@ -110,10 +109,23 @@ def main() -> None:
     back = standing_rules.rewound(e, flags.home(), agentio.session_id(e))
     import turns
 
-    turns.note_said(e, "PreToolUse", flags.home(), agentio.session_id(e))  # who sent the prompt is known by now too
-    said = shabash_line.add(EVENT, agentio.context(EVENT, back), back) if back else shabash_line.alone(EVENT)
+    turns.note_said(e, kinds.PRE_TOOL, flags.home(), agentio.session_id(e))  # who sent the prompt is known by now too
+    told = tuple(t for t in (back, _wait_note(e)) if t)
+    said = shabash_line.add(e, agentio.context(e, "\n\n".join(told)), *told) if told else shabash_line.alone(e)
     if said:  # else a step let through that Shabash checked (a merge) has its line
         print(json.dumps(said))
+
+
+def _wait_note(e: Event) -> Said | None:
+    """Return the note for a shell loop about to run that waits on processes other sessions start too.
+
+    The note names the fix (waitcheck.note) and is given before the loop runs, in the foreground or the background, since a foreground loop's step ends
+    only when the loop does. Guidance in the agent's context, never a hold (trust rule 3)."""
+    with agentio.traced("before_tool wait note"):  # never in the way: written down, and the step goes on
+        import waitcheck
+
+        return waitcheck.note(e)
+    return None
 
 
 def check_starts(e: Event) -> None:
@@ -125,16 +137,14 @@ def check_starts(e: Event) -> None:
     cmd = agentio.tool_input(e).get("command") if e.get("tool_name") == "Bash" else None
     if not isinstance(cmd, str) or "SHABASH_CHECK=" not in cmd:
         return
-    try:
+    with agentio.traced("before_tool check start"):  # the step runs; its end says its start wasn't seen
         import agents, check_runs, whogate
 
-        if not agents.says_ran(agents.of(e)):
+        if not agents.says_ran(agents.find_agent(e)):
             return
 
         folder = whogate.last_folder(cmd, str(e.get("cwd") or ""))
         check_runs.started(flags.home(), agentio.session_id(e), e.get("tool_use_id"), folder)
-    except Exception:  # the step runs; its end says its start wasn't seen
-        agentio.trace("before_tool check start")
 
 
 def shared_guard_run(argv: list[str], timeout: int, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -230,8 +240,8 @@ def held(e: Event, home: str, ours: bool = True) -> tuple[Said, str | None] | No
 def _around_gh(
     e: Event, tool: str, inp: Mapping[str, object], cmd: str, github: OnGitHub
 ) -> tuple[Said, str | None] | None:
-    """The refusal of a merge made another way than `gh pr merge`, where the holds on one run (mergeroutes.py; Robin, 5
-    Nov): under each block that would hold it there (_routes_held), then under those of a ticked repo it names."""
+    """The refusal of a merge made another way than `gh pr merge`, where the holds on one run (mergeroutes.py):
+    under each block that would hold it there (_routes_held), then under those of a ticked repo it names."""
     cwd, agent = e.get("cwd"), agentio.agent_of(e)
     here = _routes_held(tool, inp, cmd, cwd, github, agent)
     return here or (_routes_named(tool, inp, cwd, github, agent) if "merge" in (cmd or tool) else None)
@@ -258,7 +268,7 @@ def _pr_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> t
     if past_rules:  # past GitHub's own rules (mergegate.admin_held)
         admin = mergegate.admin_held(past_rules, cmd, cwd, github)
         if admin:
-            return admin, f"{shabash_line.HELD_MERGE}: --admin goes past GitHub's rules"
+            return admin, f"{chat_lines.HELD_MERGE}: {chat_lines.ADMIN}"
     if checks or review or staged:
         gh = mergegate.gh_path(home)
         passed: dict[str, str] = {}  # what a merge let through was read for: its line
@@ -270,10 +280,10 @@ def _pr_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> t
             stopped = mergegate.unread(cmd, cwd, home, checks, review, staged, github)
         if stopped:
             reason, line = stopped
-            held = shabash_line.HELD_MERGE if "merge" in steps else shabash_line.HELD_READY
-            return reason, f"{held}: {line}"
+            held = chat_lines.HELD_MERGE if "merge" in steps else chat_lines.HELD_READY
+            return reason, chat_lines.after(held, line)
         if "merge" in steps and passed:  # said only of what was read: the checks, the review
-            allowed = "Merge allowed: " + " · ".join(passed[k] for k in MERGE_PASSED if k in passed)
+            allowed = chat_lines.MERGE_ALLOWED + " · ".join(passed[k] for k in MERGE_PASSED if k in passed)
             if allowed not in shabash_line.said():  # said once, for a merge asked of the repo it names too
                 shabash_line.say(allowed)
     return None
@@ -292,13 +302,13 @@ def _last_holds(
             return why, None
     why = _plan_first(e, home, tool, inp)
     if why:
-        return why, shabash_line.HELD_PLAN
+        return why, chat_lines.HELD_PLAN
     return _commit_holds(e, home, cmd) if cmd is not None and "commit" in cmd else None
 
 
 def _opened_chats() -> bool:
-    """Shabash has opened a chat: its record of them is there (sort-chats.json until 4 Nov: openedchats moves it on first
-    use)."""
+    """Shabash has opened a chat: its record of them is there (opened-chats.json, or sort-chats.json, the
+    older name, which openedchats moves on first use)."""
     return any(own.exists(os.path.join(flags.home(), f)) for f in ("opened-chats.json", "sort-chats.json"))
 
 
@@ -308,7 +318,7 @@ def _tidy_step(e: Event) -> None:
     step = agentio.writes(e)
     if not step or not _opened_chats():
         return
-    try:
+    with agentio.traced("tidystate.before"):
         import openedchats
 
         tidy = openedchats.tidy_of(agentio.session_id(e))
@@ -316,8 +326,6 @@ def _tidy_step(e: Event) -> None:
             import tidystate
 
             tidystate.before(tidy, *step)
-    except Exception:
-        agentio.trace("tidystate.before")
 
 
 def _commit_holds(e: Event, home: str, cmd: str, ours: bool = True) -> tuple[Said, str | None] | None:
@@ -333,7 +341,7 @@ def _commit_holds(e: Event, home: str, cmd: str, ours: bool = True) -> tuple[Sai
     checks = due.rule("R-commit-checks")
     why = commitchecks.held(checks, e, cmd) if checks else None
     if why:
-        return why, "Held the commit until this repo's checks pass"
+        return why, chat_lines.HELD_COMMIT_CHECKS
     keys, shortcuts = due.rule("E11"), due.rule("R-new-shortcuts")
     got, key = None, None
     if keys or shortcuts:
@@ -344,10 +352,10 @@ def _commit_holds(e: Event, home: str, cmd: str, ours: bool = True) -> tuple[Sai
             agentio.trace("keygate")
             got, key = None, None
     if key:
-        return key, "Held a commit with a key in it"
+        return key, chat_lines.HELD_KEY
     step = _step_first(e, home, cmd) if ours else None
     if step:
-        return step, shabash_line.HELD_STEP
+        return step, chat_lines.HELD_STEP
     if not got or not shortcuts:
         return None
     try:
@@ -357,13 +365,13 @@ def _commit_holds(e: Event, home: str, cmd: str, ours: bool = True) -> tuple[Sai
     except Exception:
         agentio.trace("qualitygate")
         shortcut = None
-    return (shortcut, shabash_line.HELD_SHORTCUT) if shortcut else None
+    return (shortcut, chat_lines.HELD_SHORTCUT) if shortcut else None
 
 
 def _step_holds(e: Event, home: str, cmd: str | None, began: float, github: OnGitHub) -> tuple[Said, str | None] | None:
     """The holds a git step meets: past the person's Who does git choice (whogate.py), a force-push or a rebase of a
-    branch on GitHub (historygate.py), a push that merges what the person merges themselves (pushgate.py) and a PR past the team's size (sizegate.py; Robin, 5 Nov: a rule that must hold is
-    refused at its step), each reading its own block where the step runs (blocks.py). Each never in the way: an error
+    branch on GitHub (historygate.py), a push that merges what the person merges themselves (pushgate.py) and a PR past the team's size (sizegate.py: a rule that must hold is refused at its
+    step), each reading its own block where the step runs (blocks.py). Each never in the way: an error
     is written down and the command goes on. began: when held() started, for the one that asks a remote (pushgate). github: for a merge
     that names another ticked repo (whogate)."""
     if cmd is None:
@@ -371,17 +379,17 @@ def _step_holds(e: Event, home: str, cmd: str | None, began: float, github: OnGi
     import importlib
 
     for name, on, line in (
-        ("whogate", "git" in cmd or "gh" in cmd, shabash_line.HELD_YOURS),
+        ("whogate", "git" in cmd or "gh" in cmd, chat_lines.HELD_YOURS),
         (
             "historygate",
             "push" in cmd or "rebase" in cmd or "pull" in cmd or "merge" in cmd,
-            shabash_line.HELD_HISTORY,
+            chat_lines.HELD_HISTORY,
         ),
-        ("pushgate", "push" in cmd, shabash_line.HELD_PUSH),
+        ("pushgate", "push" in cmd, chat_lines.HELD_PUSH),
         (
             "sizegate",
             "pr create" in cmd,
-            shabash_line.HELD_SIZE,
+            chat_lines.HELD_SIZE,
         ),
     ):
         if not on:
@@ -395,7 +403,7 @@ def _step_holds(e: Event, home: str, cmd: str | None, began: float, github: OnGi
         if why:
             # historygate holds two kinds of step: one writing over GitHub's history, and one against the person's
             # Merge or Rebase, each said as what it is
-            return why, shabash_line.HELD_CHOICE if why.rule.id == "R-bring-in-choice" else line
+            return why, chat_lines.HELD_CHOICE if why.rule.id == "R-bring-in-choice" else line
     return None
 
 
@@ -466,7 +474,7 @@ def _routes_named(
 
     for repo in mergeroutes.named(tool, inp, github.names):
         for folder in mergegate.named_in(repo, [cwd], github):
-            merge = tuple(line for line in _routes_in(folder, agent) if line == shabash_line.HELD_ROUTE)
+            merge = tuple(line for line in _routes_in(folder, agent) if line == chat_lines.HELD_ROUTE)
             why = _route_refused(tool, inp, folder, merge, repo.__eq__, github.names)
             if why:
                 return why
@@ -475,8 +483,8 @@ def _routes_named(
 
 def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
     """What is refused when it's made around `gh` in the repo folder is in, by the line the person sees: a merge, a
-    mark-ready and a PR opened with checks-before-merge added, and a merge with any other block that holds one (Robin,
-    7 Dec: yes) or where the person merges one kind of PR themselves, since none of them can check a merge Shabash
+    mark-ready and a PR opened with checks-before-merge added, and a merge with any other block that holds one,
+    or where the person merges one kind of PR themselves, since none of them can check a merge Shabash
     can't read. A block counts only where it holds a `gh pr merge`: review-first in Claude Code, and main-checks in an
     agent whose record says how a check ended; who-does-git by who merges (blocks.agent_merges)."""
     import repotop
@@ -484,7 +492,7 @@ def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
     choices = repotop.choices(folder)
     on = set(choices["blocks"])
     if "checks-before-merge" in on:
-        return shabash_line.HELD_ROUTE, shabash_line.HELD_MARKED_READY, shabash_line.HELD_OPENED
+        return chat_lines.HELD_ROUTE, chat_lines.HELD_MARKED_READY, chat_lines.HELD_OPENED
     on &= {*blocks.MERGE_STAGE, "review-first"}
     if agent != "claude":
         on.discard("review-first")
@@ -493,7 +501,7 @@ def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
 
         if agent not in commitchecks.READS:
             on.remove("main-checks")
-    return (shabash_line.HELD_ROUTE,) if on or blocks.person_merges(choices) else ()
+    return (chat_lines.HELD_ROUTE,) if on or blocks.person_merges(choices) else ()
 
 
 def _pr_steps(cmd: str) -> set[str]:
@@ -506,7 +514,7 @@ def _pr_steps(cmd: str) -> set[str]:
 
 
 # the person's own files of choices, which only they change, in Shabash: Claude changing one could switch off the very
-# hold that's stopping it (Robin, 4 Nov). (file, what it holds)
+# hold that's stopping it. (file, what it holds)
 def _own_files() -> list[tuple[str, str]]:
     import repochoices
 
@@ -594,7 +602,7 @@ def _choices_change(tool: str, inp: Mapping[str, object], cwd: str | None) -> Sa
 
 
 # a typed thread's list, spec and plan are Shabash's copy of its record (threadfiles.write): an agent changes the
-# record through the helper's calls, never the copy (Robin, 26 Nov)
+# record through the helper's calls, never the copy
 THREAD_FILES_REFUSED = (
     "Shabash writes this file from the thread's record. To change a step call save_task; its plan, save_plan; a "
     "decision, add_decision."
@@ -603,15 +611,15 @@ THREAD_FILES_REFUSED = (
 
 def recorded_file(path: str, home: str) -> bool:
     """Whether path is a file Shabash writes from a thread's record: the list, `.spec.md` or `.plan.md` of a thread
-    its log makes typed (threadrecord.typed), the thread found by the index (checklist.threads_of_file). Never an old
+    its log makes typed (threadrecord.typed), the thread found by the index (listindex.threads_of_file). Never an old
     thread's files, a list's `.notes.md`, a chat's `.asks.md` or `.said.md`, or the mailbox (_now): the index files none
     of those under a typed thread. A log or index that can't be read is said in errors.log and the file let through."""
-    import base, checklist, threadid, threadlog, threadrecord
+    import base, listindex, threaddocs, threadid, threadlog
 
-    doc = next((s for s in checklist.DOC_FILES if path.endswith(s)), None)
+    doc = next((s for s in threaddocs.DOC_FILES if path.endswith(s)), None)
     try:
-        tids = checklist.threads_of_file(path[: -len(doc)] + ".md" if doc else path)
-        return any(threadrecord.typed(threadlog.read(home, threadid.resolve(t))) for t in tids)
+        tids = listindex.threads_of_file(path[: -len(doc)] + ".md" if doc else path)
+        return any(threadlog.typed(threadlog.read(home, threadid.resolve(t))) for t in tids)
     except OSError:
         base.log_failure(f"before_tool.recorded_file {os.path.basename(path)}")
         return False
@@ -659,8 +667,8 @@ def _thread_files(tool: str, inp: Mapping[str, object], cwd: str | None) -> Said
 
 
 # a change's edit of a file git tracks, once its branch is past levers.PLAN_LINES, waits until each of its open asks is
-# in a saved plan (docs/THREAD-RECORD.md step 4; Robin, 26 Nov; only a bigger change's, Robin, 2 Dec), and a question's
-# waits until the work is sized as a fix or a change (Robin, 27 Nov)
+# in a saved plan (docs/THREAD-RECORD.md step 4; a fix's edits never wait), and a question's waits until the work is
+# sized as a fix or a change
 PLAN_FIRST = (
     "this change grew past {limit} changed lines, and {asks} no saved plan. Call save_plan first, then go on. A new "
     "file isn't held."
@@ -674,50 +682,68 @@ PLAN_FIRST_NEW = (
     "this step changes a file git tracks, and this thread is a question. Call save_task without its id to start a new "
     "thread for this change, with work fix or change, then start_ask."
 )
+# with the plan-approval block added for the repo, every fix's and change's tracked file's edit waits for its plan, then
+# for the person's yes to it
+PLAN_APPROVAL_SAVE = (
+    "this repo waits for the person's yes to each plan before a tracked file changes, and {asks} no saved plan. Call "
+    "save_plan, show the person the plan, and end your turn for their yes or their notes. A new file isn't held."
+)
+PLAN_APPROVAL_WAIT = (
+    "this repo waits for the person's yes to the plan before a tracked file changes. Show them the plan and end your "
+    "turn; change it with save_plan on their notes, and once they say yes, call approve_plan. A new file isn't held."
+)
 PLAN_FIRST_AGENT = " You were sent by a chat: stop and tell it this."  # a subagent has no session to save a plan with
 
 
 def _plan_first(e: Event, home: str, tool: str, inp: Mapping[str, object]) -> Said | None:
     """Why an agent's edit, or a shell step that names a file it writes, is refused while the thread its work belongs
-    to waits for its plan, or None. Read from the thread's log at each step, so the first edit, each one after it and
-    an ask added after the plan are one case, and a second chat on the thread is held by the same log. In order:
+    to waits for its plan or for the person's yes to it, or None. Read from the thread's log at each step, so the
+    first edit, each one after it and an ask added after the plan are one case, and a second chat on the thread is held
+    by the same log. In order:
 
-      Plan before coding off, a cloud event, no session id, or a step that isn't an edit or names no file   not held
+      a cloud event, no session id, or a step that isn't an edit or names no file                    not held
+      Plan before coding off and the plan-approval block added for no repo                           not held
       the chat on no thread (it named no task), or a subagent sent for none                          not held
-      each file's thread (_threads_of) isn't typed (an old thread), or waits for nothing (_waits): a fix, or a
-      change whose every open ask is in a saved plan                                                 not held
-      the agent can't make the call the refusal names without asking (agentio.helper_here with it): a refusal
-      naming a call it can't make would trap it                                                      not held
+      neither Plan before coding on nor the plan-approval block added for the repo of that thread's files, or the
+      thread has no list of its own and no record, or waits for nothing (_waits)                     not held
+      the agent can't make the call the refusal names without asking (agentio.helper_here with it; for the
+      person's yes, the helper set up at all, as approve_plan asks them): a refusal naming a call it can't make
+      would trap it                                                                                   not held
       none of that thread's files is one git tracks in a ticked folder (_tracked)                    not held
-      a change not yet grown (Record.plan_needed) whose branch, counted in that tracked file's folder, is still at
-      or under levers.PLAN_LINES changed lines (_grown); past them, a `grown` line is written, and it is held from
-      then on                                                                                         not held
+      for Plan before coding alone, a change not yet grown (Record.plan_needed) whose branch, counted in that
+      tracked file's folder, is still at or under levers.PLAN_LINES changed lines (_grown); past them, a `grown`
+      line is written, and it is held from then on                                                    not held
+      a task with no work kind (kept in its task file, or moved in with none) under Plan before coding is a
+      change: past the size, moved into the record and sized so (_sized_change), then held as one; one that can't be
+      moved                                                                                           not held
       a chat that may have none of the tools, making the same step again (_held_for)                  not held
-      else             held, naming the call: save_plan for a change's asks, save_task for a question
+      else             held, naming the call: save_plan, approve_plan, or save_task for a question
 
     Not seen: a file named through a glob, or written by a program the step runs (python3 -c), as stepwrites says. A
     log, a mark or git that fails is written down and the step goes on."""
     sid = agentio.session_id(e)
     if not sid or e.get("cloud") or (tool not in agentio.EDITS and tool != "Bash"):
         return None
-    import repotop
+    import repochoices, repotop
 
-    yes = repotop.due().rule("R-plan-first")
-    if not yes:
-        return None
-    try:
+    first = repotop.due().rule("R-plan-first")
+    if not first and not repochoices.added_anywhere("plan-approval"):
+        return None  # neither rule is on for any repo: no git is asked and no log read
+    with agentio.traced("before_tool plan_first"):  # never in the way: written down, and the step goes on
         import stepwrites
 
         paths = stepwrites.paths(tool, inp, e.get("cwd"))
         for tid, theirs in _threads_of(e, home, sid, paths).items():
-            wait = _waits(home, tid)
-            folder = _tracked(theirs) if wait and agentio.helper_here(e, wait[1]) else None
-            if wait and folder and (wait[2] or _grown(home, tid, folder)):
-                words = _held_for(e, tid, wait[1], wait[0], "\n".join(sorted(theirs)))
-                if words:
-                    return yes.refuse(words)
-    except Exception:  # never in the way: written down, and the step goes on
-        agentio.trace("before_tool plan_first")
+            approve = repotop.due(*{_near(p) for p in theirs}).rule("R-plan-approved")
+            wait = _waits(home, tid, first, approve)
+            ready = wait and agentio.helper_here(e, None if wait.ask else wait.call)
+            folder = _tracked(theirs) if wait and ready else None
+            if wait and folder and (wait.now or _grown(home, tid, folder)):
+                if not wait.words:  # a task with no work kind, grown: recorded as a change first
+                    wait = _sized_change(home, sid, tid, first, approve)
+                words = _held_for(e, tid, wait.call, wait.words, "\n".join(sorted(theirs))) if wait else None
+                if wait and words:
+                    return wait.yes.refuse(words)
     return None
 
 
@@ -737,7 +763,7 @@ def _held_for(e: Event, tid: str, call: str, words: str, step: str = "") -> str 
 def _threads_of(e: Event, home: str, sid: str, paths: list[str]) -> dict[str, list[str]]:
     """{thread: the step's files whose work is its}, by the facts the commit rule goes by (threadgate): a subagent's
     by the thread its chat sent it for (agentwork's start record), else each file's by the thread its folder's branch
-    is linked to (checklist.thread_of_branch), else the chat's own thread now. {} for a chat on no thread, or a
+    is linked to (listindex.thread_of_branch), else the chat's own thread now. {} for a chat on no thread, or a
     subagent sent for none: a chat that named no task isn't held."""
     if not paths:
         return {}
@@ -750,7 +776,7 @@ def _threads_of(e: Event, home: str, sid: str, paths: list[str]) -> dict[str, li
         sent = threadgate.sent_for(home, sid, str(agent))
         return {sent: paths} if sent else {}
     now = chat_marks.current_task(home, sid)
-    if not now or not now[1]:
+    if not now or not now.thread_id:
         return {}
     out: dict[str, list[str]] = {}
     linked: dict[str, str | None] = {}  # each folder's branch's thread, looked up once
@@ -758,19 +784,19 @@ def _threads_of(e: Event, home: str, sid: str, paths: list[str]) -> dict[str, li
         folder = _near(p)
         if folder not in linked:
             linked[folder] = _branch_thread(home, folder)
-        out.setdefault(linked[folder] or now[1], []).append(p)
+        out.setdefault(linked[folder] or now.thread_id, []).append(p)
     return out
 
 
 def _branch_thread(home: str, folder: str) -> str | None:
-    """The thread the branch checked out in folder is linked to, by its ID (checklist.thread_of_branch), else None."""
-    import chat_marks, chat_place, checklist
+    """The thread the branch checked out in folder is linked to, by its ID (listindex.thread_of_branch), else None."""
+    import chat_marks, chat_place, listindex
 
     w = chat_place.where(folder, home)
-    return chat_marks.thread_of(checklist.thread_of_branch(w[0]["key"], w[2])) if w and w[2] else None
+    return chat_marks.thread_of(listindex.thread_of_branch(w.project["key"], w.branch)) if w and w.branch else None
 
 
-# the hold before a commit of a thread none of whose steps is started: each commit lands under a step (Robin, 3 Dec)
+# the hold before a commit of a thread none of whose steps is started: each commit lands under a step
 STEP_FIRST = "none of this thread's steps is started, so this commit would land under none. Call start_ask with the step this work is for ({asks}), then commit."  # fmt: skip
 
 
@@ -793,11 +819,11 @@ def _step_first(e: Event, home: str, cmd: str) -> Said | None:
     yes = repotop.due().rule("R-step-first")
     if not yes:
         return None
-    try:
+    with agentio.traced("before_tool step_first"):  # never in the way: written down, and the commit goes on
         import chat_marks, commit_asks, threadgate, threadlog, tool_call
 
         on = chat_marks.current_task(home, agentio.session_id(e))
-        chats = on[1] if on else None  # the thread start_ask acts on
+        chats = on.thread_id if on else None  # the thread start_ask acts on
         run = threadgate.unquoted(tool_call.shell(cmd))
         for m in tool_call.COMMIT_CMD.finditer(run) if chats else ():
             d = tool_call.ran_in(run, m, cwd)
@@ -808,31 +834,91 @@ def _step_first(e: Event, home: str, cmd: str) -> Said | None:
                 words = _held_for(e, tid, "start_ask", STEP_FIRST.format(asks=named), cmd)
                 if words:
                     return yes.refuse(words)
-    except Exception:  # never in the way: written down, and the commit goes on
-        agentio.trace("before_tool step_first")
     return None
 
 
-def _waits(home: str, tid: str) -> tuple[str, str, bool] | None:
-    """(the refusal's words, the call they name, whether it waits whatever the branch's size) while thread tid may
-    wait for a plan, else None: an old thread, a fix, or a change whose every open ask is in a saved plan
-    (Record.unplanned). A change with an open ask no plan has waits only once it needs a plan (Record.plan_needed):
-    till then, False, for _grown to count. A question waits until its work is a thread sized as a fix or a change:
-    save_task with its id resizes it, unless an ask has a commit, which keeps the work a question (threadrecord._task),
-    so then a new thread."""
+class _Wait:
+    """What a thread's tracked file's edit waits for, as _waits finds it."""
+
+    __slots__ = ("words", "call", "now", "yes", "ask")
+
+    def __init__(self, words: str, call: str, now: bool, yes: "Yes", ask: bool) -> None:
+        self.words = words  # the refusal's words
+        self.call = call  # the call they name
+        self.now = now  # it waits whatever the branch's size
+        self.yes = yes  # the rule it's held under
+        self.ask = ask  # the call asks the person (approve_plan, save_plan under the block): the helper set up will do
+
+
+def _waits(home: str, tid: str, first: "Yes | None", approve: "Yes | None") -> _Wait | None:
+    """What thread tid's edit of a tracked file waits for, else None.
+
+    None for a thread with no record and no list, or one that waits for nothing under the rules on (first: Plan before
+    coding's, approve: the plan-approval block's for the files' repo).
+
+      a question    its work sized as a fix or a change (save_task with its id resizes it, unless an ask has a commit,
+                    which keeps the work a question: threadrecord._task, so then a new thread), under either rule
+      approve on    a fix's or change's plan saved for every open ask (Record.unplanned), then the person's yes to
+                    the last one saved (threadrecord.waits_approval), whatever its size
+      first on      a change's plan for every open ask, once it needs a plan (Record.plan_needed): till then, `now`
+                    is False, for _grown to count; a fix waits for nothing
+      no work kind  a task kept in its task file, or moved in with none, under first alone: a change not yet grown,
+                    with no words, which _sized_change records as one and asks again (with a record, the block holds it
+                    as the rules above say)"""
+    held = approve or first
+    if held is None:
+        return None
     import levers, threadlog, threadrecord
 
     record = threadrecord.fold(threadlog.read(home, tid))
-    if not record["typed"]:
-        return None
+    unsized = not record["typed"] or record["work"] is None  # kept the file's way, or moved in with no kind
+    if unsized and not (approve and record["typed"]):
+        return _Wait("", "save_plan", False, first, False) if first and (record["typed"] or _listed(tid)) else None
     if record["work"] == "question":
         committed = any(a["commits"] for a in record["asks"])
-        return (PLAN_FIRST_NEW if committed else PLAN_FIRST_QUESTION), "save_task", True
+        return _Wait(PLAN_FIRST_NEW if committed else PLAN_FIRST_QUESTION, "save_task", True, held, False)
     asks = record["unplanned"]
-    if record["work"] != "change" or not asks:
+    named = ", ".join(asks[:-1]) + " and " + asks[-1] + " have" if len(asks) > 1 else f"{asks[0]} has" if asks else ""
+    if approve:
+        if asks:
+            return _Wait(PLAN_APPROVAL_SAVE.format(asks=named), "save_plan", True, approve, True)
+        if threadrecord.waits_approval(record):
+            return _Wait(PLAN_APPROVAL_WAIT, "approve_plan", True, approve, True)
         return None
-    named = ", ".join(asks[:-1]) + " and " + asks[-1] + " have" if len(asks) > 1 else f"{asks[0]} has"
-    return PLAN_FIRST.format(limit=levers.PLAN_LINES, asks=named), "save_plan", record["plan_needed"]
+    if record["work"] != "change" or not asks or not first:
+        return None
+    return _Wait(
+        PLAN_FIRST.format(limit=levers.PLAN_LINES, asks=named), "save_plan", record["plan_needed"], first, False
+    )
+
+
+def _listed(tid: str) -> bool:
+    """Say whether a thread has a list of its own.
+
+    That is one an agent keeps in its task file (listread.by_id)."""
+    import listread
+
+    return listread.by_id(tid) is not None
+
+
+def _sized_change(home: str, sid: str, tid: str, first: "Yes | None", approve: "Yes | None") -> _Wait | None:
+    """Record a grown thread with no work kind as a change, so its asks wait for a plan.
+
+    Thread tid, grown past levers.PLAN_LINES with no work kind, waits like any change's: a list kept the file's way
+    moved in first (oldthreads.move, as the app's open does for an old one), then Shabash's `sized` line with work change. Then what it waits for (_waits), or None when it
+    couldn't be moved (a list no one thread's own, Shabash's draft) and so stays the file's way, never held."""
+    import chat_marks, listread, oldthreads, threadlog, threadrecord
+
+    record = threadrecord.fold(threadlog.read(home, tid))
+    c = None if record["typed"] else listread.by_id(tid)
+    if c:
+        mine = [dict(m) for m in chat_marks.session_marks(home, sid) if chat_marks.thread_of(m.get("id")) == tid]
+        oldthreads.move(c["path"], tid, {tid: mine})
+        record = threadrecord.fold(threadlog.read(home, tid))
+    if record["typed"] and record["work"] is None:
+        threadlog.append(home, tid, {"by": threadlog.SHABASH, "kind": "sized", "work": "change"})
+    wait = _waits(home, tid, first, approve)
+    return wait if wait and wait.words else None
 
 
 def _grown(home: str, tid: str, folder: str) -> bool:
@@ -850,10 +936,10 @@ def _grown(home: str, tid: str, folder: str) -> bool:
     Its cost: run at each edit of a change with no plan until it grows, 1 git where the chat's branch is on GitHub,
     up to 5 in a repo with no GitHub copy. A line that can't be written is written down and the step is held all
     the same; the next edit counts again. Files git doesn't track yet aren't in the count until they're added."""
-    import chat_place, checklist, gates, levers, threadlog
+    import chat_place, chatbranches, gates, levers, threadlog
 
     w = chat_place.where(folder, home)
-    into = checklist.chat_branch(w[0]["key"], tid) if w else None
+    into = chatbranches.chat_branch(w.project["key"], tid) if w else None
     n = None
     for against in [f"origin/{into}", into] if into else []:
         n = gates.diff_lines(folder, against, fallback=False)
@@ -909,14 +995,18 @@ def _names_records(low: str) -> bool:
     """Whether a command (lower case) may name Claude Code's folder of chat records, in any way it can be written:
     `.claude` (`~/.claude/projects`, `P=~/.claude; $P/projects`, `cd ~/.claude && … projects/…`), Claude Code's own
     variable for a moved folder, the folder Setup found as it was given, with `~` or as its real path, or `projects`
-    under a variable (`$D/projects`). Another `projects` folder of `.jsonl` files named by its own path is a repo's
-    (14 Nov: marketing-brain's `content-kit/projects/*/media.jsonl` was refused seven times; the review found the
-    ways to name the records that a literal `.claude/projects` alone let through)."""
+    under a variable (`$D/projects`), each a way a literal `.claude/projects` alone would let through. Another
+    `projects` folder of `.jsonl` files named by its own path is a repo's (`content-kit/projects/*/media.jsonl`, say)."""
     import re
-    from base import tilde
+    from base import shorten_home_path
 
     given = flags.claude_dir()
-    forms = {given, tilde(given), os.path.realpath(given), os.path.basename(given.rstrip("/")) + "/projects"}
+    forms = {
+        given,
+        shorten_home_path(given),
+        os.path.realpath(given),
+        os.path.basename(given.rstrip("/")) + "/projects",
+    }
     return (
         ".claude" in low
         or "claude_config_dir" in low
@@ -938,7 +1028,7 @@ def _links(cmd: str) -> bool:
 def _named_other(target: str) -> bool:
     """Whether a target in a variable names a file of another kind by its own last part (`$TMPDIR/msg.txt`,
     `$D.spec.md`): a chat record is a `.jsonl` file, or a folder of them, so whatever the variable holds, this one
-    isn't (14 Nov: all 25 refusals in four days were a script's output or a spec written to a file like these)."""
+    isn't: a script's output or a spec written to a file like these is never held."""
     last = target.strip("\"'").rsplit("/", 1)[-1]
     ext = last.rsplit(".", 1)[1].lower() if "." in last.lstrip(".$") and "$" not in last.rsplit(".", 1)[1] else ""
     return bool(ext) and ext != "jsonl" and ext.isalnum()
@@ -946,9 +1036,9 @@ def _named_other(target: str) -> bool:
 
 def _set_elsewhere(cmd: str, target: str, hit: Callable[[str, bool], tuple[str, str] | None]) -> bool:
     """Whether a target in a variable is a path the command itself sets, outside any heredoc, to somewhere that isn't
-    a chat record or the records' folder (13 Nov: `D=~/.shabash/checklists/x; cat > $D.spec.md <<'EOF'`, a spec whose
-    text named the records, was refused). A variable set from a heredoc (`read F <<EOF`, `F=$(cat <<EOF`), set twice,
-    or not set here at all can't be read, so it's still held (the review of #944)."""
+    a chat record or the records' folder, so `D=~/.shabash/checklists/x; cat > $D.spec.md <<'EOF'` is let through
+    whatever its text names. A variable set from a heredoc (`read F <<EOF`, `F=$(cat <<EOF`), set twice, or not set
+    here at all can't be read, so it's still held."""
     import cmdwords
 
     t = target.strip("\"'")
@@ -975,27 +1065,30 @@ def _set_elsewhere(cmd: str, target: str, hit: Callable[[str, bool], tuple[str, 
 
 
 def _shown(path: str) -> str:
-    from base import tilde  # paths as Shabash shows them: ~ for your home folder
+    from base import shorten_home_path  # paths as Shabash shows them: ~ for your home folder
 
-    return tilde(path)
+    return shorten_home_path(path)
 
 
-def refuse(reason: Said, line: str | None = None) -> None:
-    """Refuses the step with the reason, in the agent's own answer shape (agentio.decide): a Said already opens with
-    who says it and its level (rulebook.tag); its line is the step's only one (a merge's checks may have passed before
-    another hold refused it)."""
+def refuse(e: Event, reason: Said, line: str | None = None) -> None:
+    """Refuses the step e with the reason, in its agent's own answer shape (agentio.decide): a Said already opens with
+    who says it and its level (rulebook.write_rule_tag); its line is the step's only one (a merge's checks may have passed before
+    another hold refused it), said as a card (chat_lines.Card), or its rule's own line when the hold names none. Where
+    the person sees the card, the chat's agent is told so (chat_lines.SHOWN), so it does what the hold asks without
+    restating it; a helper agent isn't, since it tells its chat."""
     shabash_line.forget()
-    if line:
-        shabash_line.say(line)
-    print(json.dumps(shabash_line.add(EVENT, agentio.decide(EVENT, reason), reason)))
+    words = line or chat_lines.HELD_BY_RULE.get(reason.rule.id, "")
+    if words:
+        shabash_line.say(words if isinstance(words, chat_lines.Card) else chat_lines.Card(words))
+    # a helper agent reports a hold to the chat that sent it, so it's never told not to
+    told = reason + chat_lines.SHOWN if words and shabash_line.shows(e) and not e.get("agent_id") else reason
+    print(json.dumps(shabash_line.add(e, agentio.decide(e, told), reason)))
 
 
 def program_main() -> None:
     """The hook before a tool runs, started by name (mac/shabash_engine.py) or as a script."""
-    try:
+    with agentio.traced("before_tool"):  # never in the way: written down, and the step goes on
         main()
-    except Exception:  # never in the way: written down, and the step goes on
-        agentio.trace("before_tool")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Whose edit each change to a tidied file was, so Undo never writes over the person's own (Robin, 7 Dec). The copies
+"""Whose edit each change to a tidied file was, so Undo never writes over the person's own. The copies
 of the files are tidycopies.py's, made before the Tidy up chat opens. This is what that chat's hooks keep beside them:
 the state of each copied file as each of the chat's steps starts and ends.
 
@@ -94,7 +94,7 @@ def folder() -> str:
     return os.path.join(flags.home(), "tidy-copies")
 
 
-def at(tidy: str) -> Optional[str]:
+def find_tidy_folder(tidy: str) -> Optional[str]:
     """A tidy's folder by its ID; None for an ID Shabash never makes, so none can name a path outside the copies."""
     return os.path.join(folder(), tidy) if tidy and all(c in "0123456789-" for c in tidy) else None
 
@@ -133,7 +133,7 @@ def look(path: str) -> Tuple[Optional[str], bytes]:
 def copied(tidy: str, f: Kept) -> Optional[bytes]:
     """What a file held when it was copied; none for one that wasn't there. None: the copy is gone, or isn't as it was
     kept."""
-    d = at(tidy)
+    d = find_tidy_folder(tidy)
     if d is None or f["copy"] is None:
         return b""
     try:
@@ -146,12 +146,12 @@ def copied(tidy: str, f: Kept) -> Optional[bytes]:
 
 def manifest(tidy: str) -> Optional[Manifest]:
     """What was copied; None for a copy that isn't there or isn't as tidycopies.make writes one."""
-    d = at(tidy)
+    d = find_tidy_folder(tidy)
     got = base.json_file_object(lambda: own.open_text(os.path.join(d, "manifest.json"))) if d else None
     if got is None:
         return None
     kept: List[Kept] = []
-    for f in base.dicts(got.get("files")):
+    for f in base.filter_dicts(got.get("files")):
         path, of, repo, mode = f.get("path"), f.get("of"), f.get("repo"), f.get("mode")
         copy, was = f.get("copy"), f.get("hash")
         if not (isinstance(path, str) and isinstance(of, str) and isinstance(repo, str) and isinstance(mode, int)):
@@ -172,17 +172,18 @@ def manifest(tidy: str) -> Optional[Manifest]:
         kept.append(one)
     folders: List[Folder] = [
         {
-            "path": base.text(x.get("path")),
-            "of": base.text(x.get("of")),
-            "repo": base.text(x.get("repo")),
+            "path": base.ensure_text(x.get("path")),
+            "of": base.ensure_text(x.get("of")),
+            "repo": base.ensure_text(x.get("repo")),
             "note": x.get("note") is True,
         }
-        for x in base.dicts(got.get("folders"))
+        for x in base.filter_dicts(got.get("folders"))
     ]
     return {
-        "at": base.text(got.get("at")),
+        "at": base.ensure_text(got.get("at")),
         "repos": [
-            {"title": base.text(x.get("title")), "root": base.text(x.get("root"))} for x in base.dicts(got.get("repos"))
+            {"title": base.ensure_text(x.get("title")), "root": base.ensure_text(x.get("root"))}
+            for x in base.filter_dicts(got.get("repos"))
         ],
         "files": kept,
         "folders": [x for x in folders if x["path"] and x["of"]],
@@ -224,7 +225,7 @@ def files(m: Manifest) -> List[Kept]:
 
 def state(tidy: str) -> State:
     """What the chat's events have said so far; nothing before its first."""
-    d = at(tidy)
+    d = find_tidy_folder(tidy)
     got = (base.json_file_object(lambda: own.open_text(os.path.join(d, "state.json"))) if d else None) or {}
     said = got.get("files")
     marks: Dict[str, Marks] = {}
@@ -237,13 +238,14 @@ def state(tidy: str) -> State:
         marks[str(path)] = m
     steps = got.get("pending")
     pending = {
-        str(k): None if v is None else base.texts(v) for k, v in (steps if isinstance(steps, dict) else {}).items()
+        str(k): None if v is None else base.filter_texts(v)
+        for k, v in (steps if isinstance(steps, dict) else {}).items()
     }
     back = got.get("undone")
     undone: Dict[str, Undone] = {}
     for path, v in (back if isinstance(back, dict) else {}).items():
         if isinstance(v, dict):
-            of, repo, newest = (base.text(v.get(k)) for k in ("of", "repo", "newest"))
+            of, repo, newest = (base.ensure_text(v.get(k)) for k in ("of", "repo", "newest"))
             undone[str(path)] = {"of": of, "repo": repo, "newest": newest}
     return {"heard": got.get("heard") is True, "pending": pending, "files": marks, "undone": undone}
 
@@ -251,7 +253,7 @@ def state(tidy: str) -> State:
 def change(tidy: str, do: Callable[[State], None], wait: float = levers.THREAD_LOG_WAIT_SECONDS) -> None:
     """Reads the state, lets do change it and writes it back, all under the tidy's lock. Raises OSError (a lock held
     past wait is TimeoutError), and then nothing was kept."""
-    d = at(tidy)
+    d = find_tidy_folder(tidy)
     if d is None:
         raise FileNotFoundError(f"not a tidy of Shabash's: {tidy}")
     import json

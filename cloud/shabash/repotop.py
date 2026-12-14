@@ -21,7 +21,7 @@ def toplevel(d: str) -> str:
         return ""  # no ticked repo's: nothing in it is looked at
     if d not in _TOP:
         place = gitplace.find(d or ".", WHY)
-        _TOP[d] = place[0] if place else _git_top(d)
+        _TOP[d] = place.top if place else _git_top(d)
     return _TOP[d]
 
 
@@ -38,13 +38,13 @@ def choices(cwd: str) -> repochoices.Choices:
     saved while it was ticked; with a settings file that doesn't read, nobody can say it isn't ticked, so what was saved
     still holds."""
     if not cwd:
-        return repochoices.get("")  # no folder named: the defaults
+        return repochoices.get_choices("")  # no folder named: the defaults
     top = toplevel(cwd)
     if not top:
         if flags.ticked(cwd, WHY) or flags.settings_broken():
             return repochoices.near(cwd)
-        return repochoices.get(whose_chat.copy_of(cwd) or "")
-    return repochoices.get(gitplace.main_checkout(top, WHY, lambda d: flags.ticked(d, WHY)))
+        return repochoices.get_choices(whose_chat.copy_of(cwd) or "")
+    return repochoices.get_choices(gitplace.main_checkout(top, WHY, lambda d: flags.ticked(d, WHY)))
 
 
 def due(*folders: object) -> rulebook.Due:

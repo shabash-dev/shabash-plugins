@@ -17,12 +17,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agentio, agents, base, flags
 import own  # Shabash's own programs
 import reads  # what this looks at and runs, and why (a copy of the engine's)
-import whose_chat  # whether this chat is one Shabash is in
 
 
 def main() -> None:
     event = agentio.event()
-    if event is None or not agentio.answered(event) or not whose_chat.ours(event) or agentio.twin(event, "session_end"):
+    if event is None or not agentio.heard(event, "session_end"):
         # Shabash deleted or in the Trash, not JSON, an agent that's off, a chat Shabash isn't in, or Cursor's second copy
         return
     home = flags.home()
@@ -34,7 +33,7 @@ def main() -> None:
         "transcript_path": event.get("transcript_path"),
         "ended_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
-    record.update(agents.stored(event["agent"]))
+    record.update(agents.make_agent_field(event["agent"]))
     with open(os.path.join(home, "ended.jsonl"), "a") as f:
         f.write(json.dumps(record) + "\n")
     sid = "".join(c for c in str(record["session_id"] or "") if c.isalnum() or c == "-")[:80]
@@ -75,16 +74,14 @@ def main() -> None:
         )
         # archive_one's run, recorded by its own name; started as Shabash's own program, which copies the chat into the
         # data folder and records what it reads itself
-        reads.run(run, "claude-history")
+        reads.record_run(run, "claude-history")
         own.detached(bg + run + [path], env={**os.environ, "SHABASH_HOME": home})
 
 
 def program_main() -> None:
     """The hook for a session's end, started by name (mac/shabash_engine.py) or as a script."""
-    try:
+    with agentio.traced("session_end"):  # a hook must never get in the way of ending a session
         main()
-    except Exception:
-        agentio.trace("session_end")  # a hook must never get in the way of ending a session
 
 
 if __name__ == "__main__":

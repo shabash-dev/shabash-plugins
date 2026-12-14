@@ -1,4 +1,6 @@
-"""The lines a change adds that take a known shortcut (Robin, 20 Nov: quality by default). Shabash judges only what a
+"""The lines a change adds that take a known shortcut.
+
+Shabash judges only what a
 change adds, never the code already there, so a repo is held only to not getting worse: a typed file stays typed and
 an untyped one is never asked for types, since each shape below only appears in code that already has the thing it
 weakens (an ignore comment for the type checker only means something where one runs).

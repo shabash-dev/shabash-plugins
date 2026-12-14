@@ -54,7 +54,7 @@ class Kind:
     each: str  # what the row's fold calls each name it lists ("Show every file")
     doing: str  # the live line's words for it: {path} where it is, {program} the program run
     where: str  # added to them when the line has a folder of its own beside the program ("Running git in ~/web")
-    said: bool  # a refresh's step says it on its live line as it goes (reads.say); a look by name never is
+    said: bool  # a refresh's step says it on its live line as it goes (reads.say_reads); a look by name never is
     listed: str | None  # what it says instead when the line lists every path it checked by name (reads.checked)
 
     def __init__(
@@ -69,10 +69,10 @@ class Kind:
 
 
 ACCESS = "Settings → Access"
-CONNECTIONS = "Settings → Connections"  # GitHub, Linear, Jira, GitHub Issues and the cloud (22 Nov)
-WORK = "Settings → Repos and plans"  # your repos, the thread groups and the plans Not started reads (22 Nov)
+CONNECTIONS = "Settings → Connections"  # GitHub, Linear, Jira, GitHub Issues and the cloud
+WORK = "Settings → Repos and plans"  # your repos, the thread groups and the plans Not started reads
 AGENT_SETTINGS = "Settings → Coding agents"
-TICKED = f"the Project folders you ticked in {ACCESS}"
+TICKED = f"the Project folders you selected in {ACCESS}"
 HISTORY = "your coding history switches"
 HOOKS = f"Shabash's hooks, which you added in Setup or {ACCESS}"
 PRESSED = "your press of"
@@ -108,17 +108,17 @@ REASONS = {
     "setup": Reason("what's on this Mac, for Setup", "the Setup steps you said yes to"),
     "chat-tracking": Reason("following what your chats do", HOOKS),
     "git-guidance": Reason(
-        "how far Claude takes git", "the Your agent may menu and the two Merged by choices on Repos → Workflow"
+        "how far Claude takes git", "the Your agent may menu and the two Who merges choices on Workflow"
     ),
     "cited-docs": Reason(
         "whether docs you added changed since your agent copied them, and whether each docs folder your team's "
         "repo lists is there",
-        "the Add a doc button on Repos → Workflow, and your team's repo for the folders it lists",
+        "the Add a doc button on Workflow, and your team's repo for the folders it lists",
     ),
     "tidy-copy": Reason(
         "the private copy of your instruction files that Undo puts back and Show copy shows, whether one changed since, "
         "and its changed lines when you click it",
-        f"{PRESSED} Tidy up",
+        f"{PRESSED} Clean up",
     ),
     "rules-map": Reason(
         "where your rules for Claude belong", "the Agent instruction files card on Threads, or Settings"
@@ -143,7 +143,7 @@ REASONS = {
         "your sign-in, or a key or token you pasted",
     ),
     "cloud": Reason(
-        "opening your cloud sessions' to-do lists, sealed for this Mac", "the Cloud sessions step in Setup"
+        "opening your cloud sessions' to-do lists, encrypted for this Mac", "the Cloud sessions step in Setup"
     ),
     "codex-cloud": Reason(
         "your Codex Cloud task titles, status, environment, direct URLs, change counts, review markers and attempt "
@@ -177,15 +177,15 @@ REASONS = {
     "open-thread": Reason("opening your thread in the Shabash app", "your typing /thread"),
     "bring-main": Reason(
         "finding the branches your agent brings your default branch into",
-        "pressing Update branches, in each folder you ticked in Setup",
+        "pressing Update from your default branch on Sessions, in each folder you selected in Setup",
     ),
     "team-fetch": Reason(
         "fetching your teammates' branches, for Team",
-        "pressing Refresh, in each folder you ticked in Setup",
+        "pressing Refresh, in each folder you selected in Setup",
     ),
     "team-card": Reason(
         "a teammate's commits and changed files, and its issue's project, for the card you opened on Team",
-        "your press of a card on Team, in each folder you ticked in Setup",
+        "your press of a card on Team, in each folder you selected in Setup",
     ),
     "checkout-ai": Reason(
         "running Shabash's AI steps from a copy of its code", "your running Shabash from a copy of its code"
@@ -212,10 +212,10 @@ KINDS: dict[ReadKind, Kind] = {
     "folder": Kind("Read these files in it", ("file", "files"), "file", "Reading {path}", "", True, None),
     "run": Kind("Ran {program}", ("run", "runs"), "file", "Running {program}", " in {path}", True, None),
     "gate": Kind(
-        "Checked whether it's a folder you ticked",
+        "Checked whether it's a folder you selected",
         TIMES,
         "file",
-        "Checking {path} is a folder you ticked",
+        "Checking {path} is a folder you selected",
         "",
         False,
         None,
@@ -224,7 +224,7 @@ KINDS: dict[ReadKind, Kind] = {
 }
 
 
-def did(kind: ReadKind, why: str | None, program: str | None, listed: bool) -> str:
+def describe_read(kind: ReadKind, why: str | None, program: str | None, listed: bool) -> str:
     """What a report row says was done: a program run, looks by name for one folder (in its reason's words when it
     has its own), a folder with its files read, a listing, a file read or looked for."""
     k = KINDS[kind]

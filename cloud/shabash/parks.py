@@ -1,12 +1,13 @@
 """A chat's parks and closes: a thread filed back under Not started or closed, kept until the turn ends and then
-handed to the app. Part of the prompt hook (session_event.py)."""
+handed to the app. Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import agentio, base, own  # the hooks' shared modules, most of them copies of the engine's
-from sessiongate import CHAT_DECISIONS  # <session>-<ns>.json each: a decision a chat asked for, waiting for the app
+from chatmerge_gate import CHAT_DECISIONS  # <session>-<ns>.json each: a decision a chat asked for, waiting for the app
 import chat_marks  # the prompt hook's other parts (session_event.py)
+import kinds  # the hook events' names
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -14,19 +15,20 @@ if TYPE_CHECKING:
 
     import datetime
 
-    from records import DecisionChange, TookMark
-    from session_types import Place
+    from records_settings import DecisionChange
+    from records_session import TookMark
+    from session_types import ChatPlace
 
 
-# Parking and closing from a chat (Robin, 12 Oct: "since i asked u to park it, it should have in shabash gone to a
-# closed state"; "you can start a task and then move it back to the backlog with retaining the data it has"). Claude
+# Parking and closing from a chat: a park asked in the chat files the task back with its data kept, and a close asked
+# there closes it in Shabash. Claude
 # writes the task's name and a line `park` or `close` to the mailbox. Park files it back under Not started at once,
 # its thread, to-do list and chats kept (park_later). Close is kept for the session until the turn ends, then handed
-# to the app, which takes it as the row's own Close (srv_terminal.take_chat_decisions)
+# to the app, which takes it as the row's own Close (srv_done.take_chat_decisions)
 PARKING = "parking"  # <session>.json: a close asked this turn, not yet handed to the app
 
 
-def park_later(home: str, sid: str, said: TookMark, w: Place | None) -> TookMark | None:
+def park_later(home: str, sid: str, said: TookMark, w: ChatPlace | None) -> TookMark | None:
     """Park: the task back under Not started, as `up next` files work (backlog.filed_items), with its thread's id so
     Start there carries on the same thread, its list and chats, and the day it comes back as its `after`. The chat
     goes back to the task before it, if any (resume_after_ask), and never offers the parked one as next (waiting_here).
@@ -48,7 +50,7 @@ def park_later(home: str, sid: str, said: TookMark, w: Place | None) -> TookMark
     return rec
 
 
-def close_mark(home: str, sid: str, said: TookMark, w: Place | None) -> TookMark | None:
+def close_mark(home: str, sid: str, said: TookMark, w: ChatPlace | None) -> TookMark | None:
     """Close: kept for this session until its turn ends (flush_parks), since closed any earlier, Claude's reply after
     it would count as new activity and bring the row straight back (work.js workLive). -> {task, id, company, parked}
     for the note to Claude, or None in a folder Shabash doesn't know (w: where(), the folder's place) or for a chat with
@@ -59,11 +61,10 @@ def close_mark(home: str, sid: str, said: TookMark, w: Place | None) -> TookMark
     rec: TookMark = {
         "task": said["task"],
         "id": tid,
-        "company": w[0]["key"],
+        "company": w.project["key"],
         "parked": "close",
     }
-    # every close asked this turn is kept, each thread once: one file holding one close lost all but the last
-    # (15 Oct: three closes in one turn, only the third applied)
+    # every close asked this turn is kept, each thread once: one file holding one close would lose all but the last
     recs: list[Mapping[str, object]] = [r for r in pending_closes(home, sid) if r.get("id") != rec["id"]]
     recs.append(rec)
     d = os.path.join(home, PARKING)
@@ -94,7 +95,7 @@ def asked_thread(home: str, sid: str, said: TookMark) -> str | None:
     if tid:
         return tid
     now = chat_marks.current_task(home, sid)
-    return now[1] if now else None
+    return now.thread_id if now else None
 
 
 def close_changes(rec: Mapping[str, object], now: datetime.datetime) -> list[DecisionChange]:
@@ -116,12 +117,7 @@ def flush_parks(home: str, sid: str) -> None:
 
     # a close as close_mark writes it, its thread and company named by text: one of another shape is no close
     recs = [r for r in pending_closes(home, sid) if r.get("id") and r.get("company") and _named(r)]
-    try:
-        os.remove(os.path.join(home, PARKING, sid + ".json"))
-    except FileNotFoundError:  # none asked: the usual case
-        pass
-    except OSError:
-        base.log_failure("parks.flush_parks")  # anything else is a failure, said; the same fallback follows
+    base.remove_if_there(os.path.join(home, PARKING, sid + ".json"), "parks.flush_parks")  # none asked: the usual case
     if not recs:
         return
     now = datetime.datetime.now().astimezone()
@@ -140,18 +136,16 @@ def _named(r: Mapping[str, object]) -> bool:
 
 def hand_over(kind: str, home: str, sid: str) -> None:
     """At a turn's end (or the next message, when none was heard), the close it asked for goes to the app."""
-    if kind not in ("Stop", "UserPromptSubmit") or not sid:
+    if kind not in (kinds.STOP, kinds.PROMPT) or not sid:
         return
-    try:
+    with agentio.traced("session_event park"):
         flush_parks(home, sid)
-    except Exception:
-        agentio.trace("session_event park")
 
 
 def parked(home: str, sid: str, tid: str | None) -> bool:
     """Whether the thread tid was parked by this chat (filed back, and not marked as its task since), or closed (asked
-    this turn, waiting for the app, or decided). keep_going never sends Claude on with its steps (12 Oct: it did,
-    straight after Robin parked one)."""
+    this turn, waiting for the app, or decided). keep_going never sends Claude on with its steps, even straight
+    after a park."""
     if not tid:
         return False
     for m in reversed(chat_marks.session_marks(home, sid)):
@@ -164,15 +158,15 @@ def parked(home: str, sid: str, tid: str | None) -> bool:
 
 def ended(home: str, sid: str, tid: str | None) -> bool:
     """Whether the thread tid is closed, or a close of it was asked in this chat: over, unlike a park, which can mean
-    "not now" (12 Oct). keep_going then carries the chat on to the work it filed (Robin, 29 Nov: a closed thread left
-    filed work waiting until he asked why keep going hadn't gone on)."""
+    "not now". keep_going then carries the chat on to the work it filed, so a closed thread never leaves filed work
+    waiting."""
     if not tid:
         return False
     return any(r.get("id") == tid for r in pending_closes(home, sid)) or closed(home, tid)
 
 
 def closed(home: str, tid: str) -> bool:
-    """Whether the person closed the thread tid (sessiongate.closed: the one rule the merge gate reads too)."""
-    import sessiongate
+    """Whether the person closed the thread tid (chatmerge_gate.closed: the one rule the merge gate reads too)."""
+    import chatmerge_gate
 
-    return sessiongate.closed(home, tid)
+    return chatmerge_gate.closed(home, tid)

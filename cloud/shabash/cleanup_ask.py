@@ -1,11 +1,12 @@
 """The clean-up ask at a list's end: the commands a chat started that detach and may still run, each named, for
-Claude to stop. Part of the prompt hook (session_event.py)."""
+Claude to stop. Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
 import os  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import own  # the hooks' shared modules, most of them copies of the engine's
 import chat_marks, note_text, turns  # the prompt hook's other parts (session_event.py)
+import kinds  # the hook events' names
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -22,14 +23,14 @@ def cleanup_path(home: str, sid: str) -> str:
 def clean_up_due(e: Event, home: str, sid: str, task: str) -> list[tuple[str, str]] | None:
     """At a Stop or tick with the task's list all ticked: [(id, what it is)] for what this chat started that may still
     be running and it hasn't been asked to stop yet, else None. Read from its own transcript under Claude Code's folder:
-    the shell commands that detach (bgjobs.detached, named by the command). A chat that started nothing is never asked
-    (Robin, 23 Oct: 86 of 126 asks in ten days came with nothing to stop), and one asked once isn't asked again about
+    the shell commands that detach (bgjobs.list_detached_commands, named by the command). A chat that started nothing
+    is never asked (most asks would otherwise have nothing to stop), and one asked once isn't asked again about
     the same things, whatever task it's on. Never what Claude Code tracks (a background job, an agent, a workflow:
-    bgjobs.open_jobs): it wakes Claude when each ends (Robin, 8 Dec: about 88 of 116 asks in four days stopped nothing,
-    often a test run the merge needed). So a server started as a background job and forgotten isn't named. Whether a
+    bgjobs.open_jobs): it wakes Claude when each ends, so asking about those stops nothing,
+    often a test run the merge needs. So a server started as a background job and forgotten isn't named. Whether a
     detached command is still up is Claude's to check: Shabash never looks at the Mac's processes. A chat whose
-    transcript Shabash can't read (Codex's, Cursor's) can't be seen starting anything, so it isn't asked (Robin, 23 Oct:
-    the ask is for Claude Code, which starts processes and sometimes forgets them)."""
+    transcript Shabash can't read (Codex's, Cursor's) can't be seen starting anything, so it isn't asked:
+    the ask is for Claude Code, which starts processes and sometimes forgets them."""
     import bgjobs
 
     t = turns.own_transcript(e)
@@ -40,7 +41,7 @@ def clean_up_due(e: Event, home: str, sid: str, task: str) -> list[tuple[str, st
             _, *named = fh.read().split("\n")
     except OSError:  # never asked: the usual case
         named = []
-    new = bgjobs.detached(t, jobs_kept(home, sid), named)
+    new = bgjobs.list_detached_commands(t, jobs_kept(home, sid), named)
     if not new:
         return None
     os.makedirs(os.path.dirname(cleanup_path(home, sid)), exist_ok=True)
@@ -63,15 +64,15 @@ def started_list(items: list[tuple[str, str]]) -> str:
 def end_ticked(e: Event, home: str, sid: str) -> str | None:
     """After an edit that leaves the list all ticked: the clean-up ask (clean_up) when the chat started something not
     yet asked about (clean_up_due), so a chat with keep_going off, whose Stop never asks, is still told to stop what it
-    started (15 Oct: new lists lost their clean-up step, the thread's plan having taken over the standards). On a list
+    started: new lists have no clean-up step, the thread's plan having taken over the standards. On a list
     from before, with the clean-up step (standards.END_STEP) ticked: the same, said as following that tick, since a
     step can be ticked from memory. Either answer, even none, stands in for the clean-up asked at a Stop."""
-    import checklist, fixcheck, standards
+    import fixcheck, listindex, listread, standards
 
-    real = checklist.listed(fixcheck.tool_input(e).get("file_path"))
+    real = listindex.listed(fixcheck.tool_input(e).get("file_path"))
     if not real:
         return None
-    c = checklist.read_file(real)
+    c = listread.read_file(real)
     items = c["items"] if c else []
     tasks = chat_marks.session_tasks(home, sid)
     task = tasks[-1][0] if tasks else str((c["title"] if c else None) or "")
@@ -80,7 +81,7 @@ def end_ticked(e: Event, home: str, sid: str) -> str | None:
         if not got:
             return None
         return (
-            f"Shabash: you ticked `{standards.END_STEP}`, and this chat started these, which may still be running: "
+            f"Shabash: you checked off `{standards.END_STEP}`, and this chat started these, which may still be running: "
             f"{started_list(got)}. Stop each by its process, or say in one line why it stays. Don't mention "
             "this note unless asked."
         )
@@ -132,8 +133,8 @@ def _resumed(home: str, sid: str) -> str:
 
 def note_resumed(e: Event, home: str, sid: str) -> None:
     """Claude Code resumed or forked this chat (SessionStart), before it can start anything: the jobs its transcript
-    names from before then are over, though no notice of it ever came (6 Dec: a chat waiting on a job when the Mac went
-    off)."""
+    names from before then are over, though no notice of it ever came, as when the Mac went off while a chat waited
+    on a job."""
     if e.get("source") not in ("resume", "fork"):
         return
     import datetime
@@ -149,7 +150,7 @@ def note_resumed(e: Event, home: str, sid: str) -> None:
 def note_jobs(e: Event, home: str, sid: str | None, rec: dict[str, object]) -> None:
     """A turn that ends with a job still running says so on the chat's line (job_left), so the chat stopped mid-work if
     its window closes before the job ends (live.session_state)."""
-    if sid and rec.get("event") == "Stop" and bgjobs_running(turns.own_transcript(e), home, sid):
+    if sid and rec.get("event") == kinds.STOP and bgjobs_running(turns.own_transcript(e), home, sid):
         rec["job_left"] = True
 
 

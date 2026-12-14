@@ -1,4 +1,4 @@
-"""A thread keeps its commits after a rebase (Robin, 20 Nov: "make the whole app work super flawlessly for rebase").
+"""A thread keeps its commits after a rebase, so every part of the app works the same after one.
 Shabash knows a thread's commits by the ID each had when it was made: the hook's stamp in commit-marks.jsonl. A rebase
 replays them under new IDs, so each stamped commit's copy is stamped too, with its original's chat, task and thread,
 as one more line of commit-marks.jsonl whose copy_of names the original (stamp_copies). Every reader keeps matching
@@ -64,7 +64,7 @@ def _git(at: str, *args: str, stdin: str | None = None, deadline: float | None =
 
 def counted(folder: str, sha: str, files: int | None = None) -> tuple[int, int] | None:
     """A commit's lines (added, removed) from `git diff-tree --numstat -z`, each file's `<added>\t<removed>\t<path>`,
-    `-` for a binary file's, which git counts no lines in (Robin, 4 Dec: trust rule 1). None for one of more files
+    `-` for a binary file's, which git counts no lines in (trust rule 1). None for one of more files
     than levers.LINES_COUNTED_FILES_AT_MOST, whose count would hold its hook past its budget (git takes about 0.08 ms a
     file), and where git gives no answer. files: how many files it changed, so a commit past that is never counted;
     not given only for a rebase's copy of a counted original (stamp_copies), whose files its original's count
@@ -312,7 +312,7 @@ def log_copies(home: str, lines: list[dict[str, object]]) -> None:
     alone lists the commit by its copy's ID, in its original's place (threadlog.rebuilt). Each typed thread's three
     files are then written again from its log (threadfiles.write), so a step done on the original reads re-run."""
     import threadfiles, threadlog
-    from base import maybe_text, text
+    from base import maybe_text, ensure_text
 
     for m in lines:
         threadlog.note(
@@ -321,9 +321,9 @@ def log_copies(home: str, lines: list[dict[str, object]]) -> None:
             {
                 "by": threadlog.SHABASH,
                 "kind": "commit",
-                "sha": text(m.get("sha")),
-                "copy_of": text(m.get("copy_of")),
-                "subject": text(m.get("subject")),
+                "sha": ensure_text(m.get("sha")),
+                "copy_of": ensure_text(m.get("copy_of")),
+                "subject": ensure_text(m.get("subject")),
                 "sid": maybe_text(m.get("sid")),
                 "branch": maybe_text(m.get("branch")),
                 "repo": maybe_text(m.get("repo")),

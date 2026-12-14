@@ -1,5 +1,6 @@
-"""Whether a chat is one Shabash is in (Robin, 8 Dec: "shabash should not be present in the agentic sessions on repos
-unselected"). Asked once, as each hook, the status line and the helper starts: in any other chat they say, send, write
+"""Whether a chat is one Shabash is in: never one on a repo the person didn't tick.
+
+Asked once, as each hook, the status line and the helper starts: in any other chat they say, send, write
 and copy nothing, and the hook before a tool runs only refuses what the person's own blocks refuse in a ticked repo and
 changes to Shabash's own files (before_tool.held). It's worked out again each time, so a folder ticked or unticked in
 the middle of a chat counts from that chat's next event."""
@@ -71,7 +72,7 @@ def _opened(sid: str, prompt: object) -> bool:
 
 def takes(folder: str | None, why: str) -> bool:
     """Whether a git step run in folder is one of a ticked repo's, so its blocks hold it: the folder is ticked, or it's in
-    a work copy of a ticked repo, wherever the copy is (Robin, 8 Dec: yes). Recorded as flags.ticked is."""
+    a work copy of a ticked repo, wherever the copy is. Recorded as flags.ticked is."""
     if not folder or flags.ticked(folder, why):
         return bool(folder)
     if not copy_of(folder):

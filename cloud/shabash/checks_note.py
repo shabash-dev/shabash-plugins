@@ -1,5 +1,5 @@
-"""The person's checks, asked for in the chat that did the work (Robin, 7 Dec: "shabash should not be opening new
-terminals for checks. this should just happen in the right moment like a hook would instruct the agent").
+"""The person's checks, asked for in the chat that did the work, at the moment a hook would instruct the agent,
+never in a new terminal.
 
 The checks a repo requires on every change (yourchecks: its team standard's, else the person's own for it) are given
 once per thread: right after the agent opens a PR that isn't a draft or marks one ready, else as its last step is
@@ -23,9 +23,9 @@ import base, own, rulebook
 TYPE_CHECKING = False  # never true when it runs
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from records import Project
+    from records_thread import Project
     from rulebook import Said
-    from session_types import Event, Place
+    from session_types import Event, ChatPlace
 
 ASKED = "checks-asked"  # ~/.shabash/checks-asked/<session>.jsonl: the threads and tags asked about (fixcheck.once)
 DONE_FILE = "checks-done.jsonl"  # which build.py counts as runs
@@ -101,20 +101,20 @@ def _due(project: Project, st: Mapping[str, object], which: str) -> list[dict[st
     import yourchecks
 
     key = project.get("key")
-    if key in base.listed(st.get("off")):
+    if key in base.ensure_list(st.get("off")):
         return []
     std = project.get("standard")
     if which == "required" and std and any(c.get("required") is not False for c in std["checks"]):
         return yourchecks.required(project, st)  # the team's: never skipped by one person
     skips = st.get("skips")
-    skipped_ids = base.listed(skips.get(key)) if isinstance(skips, dict) else []
+    skipped_ids = base.ensure_list(skips.get(key)) if isinstance(skips, dict) else []
     skipped = {base.team_check_id(c) for c in yourchecks.your_checks(st) if c["id"] in skipped_ids}
     return [c for c in yourchecks.chosen(project, st, which) if c["id"] not in skipped]
 
 
-def _repo_part(home: str, sid: str, w: Place, which: str, key: str) -> list[str]:
+def _repo_part(home: str, sid: str, w: ChatPlace, which: str, key: str) -> list[str]:
     """The repo's checks of this kind and how to say them done, once for key in this chat; [] with none to do."""
-    due = _due(w[0], _state(home), which)
+    due = _due(w.project, _state(home), which)
     if not due:
         return []
     import fences, fixcheck
@@ -131,31 +131,31 @@ def _repo_part(home: str, sid: str, w: Place, which: str, key: str) -> list[str]
     ]
 
 
-def _own_part(home: str, sid: str, w: Place, thread: str) -> list[str]:
+def _own_part(home: str, sid: str, w: ChatPlace, thread: str) -> list[str]:
     """The checks on the thread's own list that its agent can try and hasn't, each asked for once in this chat; [] with
     none, and for a recorded thread."""
     import chat_marks
 
-    c = chat_marks.thread_list(w[0]["key"], thread)
+    c = chat_marks.thread_list(w.project["key"], thread)
     if not c or c.get("recorded"):
         return []
     untried = [t["text"] for t in c.get("tests") or [] if t["kind"] == "claude" and not t.get("result")]
     if not untried:
         return []
-    import checklist, fences, fixcheck, levers, standards
+    import checklist_text, fences, fixcheck, levers, standards
 
     new = [x for x in dict.fromkeys(untried) if fixcheck.once(home, ASKED, sid, f"{thread} test {x}")]
     if not new:
         return []
     return [
-        OWN.format(path=base.tilde(c["path"])),
-        *(fences.fence(checklist.cut(x, levers.CHECK_SAID_MAX), "a check", "check", True) for x in new),
+        OWN.format(path=base.shorten_home_path(c["path"])),
+        *(fences.fence(checklist_text.shorten_text(x, levers.CHECK_SAID_MAX), "a check", "check", True) for x in new),
         OWN_AFTER.format(ran=standards.MARK_RUN),
         *_testing_rules(w),
     ]
 
 
-def _testing_rules(w: Place) -> list[str]:
+def _testing_rules(w: ChatPlace) -> list[str]:
     """The repo's own testing rules, fenced, when its answers say any (repo_rules) and the person has them on."""
     import repotop
 
@@ -163,7 +163,7 @@ def _testing_rules(w: Place) -> list[str]:
         return []
     import fences, repo_rules
 
-    rules = repo_rules.testing_rules(repo_rules.merged(w[1])["answers"])
+    rules = repo_rules.testing_rules(repo_rules.merged(w.folder)["answers"])
     if not rules:
         return []
     said = fences.fence("; ".join(rules), "the testing rules set for this repo", "untrusted", True)
@@ -175,7 +175,7 @@ def _told(yes: rulebook.Yes, parts: list[str]) -> Said | None:
     return yes.tell("\n".join([*parts, RULES])) if parts else None
 
 
-def _on_change(home: str, sid: str, w: Place | None, changed: bool = True) -> Said | None:
+def _on_change(home: str, sid: str, w: ChatPlace | None, changed: bool = True) -> Said | None:
     """The thread's own checks, and the repo's when there's changed work for them."""
     yes = rulebook.always("R-checks-change") if w and sid else None
     if not w or not yes:
@@ -190,7 +190,7 @@ def _thread(home: str, sid: str) -> str:
     import chat_marks
 
     now = chat_marks.current_task(home, sid)
-    return str((now and now[1]) or "chat")
+    return str((now and now.thread_id) or "chat")
 
 
 def after_step(e: Event, home: str, sid: str, opened_pr: bool) -> Said | None:
@@ -242,7 +242,7 @@ def _named(args: list[str], valued: tuple[str, ...]) -> str | None:
     return None
 
 
-def at_end(home: str, sid: str, w: Place | None, cwd: str | None) -> Said | None:
+def at_end(home: str, sid: str, w: ChatPlace | None, cwd: str | None) -> Said | None:
     """At a Stop with every step ticked: what its PR didn't ask for already, the repo's checks only when there's work
     here to check (a draft PR's is already pushed, and its thread's own checks are still to try). w: where(cwd), the
     chat's own folder (chat_place.has_changes reads git there)."""
@@ -251,33 +251,33 @@ def at_end(home: str, sid: str, w: Place | None, cwd: str | None) -> Said | None
     return _on_change(home, sid, w, chat_place.has_changes(w, cwd)) if w and cwd else None
 
 
-def audits_at_end(home: str, sid: str, w: Place | None, tid: str | None) -> str | None:
+def audits_at_end(home: str, sid: str, w: ChatPlace | None, tid: str | None) -> str | None:
     """At a Stop with every step ticked and no PR for the thread yet: the line that has its agent check the files the
     change touched against the audits its saved plan picked (its `standards` that are the guide's audits), once a
-    thread in this chat (Robin, 11 Dec). None when the plan picked none, or a PR is open or was ever stamped for it."""
+    thread in this chat. None when the plan picked none, or a PR is open or was ever stamped for it."""
     if not (w and sid and tid):
         return None
     import fixcheck, standards, threadlog, threadrecord
 
     known = standards.audits()
     plan = threadrecord.fold(threadlog.read(home, tid))["plan"]
-    ids = standards.named(" ".join(str(s) for s in base.listed(base.obj(plan).get("standards"))), known)
+    ids = standards.named(" ".join(str(s) for s in base.ensure_list(base.ensure_object(plan).get("standards"))), known)
     if not ids or _has_pr(home, w, tid) or not fixcheck.once(home, ASKED, sid, f"{tid} audits"):
         return None
     return AUDITS.format(audits=", ".join(f"{k} ({known[k][0]})" for k in ids))
 
 
-def _has_pr(home: str, w: Place, tid: str) -> bool:
+def _has_pr(home: str, w: ChatPlace, tid: str) -> bool:
     """Whether the thread has a PR: one stamped for it (prmarks: open, merged or closed), or one GitHub last said is
     open on the chat's branch (fix_ask.kept_pr)."""
     import fix_ask, prmarks
 
-    if prmarks.of_thread(w[0].get("key"), tid, home):
+    if prmarks.of_thread(w.project.get("key"), tid, home):
         return True
-    return bool(w[2] and not w[3] and fix_ask.kept_pr(home, w[1], w[2]))
+    return bool(w.branch and not w.on_default and fix_ask.kept_pr(home, w.folder, w.branch))
 
 
-def keep_done(home: str, sid: str, last: object, w: Place | None) -> None:
+def keep_done(home: str, sid: str, last: object, w: ChatPlace | None) -> None:
     """Each of the repo's checks the turn's last message says done, kept as a run on this code, by the check's ID."""
     if not w or not sid or not isinstance(last, str):
         return
@@ -286,11 +286,11 @@ def keep_done(home: str, sid: str, last: object, w: Place | None) -> None:
     if not yourchecks.DONE.search(last):
         return
     st = _state(home)
-    checks = yourchecks.required(w[0], st) + yourchecks.chosen(w[0], st, "release")
+    checks = yourchecks.required(w.project, st) + yourchecks.chosen(w.project, st, "release")
     mine = {base.team_check_id(c): str(c["id"]) for c in yourchecks.your_checks(st)}  # the ID the app joins yours by
     at = datetime.datetime.now().isoformat(timespec="seconds")
     runs = [
-        {"project": w[0]["key"], "check": mine.get(i, i), "at": at, "session": sid}
+        {"project": w.project["key"], "check": mine.get(i, i), "at": at, "session": sid}
         for i in yourchecks.said_done(last, checks)
     ]
     if runs:

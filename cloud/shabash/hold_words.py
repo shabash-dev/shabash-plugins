@@ -1,6 +1,6 @@
 """What each block and pick of the person's holds a step to in a repo, told once a chat before it refuses one and again
 only when it changes, with a to-do list or without and whether Git reminders are on or off. The words are the
-rulebook's (rulebook.HOLDS), so a rule that can refuse can't go untold. Part of the prompt hook (session_event.py)."""
+rulebook's (rulebook.HOLDS), so a rule that can refuse can't go untold. Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def roots(n: Prompt) -> dict[str, bool]:
     import gitwho
 
     at = {r["path"]: bool(r.get("github")) for r in n.start["known"]} if n.start else {}
-    return {**at, **({n.w[1]: gitwho.on_github(n.w[0])} if n.w else {})}
+    return {**at, **({n.w.folder: gitwho.on_github(n.w.project)} if n.w else {})}
 
 
 def part(n: Prompt) -> str | None:

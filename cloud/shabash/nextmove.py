@@ -1,8 +1,8 @@
-"""What moves a thread on next: the one rule for its drawer and the terminal's status line (Robin, 16 Oct).
+"""What moves a thread on next: the one rule for its drawer and the terminal's status line.
 
-  of_row(it, today)    the command that moves a row on: "pr", "test", "merge" or "" (work.state puts it on each row as
+  of_row(it, today)    the command that moves a row on: "pr", "test", "merge" or "" (work.build_work puts it on each row as
                        "next_cmd", which settle's review step reads)
-  facts(it)            what the status line needs of a row beyond its list, saved by work.state in
+  facts(it)            what the status line needs of a row beyond its list, saved by work.build_work in
                        ~/.shabash/next-moves.json by thread ID: its stage, whether it has a PR and its address, whether
                        it's yours
   for_thread(f, c, t)  the status line's move from those facts and the list as it is now: the same command, or the
@@ -23,10 +23,11 @@ if TYPE_CHECKING:
 
     from kinds import Stage
 
-    from records import Checklist, ListFile, Row, RowPart, TestLine
+    from records_carried import Checklist, ListFile, TestLine
+    from records_row import Row, RowPart
 
     class Facts(TypedDict, total=False):
-        """What work.state saves of a row for the status line, /thread and keep going (facts)."""
+        """What work.build_work saves of a row for the status line, /thread and keep going (facts)."""
 
         stage: Stage  # the row's stage (settle.mark_stage)
         pr: bool  # it has a PR
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
         url: str  # its PR's address, when it has one
         branches: list[str]  # the branches its work is open on, when that's more than one
         number: int  # its PR's number
-        ci: str  # its PR's checks (gitstate.ci_state: passing, failing, running...)
+        ci: str  # its PR's checks (cistate.ci_state: passing, failing, running...)
         review: str  # GitHub's review decision (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED)
         held: str  # "after": its merge waits for the thread it carries on (settle.mark_reviews' merge-after)
 
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 # this file in the hooks
 import kinds
 
-FILE = "next-moves.json"  # in the data folder: {thread id: facts(row)}, written by work.state
+FILE = "next-moves.json"  # in the data folder: {thread id: facts(row)}, written by work.build_work
 
 
 def mine(it: Row) -> bool:
@@ -58,7 +59,7 @@ def mine(it: Row) -> bool:
 
 def open_tests(c: ListFile | Checklist | None, today: str) -> list[TestLine]:
     """The list's checks still to try: failed, or not tried and not one that takes a while of use before its day."""
-    tests: list[TestLine] = (c.get("tests") if c else None) or []  # checklist.tests_in's, as the engine reads a list
+    tests: list[TestLine] = (c.get("tests") if c else None) or []  # listchecks.tests_in's, as the engine reads a list
     return [
         t
         for t in tests
@@ -86,7 +87,7 @@ def of_row(it: Row, today: str) -> str:
 
 def open_branches(it: Row) -> list[str]:
     """The branches a row's work is open on: its own and its parts' (grouping), not the default branch, not merged or
-    done. More than one is one thread's work split across branches (D70, Robin, 16 Oct: "1 thread = 1 pr")."""
+    done. More than one is one thread's work split across branches (D70)."""
     out: list[str] = []
     xs: list[Row | RowPart] = [it, *(it.get("parts") or [])]
     for x in xs:
@@ -107,8 +108,8 @@ def facts(it: Row) -> Facts:
     if len(split) > 1:
         out["branches"] = split
     # what the window says of it, for Claude's note each turn (said), in fixed words only, never a row's own text: its
-    # PR's number, checks, review and whether its merge waits on another thread (13 Nov: five rows showed Not started
-    # while Claude's notes said finished)
+    # PR's number, checks, review and whether its merge waits on another thread, so Claude's note never says finished
+    # while the row says Not started
     rv = it.get("review")
     if rv and rv["step"] == "merge-after":  # a merge that waits on another thread (one held by CI says so in ci)
         out["held"] = "after"
@@ -121,7 +122,12 @@ def facts(it: Row) -> Facts:
     return out
 
 
-STAGE_WORDS = {"todo": "Not started", "build": "In progress", "pr": "In review", "done": "Done"}  # All work's tabs
+STAGE_WORDS = {
+    "todo": "Todo",
+    "build": "In progress",
+    "pr": "In review",
+    "done": "Done",
+}  # All work's tabs: the page's words (web/app/row-stage.js STAGE_WORDS)
 
 
 def seen(home: str, tid: str | None) -> Facts | None:
@@ -161,7 +167,7 @@ def of_saved(f: dict[str, object]) -> Facts:
 def said(f: Facts | None) -> str:
     """The row as the window shows it, for Claude's note each turn, in fixed words only (a row's own text can carry
     branch names and authors) and few of them (the note's word caps, tests/test_chat_notes.py): "; Shabash: In review, PR
-    #891, checks passing, waiting for review, merges after another thread". "" before the app has seen it."""
+    #<n>, checks passing, waiting for review, merges after another thread". "" before the app has seen it."""
     stage = STAGE_WORDS.get(str((f or {}).get("stage")), "")
     if not f or not stage:
         return ""
@@ -187,7 +193,7 @@ REVIEW_WORDS = {
 
 def for_thread(f: Facts | None, c: ListFile | None, today: str) -> tuple[str, str]:
     """The status line's move: ("command", "pr" | "test" | "merge"), ("step", the next step not ticked) or ("", "").
-    f: the thread's facts as work.state last saved them (None before the app has seen its row: no command, since
+    f: the thread's facts as work.build_work last saved them (None before the app has seen its row: no command, since
     whether it has a PR isn't known); c: its list as it is now, so a step ticked a moment ago counts."""
     if not c or c.get("archived") or (f and (f.get("done") or not f.get("mine"))):
         return ("", "")

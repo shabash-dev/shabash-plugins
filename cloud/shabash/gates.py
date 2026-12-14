@@ -1,5 +1,5 @@
 """Where a human decides: the parts of a change a person should sign off on. Shared by the dashboard (work.py marks
-PRs that touch them), the job brief (loop.sensitive), the PR receipt and the hooks (a migration's check after an edit,
+PRs that touch them), the job brief (repo_profile.sensitive), the PR receipt and the hooks (a migration's check after an edit,
 the PR size budget). Standalone: no imports from the engine but levers.py, which the hooks carry beside it, so a hook
 can run it from ~/.shabash/hooks.
 
@@ -21,7 +21,8 @@ import levers
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Mapping
     from typing_extensions import TypeGuard  # typing's own from 3.10
-    from records import Gate, GhPR, TeamRules
+    from records_carried import Gate, GhPR
+    from records_setup import TeamRules
 
 # folder names in a change's paths, plus the team's own (.shabash/rules.json protected_paths)
 GATE_DIRS = [
@@ -134,8 +135,8 @@ def clean(raw: object) -> TeamRules:
 
 def receipts_said(root: str | None) -> bool | None:
     """What this repo's .shabash/rules.json says of Shabash's PR receipts ("work": {"receipts": …}), for everyone
-    working in it: False, a repo that writes its own PR descriptions takes none (Robin, 3 Nov); True, a team's repo
-    takes them from each person whether or not they turned receipts on for themselves (Robin, 26 Nov); None, it says
+    working in it: False, a repo that writes its own PR descriptions takes none; True, a team's repo
+    takes them from each person whether or not they turned receipts on for themselves; None, it says
     nothing, something that is neither, or can't be read: what it says isn't known then, so it decides nothing."""
     work = repo_rules(root).get("work")
     said = work.get("receipts") if isinstance(work, dict) else None
@@ -311,10 +312,9 @@ UNREAD_FIX = {
 RULES_FILE = ".shabash/rules.json"  # read from the working copy (repo_rules), so a PR that changes it waits
 DECISIONS = {"REVIEW_REQUIRED": "review", "CHANGES_REQUESTED": "changes"}  # GitHub's reviewDecision that asks a person
 # where GitHub's own decision isn't one of those, a team's PR into the default branch still needs an approval
-# (approved): Robin, 24 Nov, "for anyone on a team, they need to have pr reviews so the agent cannot merge the feature
-# branch into main by itself until the review is done"
+# (approved): on a team the agent never merges a feature branch into the default branch before a review
 # a PR's reviews, every page, one per line as JSON with only what approved reads (the REST list carries each review's
-# commit; gh's latestReviews leave it empty, seen on a real PR on 24 Nov)
+# commit; gh's latestReviews leave it empty)
 REVIEWS_JQ = ".[] | {user: {login: .user.login, type: .user.type}, state, commit_id} | tojson"
 PR_URL = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)$")
 
@@ -327,7 +327,7 @@ def reviews_argv(url: str) -> list[str] | None:
 
 
 # the people (never a bot) GitHub gave write access to a repo, one login a line: who can approve its PRs, and who makes
-# it a team's (gitstate.access_people; Robin, 24 Nov: a tool that commits is never a teammate)
+# it a team's (ghrepo_read.access_people; a tool that commits is never a teammate)
 WRITE_ACCESS_JQ = (
     '.[] | select(.type == "User" and (.permissions.push or .permissions.maintain or .permissions.admin)) | .login'
 )
@@ -351,8 +351,8 @@ def others_with_access(logins: Iterable[str], me: str) -> list[str]:
 
 def others_can_approve(out: str, author: str) -> bool:
     """Whether gh's answer to approvers_argv names anyone but the PR's author: GitHub never lets an author approve
-    their own PR, so where no one else can, a teammate's approval can never come (24 Nov: a one-person repo read as a
-    team's waited for one)."""
+    their own PR, so where no one else can, a teammate's approval can never come, and a one-person repo
+    mustn't wait for one."""
     return bool(others_with_access(out.splitlines(), author))
 
 
@@ -482,7 +482,7 @@ def diff_lines(root: str, against: str = "origin/HEAD", head: str | None = None,
     instead of two (the prompt hook's budget is 3, ENGINEERING.md section 5). When it fails, the old pair runs, so
     every failure case answers as before: no merge base is still None, and a criss-cross history (several merge
     bases, which `--merge-base` refuses) still diffs against the one `git merge-base` picks. Each git run is recorded
-    (reads.run: git in root, never its arguments)."""
+    (reads.record_run: git in root, never its arguments)."""
     import subprocess
     import flags  # the git Setup saved (copied beside this module in the hooks and the receipt's scripts)
     import reads
@@ -523,8 +523,8 @@ def lines_into(root: str, base: str, head: str | None = None) -> int | None:
 def inflated(root: str, base: str, head: str | None, default: str, local: bool = True) -> int | None:
     """How many commits of GitHub's default branch (origin/<default>) the PR's commits (head, else HEAD) carry and the
     branch it goes into lacks, as GitHub has that branch (origin/<base>), else, with local, as this Mac has it: the
-    default branch's own changes, counted as this PR's (13 Nov: a 6-line change read as 1,464 lines against a chat's
-    branch 11 commits behind main, with main merged into the thread). 0 when none; None when git can't tell. Two git
+    default branch's own changes, counted as this PR's (a small change would otherwise read as thousands of lines against
+    a chat's branch behind main, with main merged into the thread). 0 when none; None when git can't tell. Two git
     reads for each branch tried: the default's commits the base lacks, less those the head lacks too."""
     import flags  # the git Setup saved (copied beside this module in the hooks and the receipt's scripts)
 

@@ -28,16 +28,16 @@ from typing import Callable, Optional, Sequence
 Git = Callable[..., Optional[str]]
 
 # in the data folder: {a ticked folder: [its remote's address, the repo asked about, {"parent": its parent or "", "id": its
-# id on GitHub, "names": the names asked about and answered for that id}]} (gitstate.fork_parent)
+# id on GitHub, "names": the names asked about and answered for that id}]} (ghrepo_read.fork_parent)
 FORKS_FILE = "gh-forks.json"
-# who has access to each ticked folder's repo on GitHub, as it last said (gitstate.access_people; gitwho.worked_kind)
+# who has access to each ticked folder's repo on GitHub, as it last said (ghrepo_read.access_people; gitwho.worked_kind)
 ACCESS_FILE = "gh-access.json"
 RESOLVED = r"^remote\..*\.gh-resolved$"  # git config's key gh keeps `gh repo set-default` in (git config --get-regexp)
 
 
 def _ssh_hostname(alias: str | None) -> str:
     """The host an ssh alias stands for, from its name alone: `github-work` (a second GitHub account) is github.com.
-    Shabash never asks ssh, which would read ~/.ssh/config (Robin, 1 Oct: nothing in your key folders is read)."""
+    Shabash never asks ssh, which would read ~/.ssh/config (trust rule 2: nothing in your key folders is read)."""
     a = (alias or "").lower()
     return "github.com" if "." not in a and re.match(r"github[-_]", a) else a
 
@@ -88,9 +88,9 @@ def names_of(*names: str) -> list[str]:
 
 def known_as(forks: object, folder: str, repo: str | None) -> list[str]:
     """Every name GitHub gave the repo folder's PRs go to (repo), as FORKS_FILE keeps them for folder (the names asked
-    about and answered for one id on GitHub, gitstate._renamed): its old names with its new one. [repo] when what's kept
+    about and answered for one id on GitHub, ghrepo_read._renamed): its old names with its new one. [repo] when what's kept
     is about another repo (a fork's PRs going to its parent) or nothing is, and [] when repo isn't known. The name GitHub
-    gives it now comes first (gitstate._said)."""
+    gives it now comes first (ghrepo_read._said)."""
     entry = forks.get(folder) if isinstance(forks, dict) else None
     said = entry[2] if isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], dict) else {}
     names = [n for n in said.get("names") or [] if isinstance(n, str)]

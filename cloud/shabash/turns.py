@@ -1,15 +1,16 @@
 """What a turn did, for every agent: Claude Code's from its own transcript, Codex's and Cursor's from Shabash's
-record of their tool calls, and when the person last typed. Part of the prompt hook (session_event.py)."""
+record of their tool calls, and when the person last typed. Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import agentio, agents, base, flags, own, reads  # the hooks' shared modules, most of them copies of the engine's
-from base import at
+from base import find_value_at
+import kinds  # the hook events' names
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from records import TurnFacts
+    from records_files import TurnFacts
     from session_types import Callable, Event
     from typing import Iterable, Iterator
 
@@ -18,8 +19,8 @@ def person_said(e: Event, home: str, sid: str) -> str:
     """When the person last sent a message in this chat, one sent while Claude worked included: Claude Code's record of
     it, however far back it is (turn_facts), Codex's and Cursor's prompt kept at the Stop of a turn no send-on started
     (keep_said, read by turn_of). Never by the prompt hook having run: Claude Code runs it for a background task's
-    notice, another session's message and a scheduled wake-up too, and its input doesn't say who sent the prompt (8 Dec:
-    each of those started the count of sends again). "" when none knows."""
+    notice, another session's message and a scheduled wake-up too, and its input doesn't say who sent the prompt, so
+    counting by it would start the count of sends again at each. "" when none knows."""
     return _last_said(turn_of(e, home, sid))
 
 
@@ -41,19 +42,18 @@ def note_said(e: Event, kind: str, home: str, sid: str) -> None:
     Shabash's. "at" is "" once a transcript had no message of the person's."""
     if not sid or os.path.basename(sid) != sid or e.get("agent_id"):
         return
-    try:
+    # unkept: the app goes by the last one kept, or by the chat's latest prompt
+    with agentio.traced("session_event said at"):
         _keep_last(e, kind, home, sid)
-    except Exception:  # unkept: the app goes by the last one kept, or by the chat's latest prompt
-        agentio.trace("session_event said at")
 
 
 def _keep_last(e: Event, kind: str, home: str, sid: str) -> None:
     p = os.path.join(home, SAID, sid)
     had = own.read_dict(p) or {}
     now = had
-    if kind == "UserPromptSubmit":
+    if kind == kinds.PROMPT:
         now = {**had, "due": True} if own_transcript(e) else {**had, **_said_at_prompt(e)}
-    elif own_transcript(e) and (kind == "Stop" or had.get("due")):
+    elif own_transcript(e) and (kind == kinds.STOP or had.get("due")):
         turn = turn_of(e, home, sid)
         at = _last_said(turn)
         if at:
@@ -114,7 +114,7 @@ def sent_turn(home: str, sid: str) -> bool:
             said, tab, transcript = fh.read().partition("\t")
     except OSError:  # no send in this chat: the usual case
         return False
-    if not tab:  # a mark from before 8 Dec, empty: it doesn't say which message the send followed
+    if not tab:  # an older mark, empty: it doesn't say which message the send followed
         return False
     return _last_said(turn_facts(flags.own_transcript(transcript))) in ("", said)
 
@@ -127,12 +127,8 @@ def person_turn(e: Event, home: str, sid: str) -> None:
 
     if str(e.get("prompt") or "").lstrip().startswith(rulebook.TAGS):
         return
-    try:
-        os.remove(sent_turn_path(home, sid))
-    except FileNotFoundError:  # no send since the person's last message: the usual case
-        pass
-    except OSError:
-        base.log_failure("turns.person_turn")  # anything else is a failure, said; the same fallback follows
+    # no send since the person's last message: the usual case
+    base.remove_if_there(sent_turn_path(home, sid), "turns.person_turn")
 
 
 def own_transcript(e: Event) -> str | None:
@@ -176,18 +172,18 @@ def _facts(back: Iterable[bytes]) -> TurnFacts:
 
     out: TurnFacts = {"tools": 0}
     tools, edited = 0, set[str]()
-    for d in bgjobs.records(back):
+    for d in bgjobs.read_json_records(back):
         entry = d.get("entrypoint")
         if "scripted" not in out and isinstance(entry, str):
             out["scripted"] = entry.startswith("sdk")
-        content = at(d, "message", "content")
+        content = find_value_at(d, "message", "content")
         if said := asks.from_person(d):
             _said_in(out, *said, d.get("timestamp"))
             if said[0] == "typed":
                 break  # the person's last message: the turn started here
         elif d.get("type") == "assistant" and isinstance(content, list):
             if "context" not in out:  # the last call's, read first going back
-                used = at(d, "message", "usage")
+                used = find_value_at(d, "message", "usage")
                 sent = (
                     sum(
                         int(used.get(k) or 0)
@@ -212,7 +208,7 @@ def _said_in(out: TurnFacts, how: str, content: object, stamp: object) -> None:
     if "words" not in out:  # the last one sent, read first going back
         import asks
 
-        out["words"] = _start(content if isinstance(content, str) else asks.words(content))
+        out["words"] = _start(content if isinstance(content, str) else asks.join_text_blocks(content))
     if how == "typed":
         out["said_at"] = stamp
     else:
@@ -277,7 +273,7 @@ def cut_finder(prompt_id: str) -> Callable[[list[bytes], bool], bool | None]:
     return find
 
 
-PROMPT_HOOK = "UserPromptSubmit"  # the event whose words note_finder looks for
+PROMPT_HOOK = kinds.PROMPT  # the event whose words note_finder looks for
 
 
 def note_hash(said: str) -> str:
@@ -363,15 +359,15 @@ def _is_prompt(d: dict[str, object], prompt_id: str) -> bool:
     the same turn, nor Claude Code's own row in it (a Stop hook's feedback, an image's caption, an interrupt's notice).
     Claude Code (2.1.288 on) writes promptSource on that entry alone, whatever sent it: the person typing or queueing a
     message, a background task's notice, a scheduled wake-up, or another session's message (an agent's hand-back),
-    which it also marks isMeta (2 Dec: read as no prompt, every turn after one looked cut, and the whole note and the
-    rules said once went again). A slash command that sends a prompt carries promptSource too; a local command's line
-    and a `!` shell line carry only a rowSource. An older Claude Code's prompt has no promptSource, and its own rows
+    which it also marks isMeta, and must still count as a prompt: read as none, every turn after one looks cut, and
+    the whole note and the rules said once go again. A slash command that sends a prompt carries promptSource too; a
+    local command's line and a `!` shell line carry only a rowSource. An older Claude Code's prompt has no promptSource, and its own rows
     are isMeta or carry a rowSource, all but a compaction's summary, which has no parent and so reads as cut."""
     if d.get("type") != "user" or d.get("promptId") != prompt_id:
         return False
     if d.get("isSidechain") or "toolUseResult" in d:
         return False
-    content = at(d, "message", "content")
+    content = find_value_at(d, "message", "content")
     if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
         return False
     return "promptSource" in d or not (d.get("isMeta") or "rowSource" in d)
@@ -409,16 +405,16 @@ def note_turn(e: Event, kind: str, home: str, sid: str) -> None:
     read them. Started again at each prompt, whose time is kept (prompt_path); a line for each tool call. The person's
     message is the one keep_said keeps. For Claude Code, the prompt's line in its thread's log and the issue keys it
     names."""
-    if kind == "UserPromptSubmit" and sid and not agentio.profile(e).turn_from_hooks:
+    if kind == kinds.PROMPT and sid and not agentio.profile(e).turn_from_hooks:
         log_said(e, home, sid)
         said_keys(e, home, sid)
-    if not sid or not agentio.profile(e).turn_from_hooks or kind not in ("UserPromptSubmit", "PostToolUse"):
+    if not sid or not agentio.profile(e).turn_from_hooks or kind not in (kinds.PROMPT, kinds.POST_TOOL):
         return
-    if kind == "UserPromptSubmit":
+    if kind == kinds.PROMPT:
         person_turn(e, home, sid)
         _note_prompt(e, home, sid)
     try:
-        if kind == "UserPromptSubmit":
+        if kind == kinds.PROMPT:
             os.remove(turn_path(home, sid))
             return
         os.makedirs(os.path.dirname(turn_path(home, sid)), exist_ok=True)
@@ -437,10 +433,8 @@ def said_keys(e: Event, home: str, sid: str) -> None:
     """An issue key the person's message names exactly links the chat (issuenote.exact_in_prompt)."""
     import issuenote
 
-    try:
+    with agentio.traced("session_event message keys"):  # the chat stays unlinked; its next PR's note asks
         issuenote.exact_in_prompt(e, home, sid)
-    except Exception:  # the chat stays unlinked; its next PR's note asks
-        agentio.trace("session_event message keys")
 
 
 def log_said(e: Event, home: str, sid: str) -> None:
@@ -450,7 +444,7 @@ def log_said(e: Event, home: str, sid: str) -> None:
     prompts sent by then), so its words are read from Claude Code's own history, which Shabash already reads. By the
     person, or by Shabash when it sent the prompt (the one it opens a chat
     with or types into one: openedchats.sent, by the mark it carries). One that is Claude Code's own entry
-    (asks.own_entry, the rule asks.said reads the transcript by: a background task's notice, another session's message)
+    (asks.own_entry, the rule asks.read_typed_words reads the transcript by: a background task's notice, another session's message)
     and a chat on no thread write none. A wake-up Claude scheduled and an idle chat's notice come as plain words, and
     nothing at the prompt tells them from the person's, so theirs is a line too: an address, like any other. Codex's and
     Cursor's prompt isn't known to be the person's until its turn's Stop (keep_said), when the chat may be on another
@@ -463,16 +457,16 @@ def log_said(e: Event, home: str, sid: str) -> None:
     import chat_marks
 
     cur = chat_marks.current_task(home, sid)
-    if not (cur and cur[1]):
+    if not (cur and cur.thread_id):
         return
     import openedchats, threadlog, time
 
     by = threadlog.SHABASH if openedchats.sent(said) else threadlog.YOU
-    threadlog.note(home, cur[1], {"by": by, "kind": "prompt", "sid": sid, "t": int(time.time() * 1000)})
-    import checklist
+    threadlog.note(home, cur.thread_id, {"by": by, "kind": "prompt", "sid": sid, "t": int(time.time() * 1000)})
+    import listread, listwrite
 
     # the thread's list as it stands now: a line of it left out before (the log's lock held) is written here
-    checklist.log_steps(checklist.by_id(cur[1]))
+    listwrite.log_steps(listread.by_id(cur.thread_id))
 
 
 def said_path(home: str, sid: str) -> str:
@@ -484,7 +478,7 @@ def said_path(home: str, sid: str) -> str:
 def prompt_path(home: str, sid: str) -> str:
     """Codex and Cursor: when the chat's latest prompt came, the person's or a send-on of Shabash's: neither agent's
     docs say whether its send-on (Cursor's followup_message, Codex's blocked Stop's new prompt) fires the prompt hook
-    (27 Oct). The turn's Stop says which (stop_hook_active, Cursor's from its loop_count): a turn no send-on started
+    The turn's Stop says which (stop_hook_active, Cursor's from its loop_count): a turn no send-on started
     makes it the person's (keep_said). Its first line is the time; where the agent's profile says typed_from_hooks,
     the prompt's words follow it."""
     return turn_path(home, sid) + ".prompt"
@@ -614,7 +608,7 @@ def codex_session(e: Event) -> str | None:
     Codex's folder (CLAUDE.md rule 1), else None."""
     t = os.path.realpath(str(e.get("transcript_path") or ""))
     if not flags.history_yes("codex") or not t.startswith(
-        os.path.realpath(os.path.expanduser(agents.get("codex").home)) + os.sep
+        os.path.realpath(os.path.expanduser(agents.get_profile("codex").home)) + os.sep
     ):
         return None
     return t

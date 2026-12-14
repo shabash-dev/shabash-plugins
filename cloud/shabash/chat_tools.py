@@ -12,7 +12,7 @@ helper that took it runs: that's the chat's own, and the chat opened again has a
 from __future__ import annotations
 
 import os
-import agentio, flags, whose_chat  # the hooks' shared modules, copies of the engine's where it has one
+import agentio, agents, flags, whose_chat  # the hooks' shared modules, copies of the engine's where it has one
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -89,7 +89,7 @@ def without(agent: str, box: str, lines: str) -> str:
     """What a chat that may have no tools is told where `save_task` is named: the tool comes first, then the way that
     agent has without it. Claude Code writes the task's file (box, with these lines). Codex would ask the person before
     each write there, so it has no other way."""
-    if agent == "claude":
+    if (p := agents.PROFILES.get(agent)) and p.writes_lists_unasked:
         return (
             f" If this chat doesn't have `save_task`, write the name as the first line of `{box}` with the Write tool "
             f"instead, {lines}. Where Shabash names another tool it doesn't have, go on without it."

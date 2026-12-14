@@ -1,5 +1,4 @@
-"""The folders that make a chat Shabash's (Robin, 8 Dec: "shabash should not be present in the agentic sessions on repos
-unselected"): the one the hooks keep for it, and the work copies of the repos the person ticked. Asked by the hooks as
+"""The folders that make a chat Shabash's, so Shabash is never in a chat on a repo the person didn't tick: the one the hooks keep for it, and the work copies of the repos the person ticked. Asked by the hooks as
 each event comes (plugin/hooks/whose_chat.py), and by the copy of your chats after a Refresh (archive.py).
 
 Imports only what the hooks carry, so they carry a copy of this (plugin/hooks/chatfolders.py, mac/build.sh)."""
@@ -36,7 +35,7 @@ def still_kept(home: str, sid: str, allowed: Sequence[object]) -> bool:
 
 def _points_back(dot_git: str, entry: str, why: str) -> bool:
     """Whether the copy's .git file (`gitdir: <its entry in the repo's .git/worktrees>`) names entry: the folder is
-    still that repo's copy (Robin, 9 Dec: yes). False when it's gone, a folder (a repo of its own), or names another
+    still that repo's copy. False when it's gone, a folder (a repo of its own), or names another
     entry, so the folder doesn't count as the ticked repo's."""
     copy = reads.at(os.path.dirname(dot_git), why)
     try:

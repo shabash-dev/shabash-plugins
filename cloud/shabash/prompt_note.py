@@ -1,19 +1,20 @@
 """The note on a prompt, part by part (NOTE_PARTS, in the order the agent reads them), and the thread commands
-(/thread, /test, /pr, /merge, /archive). Part of the prompt hook (session_event.py)."""
+(/thread, /test, /pr, /merge, /archive). Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, flags, levers, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
-from base import tilde  # a path as Shabash shows one: ~ for your home folder
+import agentio, agents, chat_lines, flags, levers, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
+from base import shorten_home_path  # a path as Shabash shows one: ~ for your home folder
 from thread_cmd import ROW_MARK  # in /thread's and /thread's text (commands/*.md), however it reaches the hook
 
 # the prompt hook's other parts (session_event.py)
 import chat_marks, chat_place, chat_tools, cleanup_ask, mark_box, standing_rules, turns, work_level, work_note
+import kinds  # the hook events' names
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from session_types import Event, Place, PlaceFn
+    from session_types import Event, ChatPlace, PlaceFn
     from thread_cmd import Facts
 
     from typing import Protocol
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
         e: Event
         home: str
         sid: str
-        w: Place | None
+        w: ChatPlace | None
         lv: str | None
         dry: bool
 
@@ -49,13 +50,11 @@ def keep_command(e: Event, home: str, sid: str, place: PlaceFn) -> None:
     said, changed = None, False
     # the hook never gets in the chat's way: on a failure, written down, and Cursor's copy of the command says what to
     # tell the person
-    try:
+    with agentio.traced("session_event keep_command"):
         n = Prompt(e, home, sid, place)
         if thread_cmd.which(e.get("prompt"), agentio.profile(e).id):
             said = command_part(n)
         changed = bool(changed_rules(n))  # not said here, so nothing is recorded as given: worked out again then
-    except Exception:
-        agentio.trace("session_event keep_command")
     try:
         if said or changed:
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -91,8 +90,8 @@ def command_note(e: Event, home: str, sid: str) -> str | None:
 
 
 def say_popup(e: Event, home: str, ours: bool, where: object) -> None:
-    """Once a Mac, in the first Claude Code chat Shabash opens in macOS's Terminal: whose popup may come (Robin, 7 Dec:
-    a person got it after Sort with Claude and took it for Shabash's; say it in the chat, not in the Mac app). To
+    """Once a Mac, in the first Claude Code chat Shabash opens in macOS's Terminal: whose popup may come, said in the chat
+    rather than the Mac app, so the person doesn't take it for Shabash's. To
     notify you, Claude Code asks Terminal for its profile's name, and macOS asks you about that under the name of
     Claude Code's program file, which is its version number unless Homebrew installed it ("claude", which says whose
     it is). ours: Shabash sent this prompt (openedchats.on_event); where: the record's (event_log.surroundings)."""
@@ -104,14 +103,14 @@ def say_popup(e: Event, home: str, ours: bool, where: object) -> None:
         os.close(own.os_open(os.path.join(home, "popup-told"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except OSError:
         return  # said already, or it can't be noted as said: never in every chat
-    shabash_line.say(shabash_line.POPUP, first=True)
+    shabash_line.say(chat_lines.POPUP, first=True)
 
 
 def opens_row(e: Event, kind: str) -> bool:
     """/thread: this chat's threads open in the app, and the prompt stops here, so Claude isn't asked anything. True
     when it did."""
     sid = agentio.session_id(e)
-    if not (kind == "UserPromptSubmit" and sid and asks_for_row(e.get("prompt"), agentio.profile(e).id)):
+    if not (kind == kinds.PROMPT and sid and asks_for_row(e.get("prompt"), agentio.profile(e).id)):
         return False
     import row_link, thread_cmd
 
@@ -132,7 +131,7 @@ def asks_for_row(prompt: object, agent: str) -> bool:
     first = p.split(None, 1)[0] if p else ""  # /thread with words after it is still /thread
     if ROW_MARK in p:
         return True
-    if agents.get(agent).commands_dir is None:  # Claude Code's: the command's own name, or the plugin's
+    if agents.get_profile(agent).commands_dir is None:  # Claude Code's: the command's own name, or the plugin's
         return first in ("/thread", "/threads:thread")
     return thread_cmd.typed_as(p, agent, ("thread",)) == "thread"
 
@@ -164,7 +163,7 @@ class Prompt:
         ):  # where() answers git and data.json failures itself: the parts that need the place say nothing
             agentio.trace("session_event place")
             self.w = None
-        self.lv = work_level.git_level(self.w[1], self.w[0]) if self.w else work_level.git_level(e.get("cwd"))
+        self.lv = work_level.git_level(self.w.folder, self.w.project) if self.w else work_level.git_level(e.get("cwd"))
 
 
 def off_part(n: Prompt) -> str | None:
@@ -180,7 +179,7 @@ def off_part(n: Prompt) -> str | None:
 
 def work_part(n: Prompt) -> str | None:
     """The checklist of the task this session is on (work_context). From a folder of repos, git is the task's repo's."""
-    cwd = n.w[1] if n.start and n.w else n.e.get("cwd")
+    cwd = n.w.folder if n.start and n.w else n.e.get("cwd")
     return work_note.work_context(
         cwd,
         n.home,
@@ -202,17 +201,17 @@ def repos_part(n: Prompt) -> rulebook.Said | None:
     tasks = chat_marks.session_tasks(n.home, n.sid)
     if not tasks:
         return None
-    import checklist
+    import checklist_text
 
     tid = tasks[-1][1]
-    c = chat_marks.thread_list(n.w[0]["key"], tid)
-    by = {checklist.repo_name(r.get("name")): r for r in n.start.get("all") or []}
+    c = chat_marks.thread_list(n.w.project["key"], tid)
+    by = {checklist_text.repo_name(r.get("name")): r for r in n.start.get("all") or []}
     rs = [by[x] for x in (c["repos"] if c else []) if x in by]
     if not rs:
         return None
-    shown = tilde
+    shown = shorten_home_path
     where_ = "; ".join(
-        f"`{checklist.repo_name(r['name'])}` at `{shown(r['path'])}`"
+        f"`{checklist_text.repo_name(r['name'])}` at `{shown(r['path'])}`"
         + (f" (read {', '.join(f'`{g}`' for g in r.get('guides') or [])} there first)" if r.get("guides") else "")
         for r in rs
     )
@@ -241,7 +240,7 @@ def ask_part(n: Prompt) -> str | None:
     if n.start:
         offered = work_note.offers_here(home, n.start)
     elif w:
-        offered = work_note.offers(w[0])
+        offered = work_note.offers(w.project)
     else:
         return None  # neither: returned above
     if not offered:
@@ -253,13 +252,11 @@ def ask_part(n: Prompt) -> str | None:
             os.path.dirname(once), levers.OFFER_ASKED_KEPT_DAYS
         )  # long past any first message: the folder stays small
     whose = "the open threads in the repos here" if n.start else "this repo's open threads"
-    shabash_line.say(
-        f"Showed Claude {len(offered)} open thread{'s' if len(offered) != 1 else ''}, to ask if this message carries one on"
-    )
+    shabash_line.say(chat_lines.OFFERED.format(n=len(offered), s="s" if len(offered) != 1 else ""))
     return work_note.ask_note(offered, mark_box.box_path(home, sid), tool=n.tool, sid=sid, whose=whose)
 
 
-# the person saying the work is done is the usual way it ends (Robin, 5 Oct: "I could have just told you"): Claude ticks
+# the person saying the work is done is the usual way it ends: Claude ticks
 # what's true and says what git still holds, since Shabash counts it done only once git shows it landed (settle.py).
 # Said only when the message talks of being done, so other prompts' notes stay as short as they were
 SAYS_DONE = re.compile(r"\b(done|finished|complete|completed|ship(ped)? it|close (it|this) out)\b", re.I)
@@ -267,8 +264,8 @@ SAYS_DONE = re.compile(r"\b(done|finished|complete|completed|ship(ped)? it|close
 
 def done_part(n: Said) -> rulebook.Said | None:
     """A message saying the work is done, in a session on a task that hasn't merged: tick what's true, and say what's
-    left; then its git, as the Stop hook says it for the repo (work_level.git_ask), wherever the chat stands. Merged work gets nothing here: the work note already says it merged (Robin, 6 Nov:
-    a merged task was told to be moved on)."""
+    left; then its git, as the Stop hook says it for the repo (work_level.git_ask), wherever the chat stands. Merged work gets nothing here: the work note already says it merged, and
+    a merged task is never told to be moved on."""
     import fixcheck
 
     said = n.e.get("prompt")  # the person's own words only: never a job's "completed" or an agent's report
@@ -282,12 +279,14 @@ def done_part(n: Said) -> rulebook.Said | None:
 
     w = n.w  # the prompt's own place, as its other parts read it
     tid = tasks[-1][1]  # the task it's on now, as current_task reads it
-    mine = chat_marks.thread_list(w[0]["key"], tid) if w else None
+    mine = chat_marks.thread_list(w.project["key"], tid) if w else None
     if mine and mine["archived"]:
         return None
     # the repo's level, as finished_note reads it on the default branch, and its git in the Stop hook's words
     # (work_level.git_ask); a folder with no git has none to name
-    ask = work_level.git_ask(n.lv or work_level.told_level(w[1], w[0]), w) if w and chat_place.in_git(w) else ""
+    ask = (
+        work_level.git_ask(n.lv or work_level.told_level(w.folder, w.project), w) if w and chat_place.in_git(w) else ""
+    )
     import rulebook
 
     # its git before "it's finished", so the person hears it once the git is done
@@ -317,14 +316,13 @@ def fix_part(n: Prompt) -> str | None:
     tasks = chat_marks.session_tasks(n.home, n.sid)
     if not fixcheck.note_due(n.home, n.sid, tasks[-1][0] if tasks else ""):
         return None
-    shabash_line.say("Asked Claude to write down the cause before the fix")
+    shabash_line.say(chat_lines.ASKED_CAUSE)
     return fixcheck.fix_note(yes, on_a_list=bool(tasks))
 
 
 # A ticked folder with no git (plenty of people vibe-code without it): the agent asks the person once whether to set up
-# git and a GitHub repo, and does as much of it as their "Who does git" choice lets it (Robin, 19 Nov: "support it
-# through the workflow"). Instructions only (rule 4): Shabash runs no git in the folder and changes nothing there.
-NEW_REPO = "private"  # the new GitHub repo's visibility, Robin's pick pending (private by default, or ask each time)
+# git and a GitHub repo, and does as much of it as their "Who does git" choice lets it. Instructions only (rule 4): Shabash runs no git in the folder and changes nothing there.
+NEW_REPO = "private"  # the new GitHub repo's visibility: private unless the person makes it public
 NO_GIT_FIRST = (
     "write a `.gitignore` for what shouldn't be shared (dependencies like `node_modules`, build output, `.env` files, "
     "`.DS_Store`), run `git init`, and check `git status` lists only the project's own files before the first commit"
@@ -355,11 +353,11 @@ def nogit_part(n: Said) -> rulebook.Said | None:
 
     if openedchats.saving(n.sid):
         return None
-    here = os.path.realpath(n.w[1])
+    here = os.path.realpath(n.w.folder)
     folder = next(
         (
             r
-            for r in (os.path.realpath(x) for x in n.w[0].get("paths") or [])
+            for r in (os.path.realpath(x) for x in n.w.project.get("paths") or [])
             if here == r or here.startswith(r + os.sep)
         ),
         here,
@@ -379,11 +377,11 @@ def nogit_part(n: Said) -> rulebook.Said | None:
             fh.write(folder)
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(folder)).strip("-") or "my-project"
     create = f"gh repo create {name} --{NEW_REPO} --source=. --push"
-    shabash_line.say("Asked Claude to offer git and a GitHub repo for this folder")
+    shabash_line.say(chat_lines.ASKED_GIT)
     return yes.tell(
-        f"Shabash: `{tilde(folder)}` has no git, so Shabash can't keep its work on a branch or show its pull requests. "
+        f"Shabash: `{shorten_home_path(folder)}` has no git, so Shabash can't keep its work on a branch or show its pull requests. "
         f"Before you start, ask the person in one line whether to set up git and a {NEW_REPO} GitHub repo for it. If "
-        f"they say yes, in `{tilde(folder)}`, {NO_GIT_STEPS[work_level.who_level(n.w[1])].format(create=create)}. If they say no, carry on "
+        f"they say yes, in `{shorten_home_path(folder)}`, {NO_GIT_STEPS[work_level.who_level(n.w.folder)].format(create=create)}. If they say no, carry on "
         "without it. Shabash asks this once per folder. Don't mention this note unless asked.",
     )
 
@@ -409,11 +407,10 @@ def recorded_chat(n: Prompt) -> bool:
     import list_note
 
     now = chat_marks.current_task(n.home, n.sid) if n.sid else None
-    return not (now and now[1]) or list_note.typed(n.home, now[1])
+    return not (now and now.thread_id) or list_note.typed(n.home, now.thread_id)
 
 
-# each step re-reads the whole chat (Robin, 1 Dec: 10.7M characters of tool output in two days, sed, grep and git most of
-# it, and 224 screenshots), so a chat is told once how to keep its lookups out of it: broad searches and screenshot
+# each step re-reads the whole chat, tool output and screenshots included, so a chat is told once how to keep its lookups out of it: broad searches and screenshot
 # checks in a subagent where the agent has one (agents.Profile.subagent_lookups), files read by the lines needed, tests
 # and lint run so only failures print. Advice only, never held. Said once a chat for every agent (standing, no thread),
 # and again only after Claude Code compacts, resumes or clears the chat: once_text would leave a short line on every
@@ -460,50 +457,8 @@ def command_part(n: Prompt) -> str | None:
     if tid and not n.w:  # a thread, in a folder with no place (no branch, or not ticked)
         f["task"], f["id"], f["nowhere"] = task, tid, True
     elif tid and n.w:  # a mark with no thread ID names no thread: note() asks for one
-        import checklist
-
-        f["task"], f["id"] = task, tid
-        f.update(thread_cmd.list_facts(checklist.find(n.w[0]["key"], thread=tid)))
-        import threadfiles
-
-        if threadfiles.recorded(n.home, f.get("list")):  # its files are Shabash's: its checks marked, not written
-            import check_runs
-
-            f["ran"], f["recorded"] = check_runs.MARK, True
-        chat = checklist.chat_branch(n.w[0]["key"], f["id"])  # the branch its PR goes into (threadgate refuses others)
-        if chat:
-            f["chat"] = chat
-        import blocks, gitwho, repotop
-
-        # the review, where the person added its block for the repo, read in the chat's folder as mergegate holds it
-        f["review"] = repotop.due(n.e.get("cwd")).rule("R-pr-review") is not None
-
-        # whose merge /merge ends in, as mergestage holds it: into the chat's branch, or the default one
-        f["merge_yours"] = not blocks.agent_merges(repotop.choices(n.w[1] or ""), into_main=not chat)
-        f["on_github"] = gitwho.on_github(n.w[0])  # a repo with no GitHub has no branch to push or PR (thread_cmd.note)
-        cwd = n.e.get("cwd")
-        if cwd and flags.ticked(cwd, "chat-tracking"):  # git only in a folder the person ticked (CLAUDE.md rule 1)
-            g = n.w[0].get("git") or {}
-            f.update(thread_cmd.git_facts(flags.program("git"), cwd, g.get("default") or None, g.get("github") or None))
-            if thread_cmd.AFTER in thread_cmd.STEPS[name] and f.get("root"):  # /merge's clean-up, when it's due
-                f["copies"] = chat_place.linked_copies(f["root"])
-            if thread_cmd.LAYOUT in thread_cmd.STEPS[name]:  # a step that writes a PR's description: /pr's
-                import prbody
-
-                f["pr_doc"] = prbody.find(f.get("root"), "chat-tracking")  # the repo's PR template, for its layout
-                own = f.get("list") if f.get("recorded") and not f["pr_doc"] else None
-                tid = threadfiles.thread_of(n.home, own) if own else None
-                if tid:  # a recorded thread's description, written by Shabash from its record for --body-file
-                    f["written"] = threadfiles.write_pr(n.home, tid)
-        # /pr and /merge, the review where its block is added
-        lst = f.get("list")
-        if lst and thread_cmd.review_step(name, agent, held=f["review"]):
-            asks_for(
-                n.w[0]["key"], lst, turns.own_transcript(n.e)
-            )  # what the person asked in each chat on the thread, for the reviewer
-        if name == "archive":
-            f["jobs"] = cleanup_ask.running_jobs(turns.own_transcript(n.e), n.home, n.sid) if n.sid else []
-    shabash_line.say(f"Gave Claude the steps for /{name}")
+        add_thread_facts(n, n.w, f, name, agent, task, tid)
+    shabash_line.say(chat_lines.GAVE_STEPS.format(name=name))
     import rulebook
 
     return rulebook.always("R-thread-commands").tell(
@@ -511,26 +466,77 @@ def command_part(n: Prompt) -> str | None:
     )
 
 
+def add_thread_facts(n: Prompt, w: ChatPlace, f: Facts, name: str, agent: str, task: str, tid: str) -> None:
+    """Add the chat's thread facts to a command's note.
+
+    What it says: its list, its branches, whose its review and merge
+    are, its git where the person ticked the folder, and what the command's steps need from them."""
+    import chatbranches, listread, thread_cmd
+
+    f["task"], f["id"] = task, tid
+    f.update(thread_cmd.list_facts(listread.find(w.project["key"], thread=tid)))
+    import threadfiles, threadpr
+
+    if threadfiles.recorded(n.home, f.get("list")):  # its files are Shabash's: its checks marked, not written
+        import check_runs
+
+        f["ran"], f["recorded"] = check_runs.MARK, True
+    # the branch its PR goes into (threadgate refuses others)
+    chat = chatbranches.chat_branch(w.project["key"], f["id"])
+    if chat:
+        f["chat"] = chat
+    import blocks, gitwho, repotop
+
+    # the review, where the person added its block for the repo, read in the chat's folder as mergegate holds it
+    f["review"] = repotop.due(n.e.get("cwd")).rule("R-pr-review") is not None
+
+    # whose merge /merge ends in, as mergestage holds it: into the chat's branch, or the default one
+    f["merge_yours"] = not blocks.agent_merges(repotop.choices(w.folder or ""), into_main=not chat)
+    # a repo with no GitHub has no branch to push or PR (thread_cmd.note)
+    f["on_github"] = gitwho.on_github(w.project)
+    cwd = n.e.get("cwd")
+    if cwd and flags.ticked(cwd, "chat-tracking"):  # git only in a folder the person ticked (CLAUDE.md rule 1)
+        g = w.project.get("git") or {}
+        f.update(thread_cmd.git_facts(flags.program("git"), cwd, g.get("default") or None, g.get("github") or None))
+        if thread_cmd.AFTER in thread_cmd.STEPS[name] and f.get("root"):  # /merge's clean-up, when it's due
+            f["copies"] = chat_place.linked_copies(f["root"])
+        if thread_cmd.LAYOUT in thread_cmd.STEPS[name]:  # a step that writes a PR's description: /pr's
+            import prbody
+
+            f["pr_doc"] = prbody.find(f.get("root"), "chat-tracking")  # the repo's PR template, for its layout
+            own = f.get("list") if f.get("recorded") and not f["pr_doc"] else None
+            recorded = threadfiles.thread_of(n.home, own) if own else None
+            if recorded:  # a recorded thread's description, written by Shabash from its record for --body-file
+                f["written"] = threadpr.write_pr(n.home, recorded)
+    # /pr and /merge, the review where its block is added
+    lst = f.get("list")
+    if lst and thread_cmd.review_step(name, agent, held=f["review"]):
+        # what the person asked in each chat on the thread, for the reviewer
+        asks_for(w.project["key"], lst, turns.own_transcript(n.e))
+    if name == "archive":
+        f["jobs"] = cleanup_ask.running_jobs(turns.own_transcript(n.e), n.home, n.sid) if n.sid else []
+
+
 def asks_for(company: str, lst: str, chat: str | None) -> None:
     """<list>.asks.md, the person's messages in every chat filed under the list (asks.py), written fresh for the PR
     review. With Claude Code history off in Settings, only this chat's transcript is read (chat, where it's Claude
     Code's), with what the hooks kept of the others. A failure is traced and the review goes on with the spec and plan:
     the file then says nothing new."""
-    import asks, checklist, levers, own
+    import asks, chatbranches, levers, listindex, listread, own
 
     try:
-        sids = checklist.sessions_of(company, checklist.read_file(lst))
+        sids = listindex.sessions_of(company, listread.read_file(lst))
         alone = None
         if not flags.history_yes("claude"):
             kept = {}
             for sid in sids:
                 try:
-                    with own.open_text(checklist.chat_said_path(company, sid), encoding="utf-8") as fh:
+                    with own.open_text(chatbranches.chat_said_path(company, sid), encoding="utf-8") as fh:
                         kept[sid] = fh.read()
                 except FileNotFoundError:
                     continue  # the ask check was never sent in that chat: nothing of it is kept
             alone = (chat, kept)
-        asks.write(lst, sids, flags.claude_dir(), levers.ASKS_READ_SECONDS, levers.ASK_CHARS, alone)
+        asks.write_asks_file(lst, sids, flags.claude_dir(), levers.ASKS_READ_SECONDS, levers.ASK_CHARS, alone)
     except OSError:
         agentio.trace("session_event asks")  # a full disk or an unwritable folder: the review still has the doc
 
@@ -560,7 +566,7 @@ MCP_HINT = (
 def notes(e: Event, home: str, sid: str, place: PlaceFn | None = None, dry: bool = False) -> str:
     """What the agent is told with a prompt: the current task's checklist, and how to name a new task. place:
     place_of for e's folder, when the caller has it. A chore chat Shabash opened gets none, at any message: no thread, list
-    or branch is made of it (openedchats.chore_chat; Robin, 13 Nov). dry: only its words, for a note given back
+    or branch is made of it (openedchats.chore_chat). dry: only its words, for a note given back
     after a rewind (standing_rules.rewound): no part writes a file (its once marks, a list's session) and the caller
     takes back the lines they say (shabash_line.back_to)."""
     import openedchats
@@ -570,10 +576,8 @@ def notes(e: Event, home: str, sid: str, place: PlaceFn | None = None, dry: bool
     n = Prompt(e, home, sid, place, dry)
     out = []
     for part in NOTE_PARTS:
-        try:
+        with agentio.traced("session_event note part"):  # a part that fails is left out: the others still go
             out.append(part(n))
-        except Exception:
-            agentio.trace("session_event note part")  # a part that fails is left out: the others still go
         if part is command_part and out and out[-1] and recorded_chat(n):
             break  # a recorded chat's thread command: its note has the thread's facts; the rest waits for a message
     ctx = " ".join(x for x in out if x)

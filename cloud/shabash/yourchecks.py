@@ -1,4 +1,4 @@
-"""The checks a repo gets: yours (~/.shabash/checks.json) as you chose them for it on Repos → Workflow, or its team
+"""The checks a repo gets: yours (~/.shabash/checks.json) as you chose them for it on Workflow, or its team
 standard's. One rule for the engine (a job's checks, the app's Checks) and for the hooks, which ask the agent to do
 them in its own chat (checks_note). And the line an agent says them done with, read alike by the receipt and the hooks."""
 
@@ -12,7 +12,7 @@ TYPE_CHECKING = False  # never true when it runs
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from typing_extensions import TypeGuard
-    from records import Project
+    from records_thread import Project
 
 # the line an agent writes when its checks passed: "Checks done: Test pass, Cleanup pass"
 DONE = re.compile(r"^[^\w\n]*checks done:\s*(\S.*)$", re.I | re.M)
@@ -23,7 +23,7 @@ def state(saved: object) -> dict[str, object]:
     or isn't an object (cut off or edited by hand), or one holding only what Shabash keeps beside them
     (srv_checks.link_once's "linked"), so the defaults stay this version's until you save a check of your own."""
     if holds_checks(saved):
-        for c in base.listed(saved["checks"]):
+        for c in base.ensure_list(saved["checks"]):
             current(c)
         return saved
     from checks import DEFAULT_CHECKS
@@ -70,26 +70,28 @@ def your_checks(st: Mapping[str, object]) -> list[dict[str, object]]:
     something else is passed over by every reader, and kept in the file."""
     return [
         c
-        for c in base.listed(st.get("checks"))
+        for c in base.ensure_list(st.get("checks"))
         if isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("id", "name", "prompt"))
     ]
 
 
 def own_standard(p: Mapping[str, object], saved: Mapping[str, object] | None = None) -> repochoices.Standard | None:
-    """The checks you chose for repo p on Repos → Workflow, saved under each of its folders; None until you did.
+    """The checks you chose for repo p on Workflow, saved under each of its folders; None until you did.
     saved: repo-choices.json, read once by a caller asking about every repo."""
-    return next((c for f in base.listed(p.get("paths")) if (c := repochoices.standard(f, saved)) is not None), None)
+    return next(
+        (c for f in base.ensure_list(p.get("paths")) if (c := repochoices.standard(f, saved)) is not None), None
+    )
 
 
 def repo_standard(st: Mapping[str, object], p: Mapping[str, object]) -> dict[str, list[str]]:
     """The checks your repo p gets, by check id: on every change (required) and before a release. The repo's own
-    (repochoices, set on Repos → Workflow, under each of its folders), else your choice for every repo (checks.json's
+    (repochoices, set on Workflow, under each of its folders), else your choice for every repo (checks.json's
     standard)."""
     mine = own_standard(p)
     if mine is not None:
         return {"required": mine["required"], "release": mine["release"]}
-    every = base.obj(st.get("standard"))
-    return {k: [x for x in base.listed(every.get(k)) if isinstance(x, str)] for k in repochoices.STANDARD}
+    every = base.ensure_object(st.get("standard"))
+    return {k: [x for x in base.ensure_list(every.get(k)) if isinstance(x, str)] for k in repochoices.STANDARD}
 
 
 def required(p: Project, st: Mapping[str, object]) -> list[dict[str, str]]:
@@ -99,7 +101,11 @@ def required(p: Project, st: Mapping[str, object]) -> list[dict[str, str]]:
     team = [c for c in (std["checks"] if std else []) if c.get("required") is not False]
     if team:
         return [
-            {"id": base.text(c["id"]), "name": base.text(c["name"]), "prompt": base.text(c.get("prompt", ""))}
+            {
+                "id": base.ensure_text(c["id"]),
+                "name": base.ensure_text(c["name"]),
+                "prompt": base.ensure_text(c.get("prompt", "")),
+            }
             for c in team
         ]
     return chosen(p, st, "required")
@@ -109,7 +115,7 @@ def chosen(p: Mapping[str, object], st: Mapping[str, object], which: str) -> lis
     """Yours for repo p, as repo_standard has them: on every change (required) or before a release (release)."""
     ids = repo_standard(st, p)[which]
     return [
-        {"id": base.team_check_id(c), "name": base.text(c["name"]), "prompt": base.text(c["prompt"])}
+        {"id": base.team_check_id(c), "name": base.ensure_text(c["name"]), "prompt": base.ensure_text(c["prompt"])}
         for c in your_checks(st)
         if c["id"] in ids
     ]

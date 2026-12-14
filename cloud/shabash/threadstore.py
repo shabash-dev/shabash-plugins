@@ -1,6 +1,7 @@
-"""Which chat holds which threads, by ID, written by the hooks as it happens (Robin, 28 Oct: "id hash matches between
-threads and sessions or at least 1 session = array of multiple threads and each thread : 1 session"). A row, /thread
-and Open session find a thread's chat here in one lookup, never by waiting for a refresh to read every transcript.
+"""Which chat holds which threads, by ID, written by the hooks as it happens: a chat holds many threads, and each
+thread is in one chat. A row, /thread and Open session find a thread's chat here in one lookup, never by waiting
+for a refresh to read every transcript.
+A chat's own branch and the threads carried on it are chatbranches.py's, in each company's sessions.json.
 
   ~/.shabash/threadstore.jsonl  each change the hooks saw, a line each, in order (_apply)
   ~/.shabash/threadstore.json   what the changes are added to: the store as it was before there were any
@@ -8,7 +9,7 @@ and Open session find a thread's chat here in one lookup, never by waiting for a
                             "filed": [thread ids it filed for later, never worked on here],
                             "branches": [the git branches its turns ran on, first seen first]}},
      "threads":  {thread id: {"session": the chat it's in now, the last to take it up (a thread continued in a new chat
-                                         moves to it; Robin, 28 Oct),
+                                         moves to it),
                               "branch": the branch its commits are on, "repo": the repo it's in (the key of the
                                         folder the commit was made in: a commit in no repo Shabash knows stores none),
                               "pr": its PR's number}}}
@@ -27,14 +28,14 @@ and Open session find a thread's chat here in one lookup, never by waiting for a
 
 It lives in Shabash's own folder, beside marks/, where Claude can't edit it. A change is one line added
 (base.append_lines), so two hooks at once never lose each other's and neither waits for the other: the store's lock
-had no limit, and one hook hung with it held up every other chat's (9 Dec). A change the lines already say isn't
+would have no limit, and one hook hung with it held would hold up every other chat's. A change the lines already say isn't
 written again, so they hold no more than the store itself does, and are never cut. This build never changes
 threadstore.json, only makes it when there's none, so making it needs no lock either: every change since is in the
-lines. A build from before 9 Dec changes that file and never reads the lines, and the helper a chat started with it
+lines. A build from before the lines changes that file and never reads the lines, and the helper a chat started with it
 (shabash_mcp) stays open as long as the chat does: a thread the two have in different chats is settled by its marks
 (_settle).
 
-Every thread ID is kept as it is now (threadid.resolve): a mark from before 15 Oct carries a name-made ID, which the
+Every thread ID is kept as it is now (threadid.resolve): an old mark can carry a name-made ID, which the
 store files under the random one that replaced it.
 
 Standalone (the standard library, own, base, prmarks and threadid), so the hooks carry a copy (plugin/hooks/threadstore.py,
@@ -45,7 +46,7 @@ from __future__ import annotations
 import json, os
 
 import own  # Shabash's own files, never recorded as a read of the person's
-from base import append_lines, texts  # one line at a file's end; a list's text items, as a JSON file has them
+from base import append_lines, filter_texts  # one line at a file's end; a list's text items, as a JSON file has them
 from base import log_failure  # a failure a step carries on past, in errors.log
 import prmarks  # which thread each PR is the work of, by its number
 import threadid  # a thread's ID as it is now
@@ -54,7 +55,11 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Iterable, Iterator, Mapping
 
-    from records import StoreChat, StoreThread, ThreadStore  # the engine's: the hooks' copy has none, read only here
+    from records_session import (
+        StoreChat,
+        StoreThread,
+        ThreadStore,
+    )  # the engine's: the hooks' copy has none, read only here
 
 FILE = "threadstore.json"
 LOG = "threadstore.jsonl"
@@ -85,11 +90,11 @@ def _chat(v: dict[str, object]) -> StoreChat:
     """A chat as kept: each of its lists that is one, of its thread IDs or branches."""
     out: StoreChat = {}
     if isinstance(v.get("threads"), list):
-        out["threads"] = texts(v["threads"])
+        out["threads"] = filter_texts(v["threads"])
     if isinstance(v.get("filed"), list):
-        out["filed"] = texts(v["filed"])
+        out["filed"] = filter_texts(v["filed"])
     if isinstance(v.get("branches"), list):
-        out["branches"] = texts(v["branches"])
+        out["branches"] = filter_texts(v["branches"])
     return out
 
 
@@ -196,7 +201,7 @@ def _settle(
 ) -> None:
     """Each of these threads (its chat in threadstore.json, then in the lines) in the one of its two chats that its
     marks say (_take), not by which file says it: the helper a chat started before this build stays open as long as
-    the chat does, and keeps what it takes up in threadstore.json alone (9 Dec). The last chat to take a thread up in
+    the chat does, and keeps what it takes up in threadstore.json alone. The last chat to take a thread up in
     both files is one of the two, and each was marked, with the time, before its file was written
     (chat_marks.keep_mark). With a chat's marks gone, the lines stand.
 
@@ -301,8 +306,8 @@ def ran_on(home: str, sid: str, branch: str | None) -> None:
 
 def committed(home: str, tid: str, branch: str | None, repo: str | None) -> None:
     """A commit of the thread's is on this branch, in this repo (its folder's key). A commit in no repo Shabash knows
-    (repo None: a folder not ticked) is no branch any merge can wait on, so it stores nothing (26 Nov: a commit in
-    shabash-growth's master, not ticked, held shabash's chat branch out of main)."""
+    (repo None: a folder not ticked) is no branch any merge can wait on, so it stores nothing: a commit in a folder
+    not ticked never holds another repo's chat branch out of its default branch."""
     if tid and branch and repo:
         _keep(home, {"did": "committed", "id": threadid.resolve(tid) or tid, "branch": branch, "repo": repo})
 
@@ -322,9 +327,8 @@ def has_work(home: str, tid: str, made: Iterable[str] | None = None, repo: str |
     """Whether the thread may have anything to merge: a commit stamped for it (committed), a PR (pr_opened), or, with
     made (the thread's branches that git has, here or on GitHub, as the caller reads them), any branch of its at all:
     the person's own commits and a PR opened outside Claude Code are never stamped, but they need its branch made. A
-    merge never waits on a thread with none of them (Robin, 13 Nov: five rows whose work was all in ignored files held
-    #891, #895 and #901; their branches' names were kept and never made). repo: the repo the merge is in; a branch
-    stored in another repo is no work here (26 Nov: a commit in shabash-growth's master held shabash's chat branch). One
+    merge never waits on a thread with none of them, such as one whose work was all in ignored files (its branch's
+    name is kept and never made). repo: the repo the merge is in; a branch stored in another repo is no work here. One
     stored with no repo, by a build before repos were kept (which drops the key when it writes the store), counts in
     every repo: the merge waits, the safe answer."""
     t = thread(home, tid)
@@ -380,8 +384,8 @@ def _since(home: str, d: ThreadStore, ids: tuple[str, ...]) -> ThreadStore:
 
 def _whole(p: str, ids: tuple[str, ...] = ()) -> Iterator[dict[str, object]]:
     """Each whole JSON line of a file: a line cut off mid-write is skipped. ids: only the lines naming one of these
-    (and perhaps a few more), the others not parsed. In 50,000 lines one is found in 2 ms, and several in 26
-    however many, by each line's own names: looked for one by one, 80 took 178 (9 Dec)."""
+    (and perhaps a few more), the others not parsed. Several are found in one pass, however many, by each line's
+    own names, never looked for one by one."""
     one = json.dumps(ids[0]) if len(ids) == 1 else ""  # "" is in every line
     many = {json.dumps(i).split('"')[1] for i in ids if not one}  # up to a quote in the name, as a line's is split too
     with own.open_text(p, errors="replace") as fh:

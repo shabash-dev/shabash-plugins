@@ -2,9 +2,8 @@
 `gh pr merge` (plugin/hooks/mergestage.py) and the Merge Shabash offers on its row (review.hold_sessions). Every thread of the chat finished
 and its PR merged into the branch (or its commits carried in by another merged PR), none the person closed waited for,
 no PR into the branch still open, and the branch has every commit of the default but what it took in the last
-levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours (28 Oct: #304's own row offered Run
-tests, and the engine's Merge would have refused it for having no tests of its own; a chat's branch has none, its
-threads were each tested before they merged in).
+levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours. No tests of its own are asked for: a chat's branch has none, its
+threads were each tested before they merged in.
 
   held(run, named, head, default, rec, company, home, pr)  why it waits, as (short reason, the sentence), or None
   closed(home, tid)                                         whether the person closed thread tid
@@ -14,7 +13,7 @@ threads were each tested before they merged in).
 run(argv) asks GitHub through gh with argv and answers (its output, "") or (None, why it couldn't be read): each
 caller's own way of running gh (the hook's within its time limit).
 
-Standalone (the standard library, checklist, prmarks, threadid and own), so the hooks carry a copy (plugin/hooks/sessiongate.py,
+Standalone (the standard library, checklist, prmarks, threadid and own), so the hooks carry a copy (plugin/hooks/chatmerge_gate.py,
 made by mac/build.sh)."""
 
 from __future__ import annotations
@@ -28,11 +27,12 @@ from base import json_records, tests_way  # each JSONL line's record; how Claude
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from records import ChatBranch
+    from records_row import ChatBranch
     from collections.abc import Mapping
     from typing import Callable
 
     Run = Callable[[list[str]], tuple["str | None", str]]
+    TipsRead = Future[tuple["set[str] | None", "dict[str, str | None]", str]]  # _landed's answer, read beside the PRs
 
 UNREAD = "Shabash couldn't read the chat's PRs"  # held's short reason when GitHub couldn't be read: nothing decided
 
@@ -48,7 +48,7 @@ PRS_PER_TIP = 20
 
 
 def kind(base: str, head: str, default: str | None, chat_branches: set[str]) -> str:
-    """Which merge this is (mergestage.py's table; a Merge press's job asks it too: srv_job.merges_of), from the PR's base and head branches; "unknown" when the base isn't a
+    """Which merge this is (mergestage.py's table; a Merge press's job asks it too: srv_job_asked.merges_of), from the PR's base and head branches; "unknown" when the base isn't a
     chat's branch and the default branch isn't known."""
     if base in chat_branches:
         return "thread"
@@ -62,8 +62,8 @@ def kind(base: str, head: str, default: str | None, chat_branches: set[str]) -> 
 def _query(n: int) -> str:
     """The one GraphQL read: for each of n thread branches ($b0...), by its ref (refs/heads/<name>), its tip commit and
     the PRs GitHub links that commit to, with each one's state and base; the ref null when the branch is gone from
-    GitHub. Asked of each tip, never of every merged PR's commits (5 Nov: the 100 newest merged PRs' commits, up to
-    10,000, ran past the hook's seconds on this chat's branch, and missed any PR older than those 100)."""
+    GitHub. Asked of each tip, never of every merged PR's commits: those can number thousands, past the hook's
+    seconds, and a page of the newest misses any PR older than it."""
     refs = "".join(
         f"b{i}:ref(qualifiedName:$b{i}){{target{{oid ...on Commit{{associatedPullRequests(first:{PRS_PER_TIP})"
         "{nodes{state baseRefName}}}}}"
@@ -78,10 +78,10 @@ def _landed(
 ) -> tuple[set[str] | None, dict[str, str | None], str]:
     """(the branches' tip commits a merged PR into head brought, or into default: once a commit is on the default
     branch GitHub links it only to the PR that brought it there, a chat's earlier PR into it, which this gate held
-    until its threads were in (5 Nov, the review of #538: a chat's branch goes into main more than once), each branch's tip commit or None when it's gone, "")
-    in one read, however many branches: every read of the merge gate shares one hook's few seconds
-    (mergegate.GH_SECONDS), so one call per thread ran out of time on a chat with several (3 Nov, #475). Else (None, {},
-    why GitHub couldn't be read)."""
+    until its threads were in, as a chat's branch can go into the default branch more than once; each branch's tip
+    commit or None when it's gone; "") in one read, however many branches: every read of the merge gate shares one
+    hook's few seconds (mergegate.GH_SECONDS), which one call per thread would run past. Else (None, {}, why GitHub
+    couldn't be read)."""
     if not branches:
         return set(), {}, ""
     argv = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"]
@@ -118,31 +118,30 @@ def open_threads(rec: ChatBranch, home: str) -> list[str]:
 def threads_left(threads: list[str]) -> list[str]:
     """Of these threads, the ones not finished yet, by their lists on this Mac: no GitHub. held's first test, and the
     merged note's (chat_branch.into_main)."""
-    import checklist
+    import listprogress, listread
 
-    return [t for t in threads if not checklist.ready(checklist.by_id(t))]
+    return [t for t in threads if not listprogress.ready(listread.by_id(t))]
 
 
 def still_open(threads: list[str]) -> str:
-    """What's open on each of these threads' lists (checklist.left_said), its first three, so Claude finishes those
+    """What's open on each of these threads' lists (listprogress.left_said), its first three, so Claude finishes those
     rather than guessing which step holds the merge."""
-    import checklist
+    import listprogress, listread
 
     def one(t: str) -> str:
-        c = checklist.by_id(t)
-        return f"{t}: {checklist.left_said(c, most=3)}" if c else f"{t}: no list on this Mac"
+        c = listread.by_id(t)
+        return f"{t}: {listprogress.left_said(c, most=3)}" if c else f"{t}: no list on this Mac"
 
     return "Still open: " + " · ".join(one(t) for t in threads) + "."
 
 
 def at_once(run: Run, asks: Mapping[str, list[str]]) -> dict[str, tuple[str | None, str]]:
     """Each of asks' reads run at the same time, each in its own thread, answered by its name: the hook waits for the
-    slowest, not their sum, as every read ends by the hook's one deadline (mergegate.GH_SECONDS; 19 Nov: three reads
-    in a row of 1.7s each held #1209 six times)."""
+    slowest, not their sum, so the reads together meet the hook's one deadline (mergegate.GH_SECONDS)."""
     said: dict[str, tuple[str | None, str]] = {}
     reads_ = [threading.Thread(target=lambda n=n, a=a: said.__setitem__(n, run(a))) for n, a in asks.items()]
     for th in reads_:
-        base.started(th)
+        base.start_thread(th)
     for th in reads_:
         th.join()
     return said
@@ -150,7 +149,7 @@ def at_once(run: Run, asks: Mapping[str, list[str]]) -> dict[str, tuple[str | No
 
 def hours_since(at: str) -> float:
     """Hours from GitHub's time at (ISO 8601, as `2026-11-21T18:02:11Z`) to now."""
-    return (datetime.now(timezone.utc) - datetime.fromisoformat(at.replace("Z", "+00:00"))).total_seconds() / 3600
+    return (datetime.now(timezone.utc) - base.parse_iso(at)).total_seconds() / 3600
 
 
 def held(
@@ -172,11 +171,10 @@ def held(
     the caller's read reason why), no PR into it still open, and the branch has every
     commit of the default but those it took since it moved past their merge base, at most
     levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours ago (read at once from GitHub). A thread the person closed or parked isn't waited for: closing it
-    said it won't come into the branch (27 Oct: #304 was held by a thread closed because another chat had fixed it on
-    main), and parking it filed it for later, under Not started (1 Nov: a parked thread held #403). Nor is the thread
+    says it won't come into the branch, and parking it files it for later, under Not started. Nor is the thread
     this PR (pr: {number, body} as gh lists it, when the caller has it) is the work of: its job is this merge, so it
-    finishes with it (11 Nov: a thread that landed its chat's branch was closed to let #780 through)."""
-    import checklist
+    finishes with it."""
+    import listindex
 
     landing = prmarks.of_pr(company, pr, home) if pr else None
     threads = [t for t in open_threads(rec, home) if t != landing]
@@ -188,10 +186,9 @@ def held(
             f"{', '.join(left)}. Finish them and merge their PRs into `{head}` first. " + still_open(left),
         )
     # every open thread's branch tips are read while the PRs are, not after them: the reads share one deadline
-    # (mergegate.GH_SECONDS), and a third round in a row of about a second each ran past it on every try (27 Nov:
-    # #1807, a chat of ten threads whose work was a design page, was held ten times as "didn't answer within 4
-    # seconds"). The answer is used only for the threads the merged PRs don't account for.
-    branches = checklist.threads_of_branches(company)
+    # (mergegate.GH_SECONDS), which a third round in a row of about a second each would pass. The answer is used
+    # only for the threads the merged PRs don't account for.
+    branches = listindex.threads_of_branches(company)
     owners = {b: threadid.resolve(o) for b, o in branches.items()}  # each branch's thread, resolved once
     mine = {t: [b for b, o in owners.items() if o == t] for t in threads}
     pool = ThreadPoolExecutor(1)  # its result() raises what the read raised; shutdown waits for it on every return
@@ -203,20 +200,26 @@ def held(
         pool.shutdown(wait=True)
 
 
-def _held_after(
-    run: Run,
-    named: str,
-    head: str,
-    default: str,
-    threads: list[str],
-    mine: dict[str, list[str]],
-    tips_read: "Future[tuple[set[str] | None, dict[str, str | None], str]]",
-    company: str,
-    home: str,
-    local: Local | None = None,
-) -> tuple[str, str] | None:
-    """held's reads and holds once the threads' branch tips are being read (tips_read): the PRs into head and how far
-    behind default it is, read while the tips are, then each hold in turn."""
+class PrsRead:
+    """Hold what GitHub says of the PRs into a chat's branch, and how far it is behind the default branch.
+
+    still: the PRs into it still open; merged, the threads of those merged into it; commits, how many the default branch has that
+    it doesn't; behind_hours, the hours since the default branch moved past their merge base (inf where GitHub lists
+    no date). A plain class: the hooks carry this file and don't import typing."""
+
+    __slots__ = ("still", "merged", "commits", "behind_hours")
+
+    def __init__(self, still: list[int], merged: set[str | None], commits: int, behind_hours: float) -> None:
+        self.still, self.merged, self.commits, self.behind_hours = still, merged, commits, behind_hours
+
+
+def _read_prs(run: Run, head: str, default: str, company: str, home: str) -> PrsRead | str:
+    """The PRs into head and how far behind default it is, read at once; or why they couldn't be read.
+
+    The behind date is the default branch's own next commit after the merge base (its first parent is that base),
+    not the oldest commit listed, which a PR may have made long before it merged. GitHub lists 250 commits at most:
+    past that there's no date, and the branch is held.
+    """
     said = at_once(
         run,
         {
@@ -234,42 +237,41 @@ def _held_after(
         still = [x["number"] for x in json.loads(said["open"][0] or "")]
         listed = json.loads(said["merged"][0] or "")
         merged = {prmarks.of_pr(company, x, home) for x in listed}
-        # how many commits the default branch has that this one doesn't, and when it moved past their merge base: the
-        # date of its own next commit there, whose first parent is that base (not the oldest commit listed, which a PR
-        # may have made long before it merged). GitHub lists 250 at most: past that, no date, and it's held
         count, *moved_at = (said["behind"][0] or "").split()
         commits = int(count)
         behind_hours = 0.0 if not commits else hours_since(moved_at[0]) if moved_at else float("inf")
     except (ValueError, KeyError, TypeError):
-        why = said["open"][1] or said["merged"][1] or said["behind"][1] or "gh gave no answer"
-        return (
-            UNREAD,
-            f"{named} waits until Shabash can see every PR into `{head}` merged and the branch up to date with "
-            f"`{default}`, and it couldn't read them: {why}. Fix what it says, then try again.",
-        )
-    if still:
-        return (
-            "PRs into this chat's branch are still open",
-            f"{named} brings this chat's branch into `{default}`, and PRs into `{head}` are still open: "
-            f"{', '.join(f'#{n}' for n in still)}. Merge or close them first.",
-        )
-    # each thread is in once its own PR merged into the chat's branch, by its stamp or ID line (Robin, 29 Oct)
+        return said["open"][1] or said["merged"][1] or said["behind"][1] or "gh gave no answer"
+    return PrsRead(still, merged, commits, behind_hours)
+
+
+def _not_brought_in(
+    threads: list[str],
+    merged: set[str | None],
+    mine: dict[str, list[str]],
+    tips_read: TipsRead,
+    default: str,
+    company: str,
+    home: str,
+    local: Local | None,
+) -> list[str] | tuple[str]:
+    """Return the threads whose work isn't in the chat's branch yet, or why their tips couldn't be read.
+
+    Why comes as a tuple of one string.
+
+    A thread is in once any of these holds:
+    - its own PR merged into the branch, by its stamp or ID line;
+    - a merged PR brought in its branch's tip commit, matched by the tip's commit ID among the PRs GitHub links it
+      to, so commits pushed straight to the chat's branch with no PR never count;
+    - every commit of its is on the default branch already, with no branch of its on GitHub to bring more (one
+      committed straight to the default branch, or cherry-picked into another PR), read in local's checkout;
+    - it has nothing to bring in: no commit, no PR and no branch on GitHub (threadstore.has_work).
+    """
     out = [t for t in threads if t not in merged]
-    # or once a merged PR brought in its branch's tip commit: a later thread's PR carried its commits, and its own PR
-    # was closed (Robin, 28 Oct: #313 carried #312's). Matched by the tip's commit ID among the PRs GitHub links it to,
-    # so commits pushed straight to the chat's branch, with no PR, never count. The tips are read once, for every
-    # thread left.
     landed, tips, why = tips_read.result() if out else (set(), {}, "")
     if landed is None:
-        return (
-            UNREAD,
-            f"{named} waits until Shabash can see whether {', '.join(out)}'s commits came in through a PR merged into "
-            f"`{head}`, and it couldn't read them: {why}. Fix what it says, then try again.",
-        )
+        return (why,)
     out = [t for t in out if not any(tips.get(b) in landed for b in mine[t] if tips.get(b))]
-    # or once every commit of its is on the default branch already, with no branch of its on GitHub to bring more: one
-    # committed straight to main (the release notes' way) or cherry-picked into another PR (1 Dec: #1960 was held for a
-    # release thread whose two commits were both on main, one as itself and one as #1918's copy)
     if out and local and local.folder:
         marks = _stamps(home)  # read once, for every thread left
         out = [
@@ -277,21 +279,58 @@ def _held_after(
             for t in out
             if any(tips.get(b) for b in mine[t]) or not _on_default(local, default, marks, company, t, mine[t])
         ]
-    # a finished thread with no commit, no PR and no branch on GitHub has nothing to bring in (threadstore.has_work;
-    # 13 Nov: five rows whose work was all in ignored files held this chat's branch)
-    out = [t for t in out if threadstore.has_work(home, t, [b for b in mine[t] if tips.get(b)], company)]
+    return [t for t in out if threadstore.has_work(home, t, [b for b in mine[t] if tips.get(b)], company)]
+
+
+def _held_after(
+    run: Run,
+    named: str,
+    head: str,
+    default: str,
+    threads: list[str],
+    mine: dict[str, list[str]],
+    tips_read: TipsRead,
+    company: str,
+    home: str,
+    local: Local | None = None,
+) -> tuple[str, str] | None:
+    """Hold a merge once the threads' branch tips are being read, as held does.
+
+    tips_read is that read. The PRs into head and how far behind default it is are read while the tips are, then
+    each hold is checked in turn."""
+    prs = _read_prs(run, head, default, company, home)
+    if isinstance(prs, str):
+        return (
+            UNREAD,
+            f"{named} waits until Shabash can see every PR into `{head}` merged and the branch up to date with "
+            f"`{default}`, and it couldn't read them: {prs}. Fix what it says, then try again.",
+        )
+    if prs.still:
+        return (
+            "PRs into this chat's branch are still open",
+            f"{named} brings this chat's branch into `{default}`, and PRs into `{head}` are still open: "
+            f"{', '.join(f'#{n}' for n in prs.still)}. Merge or close them first.",
+        )
+    out = _not_brought_in(threads, prs.merged, mine, tips_read, default, company, home, local)
+    if isinstance(out, tuple):
+        return (
+            UNREAD,
+            f"{named} waits until Shabash can see whether {', '.join(t for t in threads if t not in prs.merged)}'s "
+            f"commits came in through a PR merged into `{head}`, and it couldn't read them: {out[0]}. Fix what it "
+            "says, then try again.",
+        )
     if out:
         return (
             "a thread of this chat has no PR merged into its branch",
             f"{named} brings this chat's branch into `{default}`, and these of its threads have no PR merged into "
             f"`{head}`: {', '.join(out)}. Each one's PR has to be merged into `{head}` first.",
         )
-    # behind only by what the default branch took in the last few hours: let it through
-    # (levers.MERGE_BEHIND_DEFAULT_HOURS_MAX; Robin, 21 Nov)
-    if commits and behind_hours > levers.MERGE_BEHIND_DEFAULT_HOURS_MAX:
+    # behind only by what the default branch took in its last levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours: let it in
+    if prs.commits and prs.behind_hours > levers.MERGE_BEHIND_DEFAULT_HOURS_MAX:
+        n = prs.commits
         return (
             f"this chat's branch is behind {default}",
-            f"`{head}` is {commits} commit{'s' if commits != 1 else ''} behind `{default}`: merge `origin/{default}` into "
+            f"`{head}` is {n} commit{'s' if n != 1 else ''} behind `{default}`: merge `origin/{default}` into "
             f"it (it's on GitHub: merge rather than rebase, so nothing is force-pushed), run the tests {tests_way()}, push, then try again.",
         )
     return None
@@ -370,17 +409,17 @@ def parked(home: str, tid: str) -> bool:
     """Whether the person parked the thread tid: of every mark naming it, by its ID, in every chat the hooks' store
     says took it up or filed it (threadstore's sessions), the latest says parked, as a park writes it
     (parks.park_later). Named again, or started from Not started in any chat, a later mark says nothing of
-    the park, the comparison Not started makes (backlog.filed_items). Robin, 1 Nov: a parked thread held #403, its
-    chat's branch, from main."""
+    the park, the comparison Not started makes (backlog.filed_items). A parked thread never holds its chat's branch
+    from the default branch."""
     tid = threadid.resolve(tid) or tid
     return tid in parked_of(home, [tid])
 
 
 def parked_of(home: str, tids: list[str]) -> set[str]:
     """Which of the threads tids (as resolved) the person parked, as parked says, read in one pass: the store and each
-    chat's marks once, and each ID resolved once, however many threads. Asked one thread at a time, a chat of 80
-    threads resolved 364,586 IDs, each a look at a file, and took 4.6s of the merge hook's 4 (1 Dec: #1965 held five
-    times as "GitHub didn't answer within 4 seconds")."""
+    chat's marks once, and each ID resolved once, however many threads: asked one thread at a time, a chat of many
+    threads resolves IDs (each a look at a file) in proportion to threads times marks, past the merge hook's
+    deadline."""
     want = {threadid.resolve(t) or t for t in tids}
     # each chat's wanted threads it took up or filed: only those of its marks count, as parked reads them
     named_by = {
@@ -429,7 +468,7 @@ def let_go(home: str, since: Mapping[str, float]) -> set[str]:
     def over(t: str) -> bool:
         said = threads.get(t)
         opened = _seconds(said) if _state(said) == "open" else -1
-        closes = [said, *rows.get(f"thread:{t}", []), *rows.get(f"not-started:thread:{t}", [])]
+        closes = [said, *rows.get(kinds.thread_key(t), []), *rows.get(kinds.not_started_key(kinds.thread_key(t)), [])]
         gone = [_seconds(d) for d in closes if _away(d) or _state(d) == "started"]
         return any(at >= int(since[t]) and at > opened for at in gone)
 
@@ -480,7 +519,7 @@ def _newest_commits(stamps: list[dict[str, object]]) -> dict[str, float]:
 
 
 def _moment(ts: object) -> float | None:
-    """An ISO time in seconds as the engine's common.instant reads one (the hooks have no common): local when it names
+    """An ISO time in seconds as the engine's clock.instant reads one (the hooks have no common): local when it names
     no zone, a date alone its noon; None when it doesn't read."""
     text = str(ts or "").replace("Z", "+00:00")
     try:

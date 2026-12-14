@@ -1,4 +1,4 @@
-"""How each repo ships, as one record of answers at four levels (docs/HOW-EACH-REPO-SHIPS.md, piece 1; Robin, 9 Oct).
+"""How each repo ships, as one record of answers at four levels (docs/HOW-EACH-REPO-SHIPS.md, piece 1).
 
   company  the first admin's answers: lines Claude never crosses (~/.shabash/ship/company.json for now; the setup
            screens move it to the team record)
@@ -18,7 +18,7 @@ Never reads a key or token (trust rule 2): "I can apply migrations" is the perso
 
 from __future__ import annotations
 from base import ValueProblem  # a failure whose words are for the person (base.Problem)
-from base import listed, obj
+from base import ensure_list, ensure_object
 
 import datetime, json, os
 
@@ -27,7 +27,7 @@ TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing; mypy rea
 if TYPE_CHECKING:
     from typing import Mapping
 
-    from records import MergedRules, RuleRefused, RulesSaved, ShipTail
+    from records_workstate import MergedRules, RuleRefused, RulesSaved, ShipTail
 
 import gitplace, repochoices  # the person's own checks for each repo (copied beside the hooks too)
 import flags  # the data folder: the hooks carry a copy of this module (plugin/hooks), and of flags, but not common
@@ -51,8 +51,7 @@ STRICTER: dict[str, tuple[str, tuple[str, ...]]] = {
     "one_concern": ("yes", ()),
     "tests_required": ("yes", ()),
     "migrations": ("note", ()),
-    # how the repo is tested, in the team's words (Robin, 12 Oct: "we have unit tests specified in this folder, don't
-    # add to them, or add with this convention"): kept from every level, the company's first
+    # how the repo is tested, in the team's words (such as where the unit tests live and their convention): kept from every level, the company's first
     "testing": ("note", ()),
     "migrations_split": ("later", ("with_task", "own_pr_first")),
     "owner": ("fixed", ()),
@@ -219,7 +218,7 @@ def save(
     the levels above, and one that would loosen them isn't written: -> {"saved": [keys], "refused": [{key, value,
     above}], "file"}. A person's answers save at once (file None); a repo's (and a part's) are a change to the repo's
     .shabash/repo.json, which Shabash never writes itself: file is its new text, for the person's own agent to write
-    on their yes and commit like any other change, so teammates inherit them through git (Robin, 22 Nov). parts: with
+    on their yes and commit like any other change, so teammates inherit them through git. parts: with
     the repo's answers, each part's, checked against the repo's new ones, in the same file."""
     if level not in LEVELS or (level in ("repo", "part") and not root) or (level == "part" and not part):
         raise ValueProblem(f"no such level to save: {level}")
@@ -285,13 +284,13 @@ DONE_STEPS = {"released": "Released", "flagged": "On behind its flag, and checke
 
 def owned_parts(root: str | None) -> dict[str, str]:
     """The repo's parts someone else owns, from its .shabash/repo.json: {folder: whose}."""
-    parts = obj(read_json(level_path("repo", root), {}, why="how-it-ships").get("parts")) if root else {}
+    parts = ensure_object(read_json(level_path("repo", root), {}, why="how-it-ships").get("parts")) if root else {}
     return {f: str(a["owner"]) for f, a in parts.items() if isinstance(a, dict) and a.get("owner")}
 
 
 def signers_of(answers: Mapping[str, object]) -> list[str]:
     """Who signs off a PR before it merges in this repo (sign_off), at most four."""
-    return [x.strip() for x in listed(answers.get("sign_off")) if isinstance(x, str) and x.strip()][:4]
+    return [x.strip() for x in ensure_list(answers.get("sign_off")) if isinstance(x, str) and x.strip()][:4]
 
 
 # the lines a repo's answers say Claude never crosses (Setup's How this repo ships, "never"), as the agent is told them
@@ -304,8 +303,9 @@ NEVER_WORDS = {
 
 
 def never_told(answers: Mapping[str, object]) -> list[str]:
-    """The repo's "never" answers as the one line the agent is told, or [] when it set none (the rule audit, 14 Nov:
-    Setup asked for them and no note said them). In NEVER_WORDS' order; an answer it doesn't know is left out."""
+    """The repo's "never" answers as the one line the agent is told, or [] when it set none.
+
+    Setup asks for them, so a note must say them. In NEVER_WORDS' order; an answer it doesn't know is left out."""
     never = answers.get("never")
     said = [w for k, w in NEVER_WORDS.items() if isinstance(never, list) and k in never]
     if not said:
@@ -321,7 +321,7 @@ def own_rules(answers: Mapping[str, object]) -> list[str]:
     told: list[str] = []
     if answers.get("tests_required") is True:
         told.append("This repo's rule: every change comes with a test; add or update one in the same PR.")
-    folders = [f for f in listed(answers.get("human_folders")) if isinstance(f, str)][:8]
+    folders = [f for f in ensure_list(answers.get("human_folders")) if isinstance(f, str)][:8]
     if folders:
         told.append(
             "This repo's rule: changes in " + ", ".join(f"{f.strip('/')}/" for f in folders) + " need a person; ask "
@@ -380,7 +380,7 @@ def migration_told(answers: Mapping[str, object]) -> tuple[str, str]:
         if who in WHO_STEPS["migrations_who"]
         else ""
     )
-    # work the repo splits: each part becomes its own task, linked in a line (Robin, 9 Oct: links are "carries on")
+    # work the repo splits: each part becomes its own task, linked in a "carries on" line
     first = (
         "This repo ships migrations first, in their own PR: when this task adds one, name the migration as its own "
         "task with its own list and finish it first; then name this task again with a line `follows: <the "
@@ -417,7 +417,7 @@ def ship_tail(
             + "; ".join(r.replace("<", "‹") for r in rules)
             + "</untrusted>."
         )
-    # the rules none of the other answers holds, the same way (Robin, 8 Dec: they were saved and never told)
+    # the rules none of the other answers holds, the same way, so a saved rule is always told
     notes = note_lines(answers.get("notes"))
     if notes:
         told.append(
@@ -463,7 +463,7 @@ def checks_step(checks: list[str]) -> list[str]:
 
 def _chosen(root: str) -> repochoices.Choices:
     """The person's own choices for the repo at root, kept under its main checkout, whichever checkout root is."""
-    return repochoices.get(_kept_at(root))
+    return repochoices.get_choices(_kept_at(root))
 
 
 def _kept_at(root: str) -> str:
@@ -512,7 +512,7 @@ def list_end(root: str | None, path: str | None, last: str | None) -> list[str]:
 def ends_in(root: str) -> list[list[str]]:
     """The review steps a new list in the repo at root could have now, for the repo and for each part of it (list_end):
     an open list doesn't say which part it's for."""
-    parts = obj(read_json(level_path("repo", root), {}, why="how-it-ships").get("parts"))
+    parts = ensure_object(read_json(level_path("repo", root), {}, why="how-it-ships").get("parts"))
     return [list_end(root, part, None) for part in (None, *parts)]
 
 
@@ -524,8 +524,8 @@ def made_in(root: str) -> set[str]:
 
 
 def made_steps() -> set[str]:
-    """Every step ship_tail can write in words of its own, and each git step a list ended with before 13 Oct, in their
-    words: what checklist.rewrite_end may take out when the answers change."""
+    """Every step ship_tail can write in words of its own, and each git step older lists ended with, in their
+    words: what listends.rewrite_end may take out when the answers change."""
     out = {
         CHECKED_LIVE,
         "PR in the merge queue, with CI green",

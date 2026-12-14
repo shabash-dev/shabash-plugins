@@ -1,6 +1,6 @@
 """What Shabash looks at and reads on this Mac outside its own data folder, and the programs it runs, each with why:
-the one record the app's privacy report and its "Reading ..." line are made from (Robin, 21 Oct: "you need to say in
-the app what shabash is reading when it's happening, always").
+the one record the app's privacy report and its "Reading ..." line are made from, so the app always says what it's
+reading while it reads.
 
   look(path, why)              a check by name that something is there (exists, isdir): nothing inside it is read
   read(path, why)              a file opened and read
@@ -9,10 +9,10 @@ the app what shabash is reading when it's happening, always").
                                for the folder, never one line per file, with the exact files read in it listed on it
   gate(path, why)              a check that a folder is one the person ticked (access.may_open, flags.ticked)
   listed(path, why)            a folder's names listed, nothing inside it read (the files read are their own lines)
-  run(argv, why, cwd=None)     a program run: its name and subcommand ("git status", "gh pr list") and the folder it
+  record_run(argv, why, cwd)   a program run: its name and subcommand ("git status", "gh pr list") and the folder it
                                runs in (git's -C, else cwd), never its other arguments, which can carry the
                                person's text
-  run_captured(argv, why, ...) the program run, recorded as run does, its output captured as text
+  run_captured(argv, why, ...) the program run, recorded as record_run does, its output captured as text
   exists, isdir, isfile, islink, lexists, getmtime, getsize, stat, lstat (path, why)
                                os.path's (or os's) answer, the look recorded first
 
@@ -24,8 +24,8 @@ recorded, nor are the playbooks Shabash ships.
 Each process keeps a count per (kind, path, why, program) with the first and last time it happened (O(1) a read: a
 dict update under a lock), and appends one line per key to ~/.shabash/reads.jsonl when its batch is
 levers.READS_BATCH_SECONDS old and when the process exits. The engine and the hooks write together: each batch is one
-write at the file's end that waits for no lock (base.append), so a process that hangs holds up no other's, and none
-is lost. Writing never compacts: the engine reads the file back and keeps it small (readlog.py, base.cut). A failure to keep the record never
+write at the file's end that waits for no lock (base.append_log_bytes), so a process that hangs holds up no other's, and none
+is lost. Writing never compacts: the engine reads the file back and keeps it small (readlog.py, base.trim_log). A failure to keep the record never
 breaks the read it records: it is written to errors.log, once a process.
 
 How a program run is named, and the git and gh subcommands Setup lists, are subcommands.py's.
@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import atexit, json, os, re, threading, time
 import base, levers
-from base import stamp as _stamp
+from base import format_local_time as _stamp
 from reasons import KINDS, REASONS
 from subcommands import MOST_WORDS, WORD, program_of, unlisted
 
@@ -52,11 +52,11 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     from kinds import ReadKind
-    from records import ReadSaid, ReadSeen, ReadsLine
+    from records_session import ReadSaid, ReadSeen, ReadsLine
 
     _BatchKey = tuple[ReadKind, str, Optional[str], Optional[str]]  # a batch line's (kind, path, why, program)
 
-    # subprocess.run's options as run_process takes them: here, not in records.py, as nothing else reads them and the
+    # subprocess.run's options as run_process takes them: here, not in a record file, as nothing else reads them and the
     # page's types (tools/gen_types.py) have no bytes
     class RunOptions(TypedDict, total=False):
         """subprocess.run's own options a program run through run_process takes, past its cwd."""
@@ -120,7 +120,8 @@ _LATEST: dict[str | None, ReadSeen] = {}  # why -> the latest one for it, with i
 _HEARD: list[Callable[[str | None], None]] = []  # told each new latest's why, after the lock is let go (on_seen)
 _OWN: dict[str | None, tuple[str, ...]] = {}  # $SHABASH_HOME as read -> the data folder's prefixes, as given and real
 _FAILED: list[bool] = []  # the record failed once in this process: said in errors.log, never again
-_SAY: list[bool] = []  # this process is a refresh's step (say): each new folder, file or program run is said on stdout
+# this process is a refresh's step (say_reads): each new folder, file or program run is said on stdout
+_SAY: list[bool] = []
 # what this step has said: each once, however often it's read
 _SAID: set[tuple[_BatchKey, str]] = set()
 _SAID_MAX = 20_000  # paths kept, as checklist's _READ: past it a read is said again, and the app's line is the same
@@ -185,7 +186,7 @@ def _note(
         _failed()  # the read goes on unrecorded, said once in errors.log
 
 
-def say() -> None:
+def say_reads() -> None:
     """This process is one of a refresh's steps (scan, build, digest, Linear, Jira, GitHub Issues): from now on, each
     folder or file it reads and each program it runs is said once on stdout, as "reading <path> for <why>" or
     "running <program> [in <folder>] for <why>", for the app's "Reading ..." line (srv_history.run_step reads them). A
@@ -194,13 +195,13 @@ def say() -> None:
 
 
 def run_step(step: Callable[[], None]) -> None:
-    """A refresh's step started as its own program: what it reads is said as it goes (say), for the app's
+    """A refresh's step started as its own program: what it reads is said as it goes (say_reads), for the app's
     "Reading ..." line, then step runs."""
-    say()
+    say_reads()
     step()
 
 
-# a step's line saying what it reads (say): what said_line writes, parse_said reads back
+# a step's line saying what it reads (say_reads): what said_line writes, parse_said reads back
 SAID_LINE = re.compile(rf"(?:reading (.+)|running (\S+(?: {WORD}){{0,{MOST_WORDS}}})(?: in (.+))?) for ([a-z-]+)")
 
 
@@ -259,7 +260,7 @@ def checked(path: str | None, why: str | None, paths: Sequence[str]) -> None:
     _note("look", path, why, n=1, files=paths)
 
 
-def run(argv: Sequence[str], why: str | None, cwd: str | None = None, name_only: bool = False) -> None:
+def record_run(argv: Sequence[str], why: str | None, cwd: str | None = None, name_only: bool = False) -> None:
     """A program run: its name and subcommand (program_of), and the folder it reads (git's -C, else cwd). Never its
     other arguments. name_only: its name alone, whatever it was asked (the Keychain's `security`)."""
     if not argv:
@@ -394,12 +395,12 @@ def _prep(
 ) -> tuple[list[str], Mapping[str, str] | None]:
     """A program about to run or start, recorded first (run), as it will run: argv with its program found, and the
     environment it gets (env as given, or for git one without the locks it only wants)."""
-    run(argv, why, cwd, name_only)
+    record_run(argv, why, cwd, name_only)
     found = [find(str(argv[0])), *argv[1:]] if find and argv else list(argv)
     if found and os.path.basename(str(found[0])) == "git":
         # git takes no lock it only wants (GIT_OPTIONAL_LOCKS=0), the engine's git and the hooks' alike: a `git
         # status` stopped at its time limit can't leave .git/index.lock behind, which stops every later git in that
-        # checkout (8 Nov: an empty lock left in the main checkout stopped its pull for six days). Locks a write needs
+        # checkout until someone deletes it. Locks a write needs
         # are still taken
         env = {**(os.environ if env is None else env), "GIT_OPTIONAL_LOCKS": "0"}
     return found, env
@@ -580,7 +581,7 @@ class at:
         subprocess.run(argv, **kw) says: where it runs isn't the place, as kw has no cwd."""
         import subprocess
 
-        run(argv, self.why, self.path)
+        record_run(argv, self.why, self.path)
         return subprocess.run(list(argv), **kw)
 
     def files(self, fs: Sequence[str], n: int | None = None) -> None:
@@ -663,7 +664,7 @@ def _seen(kind: ReadKind, path: str, why: str | None, program: str | None) -> No
 
 
 def heard(kind: ReadKind, path: str | None, why: str | None, program: str | None = None) -> None:
-    """A read another of Shabash's processes said it made (a step's line, say), kept as this process's latest for
+    """A read another of Shabash's processes said it made (a step's line, say_reads), kept as this process's latest for
     the live line, not recorded again: that process records it."""
     with _LOCK:
         _seen(kind, path or "", why, program)
@@ -708,7 +709,7 @@ def refused(data: str) -> bool:
 
 
 def flush() -> None:
-    """Append this process's batch to reads.jsonl, in one write that waits for nobody (base.append), and start a new
+    """Append this process's batch to reads.jsonl, in one write that waits for nobody (base.append_log_bytes), and start a new
     one."""
     with _LOCK:
         if not _BATCH:
@@ -725,15 +726,15 @@ def flush() -> None:
 
 def _append(text: str) -> None:
     """text at the end of reads.jsonl. Never compacts: the engine does (readlog.compact_if_due), and a line written
-    while it does is in what it keeps or written again after (base.append)."""
+    while it does is in what it keeps or written again after (base.append_log_bytes)."""
     data = base.data_home()
     if not os.path.isdir(data) or refused(data):
         return  # no data folder (Shabash not set up, or taken away), or a test's real one: nothing to keep it in
-    base.append(os.path.join(data, FILE), text.encode())
+    base.append_log_bytes(os.path.join(data, FILE), text.encode())
 
 
 def _failed() -> None:
-    """The record couldn't be kept: the error, said once a process in errors.log as common.log_error writes it. Never
+    """The record couldn't be kept: the error, said once a process in errors.log as failures.log_error writes it. Never
     raises: the read it was recording goes on."""
     if _FAILED:
         return

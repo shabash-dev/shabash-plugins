@@ -1,7 +1,6 @@
-"""No branch's history on GitHub is written over (Robin, 5 Nov: "we need to make sure you
-can't 'ignore' shabash"). Shabash's notes say "merge, never rebase or force-push" once a branch is on GitHub
-(gitwho.keep_current); now the step is refused, saying to merge instead; and a step that goes against the person's
-Merge or Rebase is refused, naming the step their choice takes (Robin, 20 Nov):
+"""No branch's history on GitHub is written over, so the agent can't ignore Shabash's notes. Shabash's notes say "merge,
+never rebase or force-push" once a branch is on GitHub (gitwho.keep_current); now the step is refused, saying to merge instead; and a step that goes against the person's
+Merge or Rebase is refused, naming the step their choice takes:
 
   step                                                            held
   git push --force, -f (alone or -uf), --force-with-lease,      with no-force-push: it writes over commits on GitHub
@@ -23,7 +22,7 @@ Not read here: a branch on a GitHub remote not named origin, and a push that del
 
 Each step is judged where it runs (whogate.commands_in: its -C, else the last `cd`, into what `bash -c` runs). Nothing
 is held in a folder Shabash doesn't know, and each hold only where the person added its block for the repo (blocks.py;
-Robin, 3 Dec: none until added): a force-push and a rebase of a branch on GitHub under no-force-push, a step against
+none until added): a force-push and a rebase of a branch on GitHub under no-force-push, a step against
 their Merge or Rebase under merge-or-rebase. A refusal, never a permission rule.
 before_tool runs this for a command that names `push`, `rebase`, `pull` or `merge`.
 """
@@ -32,7 +31,7 @@ from __future__ import annotations
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from session_types import Event, Place
+    from session_types import Event, ChatPlace
     from rulebook import Said, Yes
 
 GOES_ON = {"--abort", "--continue", "--skip", "--quit", "--edit-todo", "--show-current-patch"}
@@ -83,7 +82,7 @@ def held(e: Event, home: str) -> Said | None:
         w = chat_place.repo_at(where, home)
         if not w:
             continue  # a folder Shabash doesn't know
-        due = repotop.due(w[1])
+        due = repotop.due(w.folder)
         force = due.rule("R-force-push")
         if sub == "push":
             if force and any(whogate.forces(a) for a in args):
@@ -131,20 +130,20 @@ def _bringing(sub: str, args: list[str], words: list[str], where: str) -> tuple[
     return "merge", plain[0], None, f"git merge {plain[0]}"
 
 
-def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: Place, where: str) -> Said | None:
+def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: ChatPlace, where: str) -> Said | None:
     """The refusal when a step bringing the default branch or the chat's branch into another branch goes against the
-    person's Merge or Rebase in Workflow → Push (gitwho.bring_in; Robin, 20 Nov: "they can't ignore the setting"):
+    person's Merge or Rebase in Workflow → Push (gitwho.bring_in), so the agent can't ignore the setting:
     a rebase where they chose Merge; a merge into a branch not yet on GitHub where they chose Rebase. A branch on
     GitHub always merges, as Workflow says under the choice ("Once a branch is on GitHub, always a merge"): a rebase
     that would rewrite its pushed commits is refused here too, not only under no-force-push (R-rebase-pushed), and a
     merge into one goes on either way."""
-    import checklist, chat_place, choices
+    import chatbranches, chat_place, choices
 
-    default = chat_place.default_of(w[0])
-    if not default or branch == default:
+    defaults = chat_place.default_here(where, w.project)
+    if not defaults or branch in defaults:
         return None  # Shabash can't say which is the default branch, or it's the default branch keeping up itself
-    into = checklist.pr_base(str(w[0].get("key") or ""), branch)
-    names = {b for b in (default, into) if b}
+    into = chatbranches.pr_base(str(w.project.get("key") or ""), branch)
+    names = defaults | ({into} if into else set())
     if upstream == "@{upstream}":  # a bare pull or rebase: the branch it tracks, as git names it (origin/main)
         upstream = git(where, "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{upstream}}") or ""
     ref = upstream.removeprefix("refs/heads/").removeprefix("refs/remotes/")

@@ -1,6 +1,6 @@
 """One log for each thread: its events in the order they happened, one line each, in
-~/.shabash/threads/<repo>/<16 hex digits>.jsonl for the thread `<repo>/<16 hex digits>` (docs/THREAD-RECORD.md, step 1;
-Robin, 26 Nov: "record events; work everything else out").
+~/.shabash/threads/<repo>/<16 hex digits>.jsonl for the thread `<repo>/<16 hex digits>` (docs/THREAD-RECORD.md, step 1):
+the log records events, and everything else is worked out from them.
 
 A line is written at the moment its event already happens, by the code that sees it, beside the file that holds it
 today (marks/, the list's own file, commit-marks.jsonl, pr-marks.jsonl), and names what it concerns by ID. rebuilt
@@ -9,14 +9,14 @@ gives a thread's name, list, commits and PR from the log alone.
   {"n": 4, "at": "2026-11-26T10:02:11", "by": "agent:claude", "kind": "commit", "sha": "…", "subject": "…", …}
 
   n     the line's number in its file, from 1, given while the file is the writer's alone (its lock)
-  at    when, local to the second (base.stamp), or the time the event's own record carries
+  at    when, local to the second (base.format_local_time), or the time the event's own record carries
   by    who made the event: YOU, "agent:<one of kinds.AGENTS>" (agent), or SHABASH: for one Shabash made (a prompt it
         sent) and for one it saw without seeing who made it (a list as a read found it, a PR found on GitHub, a
         commit's copy after a rebase)
   kind  one of KINDS, each with the IDs it concerns (Event)
 
 A log is made when its thread is (append's new, with the thread's first `named`), or for a thread from before
-the log when the app opens (oldthreads.run, docs/THREAD-RECORD.md step 6). Every other event of a thread with no log is
+the log when the app opens (oldthreads.move_old_threads, docs/THREAD-RECORD.md step 6). Every other event of a thread with no log is
 left out. A log always starts with a `named` line: while it has no line, only a `named` one is
 written. A writer waits for the writers ahead of it (levers.THREAD_LOG_WAIT_SECONDS). A line that can't be
 written (the lock held past that wait by a writer stopped or slowed, a full disk) is left out and said in errors.log; only a
@@ -49,7 +49,7 @@ build wrote it) is passed over on read and still counted when the next line is n
 
 Standalone (the standard library, base, kinds, levers, own and threadid), so the hooks and the receipt carry a copy
 (plugin/hooks/threadlog.py and plugin/scripts/threadlog.py, made by mac/build.sh) and any module can import it:
-the hooks hand it a list they read (checklist.log_steps), prmarks a PR, rewrites a rebased commit's copy, the hooks the
+the hooks hand it a list they read (listwrite.log_steps), prmarks a PR, rewrites a rebased commit's copy, the hooks the
 rest."""
 
 from __future__ import annotations
@@ -74,8 +74,10 @@ if TYPE_CHECKING:
         id: str  # its spec id (`S3`), when its line ends with one
         done: bool  # ticked
 
-    class PlanAsk(TypedDict, total=False):
-        """What a plan says of one ask."""
+    from records_carried import AskPlan  # an ask's own plan (STEP_PLAN), as the Work tab's step opens to it
+
+    class PlanAsk(AskPlan, total=False):
+        """What a plan says of one ask: its own plan, and these."""
 
         before: str
         after: str
@@ -88,11 +90,13 @@ if TYPE_CHECKING:
         ask: str  # R<n>
         text: str
         whose: kinds.CheckWhose
-        way: NotRequired[kinds.CheckWay]  # an agent's check saved since 3 Dec: how it's run, and what
+        way: NotRequired[
+            kinds.CheckWay
+        ]  # an agent's check: how it's run, and what; a check saved before they were asked has neither
         run: NotRequired[str]
         plain: NotRequired[
             bool
-        ]  # its words were read for code as it was saved (threadrecord._plain_words, since 3 Dec)
+        ]  # its words were read for code as it was saved (threadrecord._plain_words); absent on an older line
 
     class PlanDecision(TypedDict):
         id: str  # D<n>
@@ -107,8 +111,26 @@ if TYPE_CHECKING:
         id: str  # K<n>
         text: str
         check: str  # the check that covers it, C<n>
+        then: str  # what happens to it with this change, one box
 
-    from records import ReviewComment  # a PR's review comment, as a `reviewed` line keeps it
+    class PlanOutcome(TypedDict):
+        when: str  # an answer to the plan's decides, one box
+        then: str  # what happens then, one box
+        kind: kinds.OutcomeKind  # where it ends: its box's colour
+
+    class Spec(TypedDict, total=False):
+        """A task's product spec, as a line gives it and as the record keeps it.
+
+        The record's spec is threadrecord.Spec, folded from its lines. A line has the parts its save gave; the folded spec has every part, "" and [] for one never given."""
+
+        problem: str  # the problem as the person sees it
+        success: str  # how they'll know it's solved
+        non_goals: list[str]  # what it leaves out on purpose
+        start: str  # its picture, each one box: what starts it, what happens now, and once it's done
+        before: str
+        after: str
+
+    from records_carried import ReviewComment  # a PR's review comment, as a `reviewed` line keeps it
 
     class Line(TypedDict, total=False):
         """What every line of a log has: the thread log's and the chat log's (chatlog.Event)."""
@@ -118,7 +140,7 @@ if TYPE_CHECKING:
         by: str
         kind: str
 
-    class Event(TypedDict, total=False):
+    class Event(Spec, total=False):
         """One line of a thread's log. n, at, by and kind are on every line; the rest by its kind."""
 
         n: int
@@ -154,7 +176,7 @@ if TYPE_CHECKING:
         follows: str  # sized: the thread it carries on
         repos: list[str]  # sized
         company: str  # sized
-        route: kinds.TaskRoute  # sized: where its PR goes (checklist.set_route)
+        route: kinds.TaskRoute  # sized: where its PR goes (listheader.set_route)
         scope: str  # sized: why that route fits
         pick: str  # question: what the agent would pick
         ask: str  # question (optional), started, decision, commit (the ask last started in its chat): R<n>
@@ -165,6 +187,8 @@ if TYPE_CHECKING:
         decisions: list[PlanDecision]  # plan
         turned_down: list[TurnedDown]  # plan
         risks: list[Risk]  # plan
+        decides: str  # plan: How it works, the one question it answers each time it runs
+        outcomes: list[PlanOutcome]  # plan: each answer to decides, and where it ends
         no_risks: str  # plan: why it has none
         cost: str  # plan
         reuses: list[str]  # plan
@@ -186,7 +210,8 @@ if TYPE_CHECKING:
         brought: bool  # commit: a merge, or another commit's work carried here (a cherry-pick, a rebase's copy)
         added: int  # commit: the lines it added (commit_asks: git's numstat), never for a merge
         removed: int  # commit: and removed
-        plan: int  # reading, read: the plan read, by its `plan` line's n
+        plan: int  # reading, read: the plan read, approved: the plan approved, each by its `plan` line's n
+        said_at: str  # approved: when the person last sent a message, as their agent's record has it
         found: kinds.ReadResult  # read: what the reader made of it (planread.said)
         unclear: list[Unclear]  # read: each place it named, by ID, never its words
         line: int  # decision: a moved thread's step taken off that can be no ask, by its place in dropped_lines
@@ -327,11 +352,18 @@ YOURS, DAY, THREAD = "yours", "day", "thread"  # a `You:` step's words (yours); 
 # a file as a dirty pass saw it: its name's hash (check_runs.name_id), and its size and last-changed time (ctime) in
 # ns from lstat, both left out for a file the change deletes
 SEEN: dict[str, object] = {"id": HEX, "size?": int, "ctime_ns?": int}
-_RISK: dict[str, object] = {"id": "K", "text": str, "check?": "C"}
+_RISK: dict[str, object] = {"id": "K", "text": str, "check?": "C", "then?": str}
+# an ask's own plan in a `plan` line (_PLAN's asks): the product parts it changes, how, in one line, the way picked
+# and the one turned down
+STEP_PLAN = ("parts", "how", "picked", "turned_down")
 _PLAN: dict[str, object] = {
-    "asks": {"R": {"before?": str, "after": str, "where?": str, "not_when?": STRS, "folders": STRS}},
+    # each ask's folders, which place its commits (commit_asks); a plan saved before the checklist became the spec also has before, after,
+    # where and not_when, read and never used since the checklist became the product spec. Each ask's own plan, which
+    # its step opens to on the Work tab (threadview.step_plan): the product parts it changes, how, the way picked and
+    # the one turned down, each left out by a plan saved before they were asked
+    "asks": {"R": {"folders": STRS, "parts?": STRS, "how?": str, "picked?": str, "turned_down?": str}},
     # an agent's check says how it's run (way) and what (run): a plan from before they were asked has neither
-    # plain: its words were read for code as it was saved (since 3 Dec), on an ask's line too
+    # plain: its words were read for code as it was saved, on an ask's line too; absent on an older line
     "checks": [
         {
             "id": "C",
@@ -346,7 +378,9 @@ _PLAN: dict[str, object] = {
     "decisions?": [{"id": "D", "picked": str, "why": str}],
     "turned_down?": [{"way": str, "why": str}],
     "risks?": [_RISK],
-    **{k: str for k in ("approach?", "no_risks?", "cost?", "cause?")},
+    # How it works: the one thing the change decides, and where each answer ends
+    "outcomes?": [{"when": str, "then": str, "kind": kinds.OUTCOME_KINDS}],
+    **{k: str for k in ("approach?", "no_risks?", "cost?", "cause?", "decides?")},
     **{k: STRS for k in ("reuses?", "standards?", "docs?")},
 }
 SHAPES: dict[str, dict[str, object]] = {
@@ -360,15 +394,20 @@ SHAPES: dict[str, dict[str, object]] = {
         "owner?": str,
         "follows?": str,
         "company?": str,
-        "route?": kinds.TASK_ROUTES,  # where its PR goes, and why, as save_task said (#1885): fixed once given
+        "route?": kinds.TASK_ROUTES,  # where its PR goes, and why, as save_task said: fixed once given
         "scope?": str,
     },
+    # the thread's product spec, as save_task gave it: each part given replaces that part (threadrecord.fold)
+    "spec": {"problem?": str, "success?": str, "non_goals?": STRS, "start?": str, "before?": str, "after?": str},
     # an agent's question says what it would pick always (_unfit): only Shabash's (a moved thread's chat that ended
     # asking you, srv_job.send_to_open_chat) has its `You:` step's words whole, as a moved question does
     "question": {"id": "Q", "text": str, "pick?": str, "ask?": "R"},
     "answer": {"q": "Q", "text": str},
     "plan": _PLAN,
     "started": {"ask": "R", "sid": SID},
+    # the person approved a saved plan, by its `plan` line's n, where the repo has the plan-approval block
+    # (thread_calls.save): said_at is when they last sent a message, after that plan was saved; never their words
+    "approved": {"plan": int, "said_at": str, "sid": SID},
     "decision": {
         "id": "D",
         "text": str,
@@ -404,10 +443,10 @@ SHAPES: dict[str, dict[str, object]] = {
         "unclear?": [{"ask?": "R", "part?": kinds.PLAN_PARTS, "why": kinds.READ_WHYS}],
     },
     # Shabash's hook, never an agent (before_tool._plan_first): a change's branch passed levers.PLAN_LINES changed
-    # lines with no plan saved for its open asks, counted at an edit; from then on its asks need a plan (Robin, 2 Dec)
+    # lines with no plan saved for its open asks, counted at an edit; from then on its asks need a plan
     "grown": {"lines": int, "limit": int},
     # Shabash's, never an agent (review.log_reviews): a PR's review comments as GitHub last gave them, each by who, on
-    # which file and line, its page and the commit it was made on, never its words (Robin, 4 Dec: trust rule 1)
+    # which file and line, its page and the commit it was made on, never its words (trust rule 1)
     "reviewed": {
         "number": int,
         "comments": [
@@ -422,7 +461,7 @@ SHAPES: dict[str, dict[str, object]] = {
 # (by their place in follow_up), its Hand-off, Proof and task lines, the spec and plan as the drawer read them, and
 # the plan's open boxes. other_lines: the list's lines that are none of these, as written: kept for the thread's
 # notes file alone, never the list or the page. By Shabash only (_unfit). A doc's part may have no title: its
-# heading said only its ID (`## P1.`, one of 2,356 old threads on Robin's Mac, 1 Dec)
+# heading said only its ID (`## P1.`)
 _DOC_PART: dict[str, object] = {"id?": str, "title?": str, "serves?": STRS, "lines": [{"text": str, "done?": bool}]}
 _MOVED_ASK: dict[str, object] = {
     "id": "R",
@@ -460,7 +499,7 @@ SHAPES["moved"] = {
         **{k: STRS for k in ("design?", "standards?", "docs?")},
         "risks?": [{"text": str, "expects?": str, "covered?": str}],
         "holds_plan?": bool,
-        "plan_due?": bool,  # a doc with no plan yet, which the old list was told to write (checklist.doc_open)
+        "plan_due?": bool,  # a doc with no plan yet, which the old list was told to write (threaddocs.doc_open)
         "in_parts?": "Cs",  # the checks whose `Test` line is one of a spec or plan part's lines above
     },
     "plan_open?": [{"part": str, "text": str}],
@@ -540,14 +579,14 @@ def _sid(v: object) -> bool:
 
 def yours(text: str) -> bool:
     """Whether a step's words start as a person's step, a question included: spaces, `You`, spaces, a colon, in any
-    case. The one rule for it: checklist.yours reads a list by it, and an ask's words can't start so (ASKED), since
+    case. The one rule for it: threadlog.yours reads a list by it, and an ask's words can't start so (ASKED), since
     the list written from the log would then read the agent's ask as the person's to do."""
     said = text.lstrip()
     return said[:3].lower() == "you" and said[3:].lstrip()[:1] == ":"
 
 
-# a Test line that says how its check went, as checklist.TEST_BOX reads one in a ticked box (`Test passed:`, `Test
-# (you) failed:`; 27 Nov): an ask's words can't start so (ASKED), since its step, ticked, would read as that check
+# a Test line that says how its check went, as checklist_text.TEST_BOX reads one in a ticked box (`Test passed:`, `Test
+# (you) failed:`): an ask's words can't start so (ASKED), since its step, ticked, would read as that check
 TRIED = re.compile(r"(?i)Test(?:[ \t]*\([^)\n]{1,60}\))?[ \t]+(?:passed|failed):")
 
 
@@ -690,8 +729,8 @@ def events(log: int) -> list[Event]:
 
 
 # whether a log's line is an event (_is_event), by its text's hash: a line is weighed once in a process, however many
-# readers read its log. 1 Dec: a commit's hook read its thread's log 10 times (each module reads it for itself), each
-# read weighing every file of each dirty pass's line (SEEN) again: 500 files cost the hook 53 to 64 ms more than one
+# readers read its log. A commit's hook reads its thread's log several times (each module reads it for itself),
+# and weighing every file of each dirty pass's line (SEEN) each time would cost tens of ms on a large pass
 _WEIGHED: dict[bytes, bool] = {}
 _WEIGHED_MAX = 4096  # lines kept: above a long thread's log; the server runs for days
 
@@ -716,8 +755,8 @@ TAIL = 16384  # bytes of a log's end read first for its last line: longer than a
 
 def _last(fd: int, kind: str | None = None) -> tuple[Event | None, bool]:
     """(the log's last line, or its last of one kind, None for a log with none; whether the log ends where a line
-    does), read from its end, so the cost stays the same as the log grows (26 Nov: parsing the whole log for its last
-    number took 40 ms at 2,000 long lines, on every prompt). The lines of its end are tried from the last, stopping
+    does), read from its end, so the cost stays the same as the log grows: it runs on every prompt, and parsing
+    the whole log for its last number grows with the log. The lines of its end are tried from the last, stopping
     at the first that is such an event: one that isn't (cut off by a full disk) is passed over for the one before it,
     the window doubling until one is found or the whole file is read."""
     size, window = os.fstat(fd).st_size, TAIL
@@ -854,6 +893,54 @@ def _write_all(
     return None if p is None else write_at(home, p, new, lines, then, starts="named")
 
 
+def _append_held(
+    log: int,
+    p: str,
+    lines: Callable[[int], Sequence[Mapping[str, object]]],
+    then: Callable[[], None] | None,
+    starts: str | None,
+) -> list[int] | None:
+    """Append lines' events to the open log while this writer holds its lock, and return their numbers.
+
+    None for no line, or for a log with no line yet whose first event isn't of the kind starts names. A line cut short
+    is taken off again, so the call fails as a missed line does; so is every line when then raises.
+    """
+    import errno, json
+
+    made = lines(log)
+    size = os.fstat(log).st_size
+    if not made or (starts and made[0].get("kind") != starts and not size):
+        return None
+    # a thread's first sizing says its work, but an old thread's moved in with it, whose kind no file of
+    # its said (a `moved` line, in this write or before it): a fix or a change once its agent says so, or once
+    # it grows past the plan size, a change (before_tool._sized_change)
+    sized = [i for i, e in enumerate(made) if e.get("kind") == "sized"]
+    unsaid = sized and not made[sized[0]].get("work") and not any(e.get("kind") == "moved" for e in made)
+    if unsaid and not any(e["kind"] in ("sized", "moved") for e in events(log)):
+        raise ValueError("not a thread event: its `work`")
+    last, whole = _last(log)
+    first, at = (last["n"] if last else 0) + 1, base.format_local_time()
+    text = ""
+    for n, event in enumerate(made, first):
+        said = {k: v for k, v in event.items() if v is not None and v != ""}
+        text += json.dumps({"n": n, "at": at, **said}) + "\n"
+    # a last write cut off mid-line (a full disk) ends here, so this line isn't joined to it
+    data = (text if whole else "\n" + text).encode()
+    if os.write(log, data) != len(data):
+        # part of a line is no line: what landed is taken off again while the log is still this writer's,
+        # so the call fails as a missed line does and its number, and any ID minted for it, were never
+        # given. Where that fails too, the next writer starts a line of its own after the part (above)
+        os.ftruncate(log, size)
+        raise OSError(errno.EIO, f"the thread log's line was cut short: {p}")
+    if then is not None:
+        try:
+            then()
+        except BaseException:
+            os.ftruncate(log, size)  # the save's lines taken back out, as a line cut short is
+            raise
+    return list(range(first, first + len(made)))
+
+
 def write_at(
     home: str,
     p: str,
@@ -862,10 +949,12 @@ def write_at(
     then: Callable[[], None] | None = None,
     starts: str | None = None,
 ) -> list[int] | None:
-    """_write_all's write, to the log at p below the data folder home: the thread log's and the chat log's
-    (chatlog.append). starts: the kind a log with no line yet must start with (a thread's `named`), or None for any.
-    Raises as append does."""
-    import errno, fcntl, json, levers
+    """Write lines' events to the log at p below the data folder home, under its lock, and return their numbers.
+
+    It is the thread log's write (_write_all) and the chat log's (chatlog.append). starts is the kind a log with no
+    line yet must start with (a thread's `named`), or None for any. Raises as append does.
+    """
+    import errno, fcntl, levers
 
     try:
         log = _open(home, p, os.O_RDWR | os.O_APPEND | (os.O_CREAT if new else 0), make=new)
@@ -879,37 +968,7 @@ def write_at(
             if not os.fstat(log).st_nlink:  # an empty log another writer made and took away while this one waited
                 raise FileNotFoundError(errno.ENOENT, "the thread's log was taken away", p)
             try:
-                made = lines(log)
-                size = os.fstat(log).st_size
-                if not made or (starts and made[0].get("kind") != starts and not size):
-                    return None
-                # a thread's first sizing says its work, but an old thread's moved in with it, whose kind no file of
-                # its said (a `moved` line, in this write or before it): a fix or a change only once its agent says so
-                sized = [i for i, e in enumerate(made) if e.get("kind") == "sized"]
-                unsaid = sized and not made[sized[0]].get("work") and not any(e.get("kind") == "moved" for e in made)
-                if unsaid and not any(e["kind"] in ("sized", "moved") for e in events(log)):
-                    raise ValueError("not a thread event: its `work`")
-                last, whole = _last(log)
-                first, at = (last["n"] if last else 0) + 1, base.stamp()
-                text = ""
-                for n, event in enumerate(made, first):
-                    said = {k: v for k, v in event.items() if v is not None and v != ""}
-                    text += json.dumps({"n": n, "at": at, **said}) + "\n"
-                # a last write cut off mid-line (a full disk) ends here, so this line isn't joined to it
-                data = (text if whole else "\n" + text).encode()
-                if os.write(log, data) != len(data):
-                    # part of a line is no line: what landed is taken off again while the log is still this writer's,
-                    # so the call fails as a missed line does and its number, and any ID minted for it, were never
-                    # given. Where that fails too, the next writer starts a line of its own after the part (above)
-                    os.ftruncate(log, size)
-                    raise OSError(errno.EIO, f"the thread log's line was cut short: {p}")
-                if then is not None:
-                    try:
-                        then()
-                    except BaseException:
-                        os.ftruncate(log, size)  # the save's lines taken back out, as a line cut short is
-                        raise
-                return list(range(first, first + len(made)))
+                return _append_held(log, p, lines, then, starts)
             finally:
                 if new:
                     _drop_empty(home, p, log)

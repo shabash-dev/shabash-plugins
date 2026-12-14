@@ -1,5 +1,5 @@
-"""The thread commands: /test, /pr, /merge and /archive typed in a chat (docs/THREAD-COMMANDS.md; D66, Robin, 15 Oct: "a
-thread's whole life runs from slash commands", each with "all the hygiene you would want"). The command's own file
+"""The thread commands: /test, /pr, /merge and /archive typed in a chat (docs/THREAD-COMMANDS.md): a
+thread's whole life runs from slash commands, each doing every step a careful person would. The command's own file
 says almost nothing; this hook hands Claude, with the prompt, the chat's thread, the facts about it worked out here,
 what isn't ready yet for this command, and the command's steps. The facts are code, not a note asking Claude to go and
 look (E13): a step Claude would skip can't be skipped when the answer is already in front of it.
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from typing import Dict, List, Optional, Tuple, TypedDict
 
     from kinds import TestKind, TestResult
-    from records import ListFile, PrGuide
+    from records_carried import ListFile, PrGuide
 
     Check = Tuple[str, Optional[TestResult], TestKind]  # a `Test:` line: what it asks, its result if tried, whose
 
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
         other_way: str  # how it names its thread if it has no tools after all (work_note.other_way)
         recorded: bool  # its thread is typed: its files are written from its record (threadfiles.recorded)
         ran: str  # how a check's run is marked for a recorded thread (check_runs.MARK)
-        written: Optional[str]  # the PR description Shabash wrote from its record (threadfiles.write_pr)
+        written: Optional[str]  # the PR description Shabash wrote from its record (threadpr.write_pr)
         copies: Optional[List[Tuple[str, Optional[str]]]]  # the repo's work copies and their branches (linked_copies)
         # list_facts
         list: Optional[str]
@@ -74,10 +74,10 @@ NAMES = ("test", "pr", "merge", "archive")  # the commands, in the order of a th
 MARK = "<!-- shabash:thread-command:{} -->"  # in each command's file: what makes a command Shabash's
 GIT_SECONDS = 3  # each git call's limit: a slash command waits on these once, not on every prompt
 ROW_MARK = "<!-- shabash:open-row -->"  # /thread's (and /thread's) mark: the hook opens the app, nothing else
-# where each agent reads its own commands (D66, Robin, 20 Oct), from its profile (agents.Profile.commands_dir): Cursor's
-# typed /<name> (cursor.com/changelog/1-6), Codex's skills typed $shabash-<name> (learn.chatgpt.com/docs/build-skills;
-# Robin, 21 Oct); Claude Code's, with none there, is in its own folder
-DIRS = {a: d for a in AGENTS if (d := agents.get(a).commands_dir)}
+# where each agent reads its own commands, from its profile (agents.Profile.commands_dir): Cursor's
+# typed /<name> (cursor.com/changelog/1-6), Codex's skills typed $shabash-<name> (learn.chatgpt.com/docs/build-skills);
+# Claude Code's, with none there, is in its own folder
+DIRS = {a: d for a in AGENTS if (d := agents.get_profile(a).commands_dir)}
 # what's said first when no answer came: Shabash is silent in a folder the person didn't tick (whose_chat.ours)
 NOT_TICKED = "either this folder isn't ticked in Shabash (Settings → Access → Project folders) or "
 # Cursor's prompt hook can't add to what the agent reads (cursor.com/docs/agent/hooks): its copy says to take a first
@@ -88,12 +88,12 @@ CURSOR_FIRST = (
     "line, and that Setup in the Shabash app turns the hook on."
 )
 # what a skill says when Shabash's hook didn't answer: Codex skips new hooks until they're trusted
-# (learn.chatgpt.com/docs/hooks: "Non-managed hooks must be reviewed and trusted before they run"), the first pilot's
-# case on 18 Nov, so it names where they're trusted before Setup
+# (learn.chatgpt.com/docs/hooks: "Non-managed hooks must be reviewed and trusted before they run"), so it names
+# where they're trusted before Setup
 SKILL_NO_HOOK = (
     NOT_TICKED
     + "Shabash's hook isn't running: say so in one line, and how to turn it on. Codex runs Shabash's hooks only once "
-    f"they're trusted. {agents.get('codex').trust_said()} If Shabash's hooks aren't listed there, Setup in the Shabash app adds them."
+    f"they're trusted. {agents.get_profile('codex').trust_said()} If Shabash's hooks aren't listed there, Setup in the Shabash app adds them."
 )
 # a skill's text, for every agent that reads the skills folder: Codex's prompt hook hands the note over with the message;
 # Cursor's, which reads the folder too, with the answer to a first step
@@ -119,7 +119,7 @@ def mark(name: str) -> str:
 def names(agent: str, name: str) -> tuple[str, ...]:
     """The names Shabash's /name goes in under in this agent, in the order tried (agents.Profile.command_names): the
     first one free is used. /thread only ever under the first."""
-    got = tuple(x.format(name) for x in agents.get(agent).command_names)
+    got = tuple(x.format(name) for x in agents.get_profile(agent).command_names)
     return got[:1] if name == "thread" else got
 
 
@@ -186,12 +186,12 @@ TEXT = {
 def paths(agent: str, word: str, d: str | None = None) -> list[str]:
     """The files of the command `word` in this agent's commands folder (d, else commands_dir), the marked one first."""
     root = d or commands_dir(agent)
-    return [os.path.join(root, f.format(word)) for f in agents.get(agent).command_files]
+    return [os.path.join(root, f.format(word)) for f in agents.get_profile(agent).command_files]
 
 
 def entry(agent: str, word: str, d: str | None = None) -> str:
     """What holds the name `word` in this agent's commands folder: the command's file, or its skill's folder."""
-    return os.path.join(d or commands_dir(agent), agents.get(agent).command_files[0].format(word).split("/")[0])
+    return os.path.join(d or commands_dir(agent), agents.get_profile(agent).command_files[0].format(word).split("/")[0])
 
 
 def ours(agent: str, word: str, name: str, d: str | None = None) -> bool | None:
@@ -221,7 +221,7 @@ def typed_as(prompt: object, agent: str, among: tuple[str, ...], d: str | None =
     import flags
 
     p = str(prompt or "").strip()
-    prof = agents.get(agent)
+    prof = agents.get_profile(agent)
     first = p.split(None, 1)[0] if p.startswith(prof.typed) else ""
     if not first:
         return None  # not a command typed in this agent: no folder is read
@@ -250,7 +250,7 @@ def which(prompt: object, agent: str, d: str | None = None) -> str | None:
 
 def _git(git: str, cwd: str, *args: str) -> str | None:
     """git's output in cwd, or None when it fails or runs past its limit. Recorded as git, its subcommand and cwd
-    (reads.run)."""
+    (reads.record_run)."""
     import flags
 
     r = flags.ask_git(cwd, *args, why="git", timeout=GIT_SECONDS, git=git)
@@ -260,7 +260,7 @@ def _git(git: str, cwd: str, *args: str) -> str | None:
 def git_facts(git: str, cwd: str, default: str | None, github: str | None = None) -> Facts:
     """The chat's folder in git: its branch, commits ahead of and behind the default branch on GitHub, commits not
     pushed, uncommitted files, and its remotes on GitHub with the repo Shabash reads its PRs in (github: the engine's
-    answer, gitstate.github_repo), so the steps' gh commands name that repo (gh_words). A fact git couldn't give is left
+    answer, ghrepo_read.github_repo), so the steps' gh commands name that repo (gh_words). A fact git couldn't give is left
     out, never guessed."""
     out: Facts = {}
     root = _git(git, cwd, "rev-parse", "--show-toplevel")
@@ -291,20 +291,20 @@ def git_facts(git: str, cwd: str, default: str | None, github: str | None = None
 
 
 def list_facts(c: ListFile | None) -> Facts:
-    """The thread's list: steps done of total, the person's open steps, and its checks as checklist.read_file parsed
+    """The thread's list: steps done of total, the person's open steps, and its checks as listread.read_file parsed
     them from its `Test:` lines under Testing: (what it asks, "passed" | "failed" | None for not tried, whose it is)."""
-    import checklist  # lazily, as the facts are read
+    import checklist_text, listprogress  # lazily, as the facts are read
 
     items = c["items"] if c else []
-    # the person's steps: a recorded thread's questions by their flag, else `You:` steps (checklist.is_yours)
-    theirs = [bool(c and checklist.is_yours(c, i)) for i in items]
+    # the person's steps: a recorded thread's questions by their flag, else `You:` steps (listprogress.is_yours)
+    theirs = [bool(c and listprogress.is_yours(c, i)) for i in items]
     steps = [i for i, t in zip(items, theirs) if not t]
     out: Facts = {
         "list": c["path"] if c else None,
         "done": sum(1 for i in steps if i["done"]),
         "total": len(steps),
         "you": [i["text"] for i, t in zip(items, theirs) if t and not i["done"]],
-        "kinds": checklist.kinds_done(items),  # what kinds of work the steps done were (Robin, 19 Nov)
+        "kinds": checklist_text.kinds_done(items),  # what kinds of work the steps done were
         "tests": [(t["text"], t.get("result"), t["kind"]) for t in (c.get("tests") or [] if c else [])],
     }
     return out
@@ -356,7 +356,7 @@ def said_as(prompt: object, agent: str, name: str) -> str:
 
 def as_typed(name: str, agent: str) -> str:
     """Shabash's /name as this agent types it under its own name (`/test`, `$shabash-test`), installed or not."""
-    return agents.get(agent).typed + names(agent, name)[0]
+    return agents.get_profile(agent).typed + names(agent, name)[0]
 
 
 def typed(name: str, agent: str) -> str | None:
@@ -365,13 +365,13 @@ def typed(name: str, agent: str) -> str | None:
     for word in names(agent, name):
         try:
             if ours(agent, word, name):
-                return agents.get(agent).typed + word
+                return agents.get_profile(agent).typed + word
         except OSError:  # there and unreadable: not one Shabash can say is its own
             continue
     return None
 
 
-LAYOUT = "{layout}"  # where /pr's step takes the PR description's layout (prbody.ask)
+LAYOUT = "{layout}"  # where /pr's step takes the PR description's layout (prbody.write_pr_prompt)
 TESTS = "{tests}"  # where a step says how to run the tests: the guide's testing page (base.tests_way)
 # where a step says how a check's run is marked: MARK_RUN, or the facts' `ran`, which for a recorded thread are the
 # marker Shabash records its result by (check_runs.MARK), since its `Test:` lines are Shabash's to write
@@ -379,8 +379,8 @@ RAN = "{ran}"
 
 
 def bring_in_words(short: bool = False) -> str:
-    """How /pr brings the default branch in before its push, by the person's Merge or Rebase (choices.value; Robin,
-    11 Nov): a rebase while the branch has never been pushed, a merge once it has; never a force-push."""
+    """How /pr brings the default branch in before its push, by the person's Merge or Rebase (choices.value): a
+    rebase while the branch has never been pushed, a merge once it has; never a force-push."""
     import choices
 
     if choices.value("bring_in") == "rebase":
@@ -394,8 +394,8 @@ def bring_in_words(short: bool = False) -> str:
 
 
 # the branch still checked out in a folder that isn't a work copy (the repo's own folder): git won't delete a branch
-# checked out anywhere, and that folder is never removed. 29 Oct: the shabash folder stayed on a branch merged on 25 Oct,
-# 1,269 commits behind main, and new chats there were read as that thread's
+# checked out anywhere, and that folder is never removed. Left there, the folder falls behind the default
+# branch and new chats in it would read as that thread's
 OWN_FOLDER = (
     " If the branch is still checked out in a folder that isn't a work copy (the repo's own folder: `git worktree "
     "list` shows each), switch that folder to the default branch when `git status` there shows nothing uncommitted, "
@@ -434,7 +434,7 @@ MERGE_YOURS = (
 STEPS = {
     "test": (
         "Read the thread's checks: its `Test:` lines in its spec and plan (`<list>.spec.md` and `<list>.plan.md`, next "
-        "to its list) when it has them, else under `## Testing` on its list. With none, write them first from its goal "
+        "to its list) when it has them, else under its steps or `## Testing` on its list. With none, write them first from its goal "
         "and its diff, one per line: `Test: …` for what you can check (commands, tests, the page in a browser) in the "
         "plan, `Test (you): …` for what only the person can in the spec's `## Testing` part, or both under the list's "
         "`## Testing` when it has no spec. Run the tests and lint for the changed code {tests}. "
@@ -484,7 +484,8 @@ RECORDED_STEPS = {
         f"its result is theirs to give in Shabash, never yours to write. Each failure becomes {ASKED}, said rather "
         "than retried quietly."
     ),
-    # the description is Shabash's, from the record (prbody.ask's written file): the spec and plan aren't copied in
+    # the description is Shabash's, from the record (prbody.write_pr_prompt's written file): the spec and plan aren't
+    # copied in
     "pr": (
         "`git fetch`, then {bring_in}, fixing conflicts and asking the person where one touches someone else's change. "
         "Commit what's this thread's; name files that aren't and leave them.{review} Run the tests and lint "
@@ -509,25 +510,24 @@ def gh_words(f: Facts) -> dict[str, str]:
 
 REVIEW = "{review}"  # where a step's words take the review, with the PR review chosen (review_step)
 BASE = "{base}"  # where /pr's step says the branch its PR goes into: the chat's own branch, when the thread has one
-REVIEWER = "shabash-pr-reviewer"  # the agent Setup writes into Claude Code's agents folder (hooks.REVIEWER)
+REVIEWER = "shabash-pr-reviewer"  # the agent Setup writes into Claude Code's agents folder (hooks_own_agents.REVIEWER)
 
 
 def review_run(lst: str | None = None) -> str:
     """How Claude runs the review, said once for /pr, /merge and mergegate's refusal: the reviewer agent, the review
     page it reads, the guide's first page (which wins where it disagrees: E37), the thread's spec and plan and the person's messages (asks.py, written by the hook before this) when
-    its list (lst) is known, and the sections of its repo's docs the plan read, ticked for PR (docs_read), so it checks the work is what was asked
-    (Robin, 26 Oct: "a lot of times i'm just trying to figure out if the work done by AI is actually the work i asked
-    for"), and its `## Review` part in the PR's description."""
-    import checklist, standards
+    its list (lst) is known, and the sections of its repo's docs the plan read, ticked for PR (docs_read), so it checks the work is what was asked,
+    and its `## Review` part in the PR's description."""
+    import listindex, standards, threaddocs
 
-    first = standards.guide(checklist.ROOT)
+    first = standards.guide(listindex.ROOT)
     page = standards.shown(os.path.join(os.path.dirname(first), "review.md"))
     import asks
 
     doc = (
-        f", the thread's spec `{standards.shown(checklist.doc_path(lst))}` and plan "
-        f"`{standards.shown(checklist.plan_path(lst))}`, and what the person asked in its chats "
-        f"`{standards.shown(asks.path(lst))}`"
+        f", the thread's spec `{standards.shown(threaddocs.doc_path(lst))}` and plan "
+        f"`{standards.shown(threaddocs.plan_path(lst))}`, and what the person asked in its chats "
+        f"`{standards.shown(asks.name_asks_file(lst))}`"
         if lst
         else ""
     )
@@ -546,12 +546,14 @@ def review_run(lst: str | None = None) -> str:
 def review_short(lst: str | None) -> str:
     """/pr's review for a recorded thread whose description Shabash wrote (the facts' `written`): the reviewer by
     name with what it reads, since its own file says what it does with them, runs the tests after each fix and returns
-    the `## Review` part, which prbody.ask's words put in that description."""
-    import asks, checklist, standards
+    the `## Review` part, which prbody.write_pr_prompt's words put in that description. Of the thread's files: its list,
+    which is its product spec, an older thread's spec file where it still has one, its plan and its asks."""
+    import asks, listindex, own, standards, threaddocs
 
-    first = standards.guide(checklist.ROOT)
+    first = standards.guide(listindex.ROOT)
     files = [os.path.join(os.path.dirname(first), "review.md"), first]
-    files += [checklist.doc_path(lst), checklist.plan_path(lst), asks.path(lst)] if lst else []
+    spec = [threaddocs.doc_path(lst)] if lst and own.exists(threaddocs.doc_path(lst)) else []
+    files += [lst, *spec, threaddocs.plan_path(lst), asks.name_asks_file(lst)] if lst else []
     read = docs_read(lst, "pr")
     return (
         f" Before the push, start the `{REVIEWER}` agent with the branch, the default branch and "
@@ -572,12 +574,14 @@ def docs_read(lst: str | None, step: str) -> str:
 
 
 def review_step(name: str, agent: str = "claude", lst: str | None = None, held: bool = False) -> str:
-    """The review in /pr's and /merge's steps, held: the person added the review-first block for the thread's repo
-    (Robin, 3 Dec, in place of the review the finish menu turned on; prompt_note reads it as the hold does, by
-    R-pr-review's yes in the chat's folder): a fresh agent cleans the branch to the team's guidelines and the review page, and
-    the PR's description carries what it did. mergegate holds `gh pr ready` and `gh pr merge` while that part is
-    missing under that same block, so a draft PR opened by Done is reviewed too. Only Claude Code has the agent (Setup
-    writes it into its agents folder)."""
+    """Return the review step in /pr's and /merge's steps when the person added the review-first block.
+
+    held is that block for the thread's repo, which prompt_note reads as the hold does, by R-pr-review's yes in the
+    chat's folder. A fresh agent cleans the branch to the team's guidelines and the review page, and the PR's
+    description carries what it did. mergegate holds `gh pr ready` and `gh pr merge` while that part is missing under
+    that same block, so a draft PR opened by Done is reviewed too. Only Claude Code has the agent (Setup writes it
+    into its agents folder).
+    """
     if name not in ("pr", "merge") or agent != "claude" or not held:  # Claude Code only
         return ""
     if name == "pr":
@@ -585,12 +589,12 @@ def review_step(name: str, agent: str = "claude", lst: str | None = None, held: 
     return f" With a PR whose description has no `## Review` part, {review_run(lst)}, before anything below."
 
 
-def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") -> str:
-    """What Claude is told with the command: the thread and its facts, what isn't ready, and the steps. said: the
-    command as the person typed it (said_as), `/name` when not given; agent: the chat's, which names the commands the
-    agent tells the person about as that agent types them (missing)."""
-    cmd = said or "/" + name
+def _cannot_run(name: str, f: Facts, cmd: str) -> str | None:
+    """Return the note for a command that can't run on this chat's thread here, or None when it can.
 
+    It can't with no thread named, with the chat's folder on no branch of a known repo, or for /pr and /merge in a
+    repo with no GitHub remote.
+    """
     if not f.get("id"):
         # a chat whose agent saves with Shabash's helper (prompt_note.recorded_chat) names it with the call
         how = "with save_task (its `work` and `asks`)" if f.get("helper") else "(the chat's task file)"
@@ -612,7 +616,12 @@ def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") ->
             "branch is merged into its chat's branch, or the default branch, on this Mac. Do nothing else. Don't "
             "mention this note."
         )
-    git = "; ".join(
+    return None
+
+
+def _git_said(f: Facts) -> str:
+    """Return the thread's branch, how far it is from the default branch and what isn't pushed or committed."""
+    return "; ".join(
         x
         for x in [
             f"branch `{f['branch']}`" if f.get("branch") else "",
@@ -623,40 +632,47 @@ def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") ->
         ]
         if x
     )
-    import checklist, levers  # lazily, as the note is made: a check's words, cut as the note says them
+
+
+def _facts_said(f: Facts, git: str) -> str:
+    """Return the thread's facts as the note says them: its list, steps done, checks and git.
+
+    With the description Shabash wrote, which holds the list, steps and checks, only its name and git.
+    """
+    if f.get("written"):
+        return f'the thread "{f.get("task")}": {git}.'
+    import checklist_text, levers  # lazily, as the note is made: a check's words, cut as the note says them
 
     def whose(k: str | None) -> str:
         return "" if k == "claude" else " (the person's)"
 
     def shown(t: str) -> str:
-        return checklist.cut(t, levers.CHECK_SAID_MAX)
+        return checklist_text.shorten_text(t, levers.CHECK_SAID_MAX)
 
     tests = ", ".join(f"{r or 'not tried'}{whose(k)}: {shown(t)}" for t, r, k in f.get("tests") or []) or "none"
     kinds = ", ".join(f"{n} {k}" for k, n in (f.get("kinds") or {}).items())
     kinds = f" ({kinds})" if kinds else ""
-    facts = (
+    return (
         f'the thread "{f.get("task")}" (id `{f["id"]}`), its list `{f.get("list")}`: {f.get("done", 0)} of '
         f"{f.get('total', 0)} steps done{kinds}; tests: {tests}; {git}."
     )
-    if f.get("written"):  # its list, steps and checks are in the description Shabash wrote (prbody.ask)
-        facts = f'the thread "{f.get("task")}": {git}.'
-    gaps = missing(name, f, agent)
-    ask = (
-        f" Not ready for {cmd}: {'; '.join(gaps)}. Say so to the person in one line each and ask once whether to "
-        "go ahead; do nothing until they answer, and stop if they say no."
-        if gaps
-        else ""
-    )
+
+
+def _steps_said(name: str, f: Facts, agent: str) -> str:
+    """Return the command's steps with the thread's gh commands, review, PR layout and checks filled in.
+
+    The gh commands name the repo Shabash reads; the review is there only with the review-first block; the PR's
+    description is in the one layout every PR Shabash opens has. /test adds the sections of the repo's docs its plan
+    read, for the work to be checked against their words.
+    """
     import prbody
 
-    # the gh commands naming the repo Shabash reads, the review (with the review-first block added), and the PR's
-    # description in the one layout every PR Shabash opens has
     gh = gh_words(f)
     review = review_step(name, agent, f.get("list"), bool(f.get("review")))
     if review and f.get("written"):
         review = review_short(f.get("list"))
     # /pr's short steps only with the description Shabash wrote: with the repo's own template, or a write that
-    # failed, a recorded thread's /pr keeps its folds and its open PR's update, as before
+    # failed, a recorded thread's /pr keeps its folds and its open PR's update
     short = f.get("recorded") and (name != "pr" or f.get("written"))
     steps = (RECORDED_STEPS.get(name) if short else None) or STEPS[name]
     if name == "merge" and f.get("merge_yours"):
@@ -667,7 +683,7 @@ def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") ->
         steps.replace("{create}", gh["create"])
         .replace("{pr}", gh["pr"])
         .replace(REVIEW, review)
-        .replace(LAYOUT, prbody.ask(f.get("pr_doc"), f.get("written"), reviewed=bool(review)))
+        .replace(LAYOUT, prbody.write_pr_prompt(f.get("pr_doc"), f.get("written"), reviewed=bool(review)))
         .replace(TESTS, tests_way())
         .replace("{bring_in}", bring_in_words(bool(f.get("written"))))
         .replace(AFTER, after_merge(f.get("copies"), f.get("branch")) if AFTER in steps else "")
@@ -675,11 +691,33 @@ def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") ->
         .replace(RAN, f.get("ran") or MARK_RUN)
     )
     read = docs_read(f.get("list"), "test") if name == "test" else ""
-    if read:  # Robin, 12 Nov: the work checked against the words of the repo's own docs its plan read
+    if read:
         steps += (
             f" Check the work against the words of each section of this repo's docs its plan read: {read}. Each "
             f"place it doesn't follow them becomes {ASKED if f.get('recorded') else LISTED}."
         )
+    return steps
+
+
+def note(name: str, f: Facts, said: str | None = None, agent: str = "claude") -> str:
+    """Return what the agent is told with the command: the thread and its facts, what isn't ready, and the steps.
+
+    said is the command as the person typed it (said_as), `/name` when not given. agent is the chat's, which names
+    the commands the agent tells the person about as that agent types them (missing).
+    """
+    cmd = said or "/" + name
+    cannot = _cannot_run(name, f, cmd)
+    if cannot is not None:
+        return cannot
+    facts = _facts_said(f, _git_said(f))
+    gaps = missing(name, f, agent)
+    ask = (
+        f" Not ready for {cmd}: {'; '.join(gaps)}. Say so to the person in one line each and ask once whether to "
+        "go ahead; do nothing until they answer, and stop if they say no."
+        if gaps
+        else ""
+    )
+    steps = _steps_said(name, f, agent)
     if f.get("written"):  # what the facts and the description already hold isn't said again
         return (
             f"Shabash: the person ran {cmd} on {facts}{ask} The steps, in order: {steps} If the person does git here, "

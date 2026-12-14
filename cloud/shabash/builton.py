@@ -1,7 +1,7 @@
 """Which other thread's open PR a branch is built on: the one its commits hold, by the PR's head commit as GitHub has
 it, never by names or by when either opened. One thread is one PR into its chat's branch (D80, D91), so a thread
-whose branch merged another thread's branch in merges after that one (Robin, 16 Oct: "linked threads can have like a
-pr merging order"; 11 Nov, option B: Claude's own merges keep that order too).
+whose branch merged another thread's branch in merges after that one, and Claude's own merges keep
+that order too.
 
 The hook before a tool runs asks when Claude merges one (plugin/hooks/mergestage.py). Standalone (the standard library only), so the hooks carry a copy
 (plugin/hooks/builton.py, made by mac/build.sh)."""

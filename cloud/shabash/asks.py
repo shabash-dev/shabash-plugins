@@ -1,18 +1,20 @@
-"""What the person asked in every chat on a thread, for the PR review (Robin, 26 Oct: "part of
-the pr review should be checking if the pr actually addressed all of my user messages ... from the thread ... like a
-lot of times i'm just trying to figure out if the work done by AI is actually the work i asked for").
+"""What the person typed in every chat on a thread, for the PR review: it checks the PR did all they asked.
 
-  typed_by_person(d)    a transcript entry the person typed, as Claude Code marks it (the engine's sort reads it too)
-  said(line)            the words the person typed in an entry: a prompt, or one sent while Claude was working (a
-                        queued message, absorbed mid-turn), never a tool's result, a command's text or Claude's words
-  codex_typed_at(path)  the same messages from a Codex session file (codex.py reads its lines with codex_lines)
-  write(lst, sids, ...) <list>.asks.md, beside the thread's spec and plan: each chat's messages under its own id, read
-                        fresh from Claude Code's transcripts whenever the review starts, within a time limit; a chat not
-                        read (no transcript, or the limit reached) is named, never left out quietly. With Claude Code
-                        history off in Settings, only the transcript of the chat the review starts in is read, and the
-                        others have what the hooks had already kept (design_checks._keep_typed)
+These are the person's own messages, read from transcripts. Not a thread's asks (threadlog's `ask` lines and
+threadrecord.Ask, the steps an agent saved) nor commit_asks (which ask each commit was for).
 
-Read at /pr, not kept as each prompt comes: the largest transcript on Robin's Mac (268 MB, 26 Oct) reads in 0.4 s with
+  typed_by_person(d)      a transcript entry the person typed, as Claude Code marks it (the engine's sort reads it too)
+  read_typed_words(line)  the words the person typed in an entry: a prompt, or one sent while Claude was working (a
+                          queued message, absorbed mid-turn), never a tool's result, a command's text or Claude's words
+  codex_typed_at(path)    the same messages from a Codex session file (codex.py reads its lines with codex_lines)
+  write_asks_file(lst, sids, ...)
+                          <list>.asks.md, beside the thread's spec and plan: each chat's messages under its own id,
+                          read fresh from Claude Code's transcripts whenever the review starts, within a time limit; a
+                          chat not read (no transcript, or the limit reached) is named, never left out quietly. With
+                          Claude Code history off in Settings, only the transcript of the chat the review starts in is
+                          read, and the others have what the hooks had already kept (design_checks._keep_typed)
+
+Read at /pr, not kept as each prompt comes: a transcript of hundreds of MB reads in under a second with
 the line test below, so nothing has to be stored between reviews, and a message sent before the switch was on is there
 too. Reads only Claude Code's own projects folder (CLAUDE.md rule 1), through reads.at. Standard library only: the
 hooks carry a copy (mac/build.sh)."""
@@ -26,10 +28,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
 import own, reads
-from base import json_object, listed, obj
+from base import json_object, ensure_list, ensure_object
 
 SUFFIX = ".asks.md"  # beside the list's .spec.md and .plan.md
-SAID_HEADING = "# What the person typed in this chat\n\n"  # a chat's own file of them (checklist.chat_said_path)
+SAID_HEADING = "# What the person typed in this chat\n\n"  # a chat's own file of them (chatbranches.chat_said_path)
 HEADING = "## Chat {}"  # each chat's part, by its session id (E1: the id the source gives)
 
 
@@ -38,7 +40,7 @@ def typed_by_person(d: Mapping[str, object]) -> bool:
     origin that isn't an object marks no one."""
     origin = d.get("origin")
     if origin is not None:
-        return obj(origin).get("kind") == "human"
+        return ensure_object(origin).get("kind") == "human"
     return not own_row(d) and not str(d.get("entrypoint") or "sdk").startswith("sdk")
 
 
@@ -54,42 +56,45 @@ def from_person(line: object) -> tuple[str, object] | None:
     result, a background task's notice, another session's message, a scheduled wake-up, a Stop hook's feedback, a
     subagent's). The content is a string, or parts where it has an image or pasted text. The one rule for whose message
     an entry is: said reads its words, turns.turn_facts when it was sent."""
-    d = obj(line)
+    d = ensure_object(line)
     if d.get("isSidechain"):
         return None
     if d.get("type") == "user" and typed_by_person(d):
-        content = obj(d.get("message")).get("content")
+        content = ensure_object(d.get("message")).get("content")
         # parts only from an entry Claude Code marks as the person's: its own "[Request interrupted by user]" is a part
         # in an entry with no origin, as a tool's result is
         return ("typed", content) if isinstance(content, str) or typed_by_origin(d) else None
-    a = obj(d.get("attachment")) if d.get("type") == "attachment" else {}
+    a = ensure_object(d.get("attachment")) if d.get("type") == "attachment" else {}
     if a.get("type") == "queued_command" and a.get("commandMode") == "prompt" and typed_by_origin(a):
         return "queued", a.get("prompt")
     return None
 
 
-def said(line: object) -> str | None:
+def read_typed_words(line: object) -> str | None:
     """The words the person typed in this transcript entry (a line as JSON gives it; its text parts where it has an
     image or pasted parts: words), or None. A slash command's entry (`<command-name>…`) and a subagent's (isSidechain)
     are not the person's ask, nor a line of another shape (not an object, or its message or origin not one)."""
     got = from_person(line)
     if not got:
         return None
-    text = got[1] if isinstance(got[1], str) else words(got[1])
+    text = got[1] if isinstance(got[1], str) else join_text_blocks(got[1])
     return text if text.strip() and not own_entry(text) else None
 
 
-def words(content: object) -> str:
+def join_text_blocks(content: object) -> str:
     """The text blocks of a message with an image or pasted parts (a list of blocks), joined; never a tool's result,
     which is a block of its own kind. "" for anything else."""
     return "\n".join(
-        t for b in listed(content) for t in [obj(b).get("text")] if obj(b).get("type") == "text" and isinstance(t, str)
+        t
+        for b in ensure_list(content)
+        for t in [ensure_object(b).get("text")]
+        if ensure_object(b).get("type") == "text" and isinstance(t, str)
     )
 
 
 def typed_by_origin(d: Mapping[str, object]) -> bool:
     """An entry Claude Code marks as the person's by its origin, never by typed_by_person's fallback."""
-    return obj(d.get("origin")).get("kind") == "human"
+    return ensure_object(d.get("origin")).get("kind") == "human"
 
 
 def own_entry(text: str) -> bool:
@@ -104,7 +109,7 @@ def could_be(line: str) -> bool:
     return ('"type":"user"' in line and '"tool_result"' not in line) or '"queued_command"' in line
 
 
-def transcript(projects: reads.at, sid: str) -> str | None:
+def find_transcript(projects: reads.at, sid: str) -> str | None:
     """The chat's transcript in Claude Code's projects folder (one folder per project, the file named by the session
     id), or None when there's none."""
     if not projects.isdir():
@@ -128,10 +133,10 @@ def _read(projects: reads.at, rel: str, until: float, cap: int) -> list[tuple[st
             if not could_be(line):
                 continue
             try:
-                d = obj(json.loads(line))
+                d = ensure_object(json.loads(line))
             except ValueError:
                 continue  # a line cut off mid-write (Claude Code is still writing it): the rest is read
-            text = said(d)
+            text = read_typed_words(d)
             if text:
                 at = d.get("timestamp")
                 out.append((text.strip()[:cap], at if isinstance(at, str) else ""))
@@ -164,7 +169,7 @@ def codex_text(content: object) -> str:
     """The words in a Codex response item's content: input_text / output_text blocks, or a plain string."""
     if isinstance(content, str):
         return content
-    return "\n".join(t for b in listed(content) for t in [obj(b).get("text")] if isinstance(t, str))
+    return "\n".join(t for b in ensure_list(content) for t in [ensure_object(b).get("text")] if isinstance(t, str))
 
 
 def codex_said(text: str) -> str | None:
@@ -183,7 +188,7 @@ def codex_lines(path: str, why: str) -> Iterator[tuple[object, str, dict[str, ob
                 continue  # a line cut off mid-write: the rest is read
             kind = d.get("type")
             if "payload" in d and isinstance(kind, str):
-                yield d.get("timestamp"), kind, obj(d["payload"])
+                yield d.get("timestamp"), kind, ensure_object(d["payload"])
             elif i == 0 and "id" in d and "type" not in d:  # the old first line: the session itself
                 yield d.get("timestamp"), "session_meta", d
             elif d.get("record_type"):
@@ -224,13 +229,13 @@ def codex_typed_at(path: str, seconds: float, cap: int) -> list[tuple[str, str]]
     return typed or items
 
 
-def item(text: str) -> str:
+def format_list_item(text: str) -> str:
     """One message as a list item, its later lines indented under it."""
     first, *rest = text.splitlines() or [""]
     return "\n".join([f"- {first}"] + [f"  {x}" if x.strip() else "" for x in rest])
 
 
-def path(lst: str) -> str:
+def name_asks_file(lst: str) -> str:
     return (lst[:-3] if lst.endswith(".md") else lst) + SUFFIX
 
 
@@ -240,7 +245,7 @@ OFF = (
 )
 
 
-def write(
+def write_asks_file(
     lst: str,
     sids: list[str],
     claude: str,
@@ -269,7 +274,7 @@ def write(
             rel = os.path.basename(chat) if projects.isfile(os.path.basename(chat)) else None
         else:
             projects = reads.at(os.path.join(claude, "projects"), "claude-history")
-            rel = transcript(projects, sid)
+            rel = find_transcript(projects, sid)
         try:
             got = _read(projects, rel, until, cap) if rel else None
         except OSError as e:  # there and unreadable: named below, never left out quietly
@@ -285,7 +290,7 @@ def write(
                 )
             )
         elif got:
-            parts.append(HEADING.format(sid) + "\n" + "\n".join(item(t) for t, _ in got))
+            parts.append(HEADING.format(sid) + "\n" + "\n".join(format_list_item(t) for t, _ in got))
     text = "# What you asked in this thread's chats\n"
     if alone is None:
         text += "\nRead from each chat's transcript when the review started.\n"
@@ -295,7 +300,7 @@ def write(
     text += "".join(f"\n{p}\n" for p in parts) or "\nNo messages found.\n"
     if missed:
         text += "\n## Not read\n" + "\n".join(missed) + "\n"
-    p = path(lst)
+    p = name_asks_file(lst)
     # only the person can read it, like the ask check's copy (design_checks._keep_typed); a temp file of this write's
     # own, so two reviews at once never write into each other's
     own.replace_through_temp(p, text, 0o600)

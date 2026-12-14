@@ -1,5 +1,6 @@
-"""A commit that adds a known shortcut waits (Robin, 20 Nov: quality by default; E53, E54; P1), where the person added
-the no-shortcuts block for the repo (blocks.py; Robin, 3 Dec: none until added). Read from the same lines the key
+"""A commit that adds a known shortcut waits (E53, E54; P1), where the person added its block.
+
+That is the no-shortcuts block for the repo (blocks.py; none until added). Read from the same lines the key
 check reads (keygate.added: one read of what the commit adds, on this Mac, nothing kept or sent), and only those: code
 already in the repo and lines the commit moves never count, so a repo is held only to not getting worse, and an
 untyped one is never asked for types (shortcut_lines.py says which kinds, by each file's language).

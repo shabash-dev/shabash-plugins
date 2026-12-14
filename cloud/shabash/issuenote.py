@@ -1,4 +1,4 @@
-"""The notes about a chat's issue, after its agent opens a PR (Robin, 3 Dec: suggested links, confirmed by you).
+"""The notes about a chat's issue, after its agent opens a PR: suggested links, confirmed by you.
 
 A chat with no issue: the note gives the agent the person's open issues (openissues.py's file, never a tracker) and
 asks it to name the one or two that fit, or a project, through Shabash's helper (`name_issue`), or nothing. It never
@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import os, re
 
-import base, chatlog, note_text, openissues, own, rulebook, tool_call
+import base, chatlog, issuekeys, note_text, openissues, own, rulebook, tool_call
 
 TYPE_CHECKING = False  # never true when it runs
 if TYPE_CHECKING:
     from session_types import Event
-    from records import Project
+    from records_thread import Project
     from rulebook import Said
 
 LISTED = 40  # issues in one note: the person's first; more would crowd the agent's context for one choice
@@ -27,7 +27,9 @@ PR_NUMBER = re.compile(r"/pull/(\d+)")
 
 
 def pr_number(e: Event) -> int | None:
-    """The number of the PR this step opened, from gh's own reply (its link)."""
+    """Return the number of the PR this step opened, from gh's reply.
+
+    The number of the PR this step opened, from gh's own reply (its link)."""
     m = tool_call.PR_URL.search(tool_call.reply(e))
     n = PR_NUMBER.search(m.group(0)) if m else None
     return int(n.group(1)) if n else None
@@ -39,7 +41,9 @@ def _issue_line(i: openissues.OpenIssue) -> str:
 
 
 def ask(home: str, sid: str, project: Project, pr: int | None, claude: bool) -> Said | None:
-    """The note asking the agent which issue fits the chat, or None: the chat is linked, its agent's suggestion
+    """Return the note asking the agent which issue fits the chat, or None.
+
+    The note asking the agent which issue fits the chat, or None: the chat is linked, its agent's suggestion
     waits for the person's answer, the person turned down too many, has no open issue it may be suggested, or the
     project names no repo key."""
     repo = project.get("slug")
@@ -84,7 +88,9 @@ def ask(home: str, sid: str, project: Project, pr: int | None, claude: bool) -> 
 
 
 def linked_note(home: str, sid: str, project: Project, e: Event, into_default: bool) -> Said | None:
-    """The note asking the agent to name the chat's key in the PR it just opened, or None: the chat has no key (no
+    """Return the note asking the agent to name the chat's key in its PR, or None.
+
+    The note asking the agent to name the chat's key in the PR it just opened, or None: the chat has no key (no
     issue, or a project only), or the PR's command already says Fixes or Part of each one."""
     issues = chatlog.state(chatlog.read(home, project.get("slug"), sid))
     command = tool_call.shell(tool_call.command(e))
@@ -103,14 +109,16 @@ def linked_note(home: str, sid: str, project: Project, e: Event, into_default: b
 
 
 # an issue key as trackers write them: Linear's and Jira's TEAM-123, GitHub's owner/repo#12
-KEY = openissues.KEY
+KEY = issuekeys.ANY_ISSUE_KEY
 
 
 TITLE = re.compile(r"(?:--title|-t)(?:=|[ \t]+)(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")  # `gh pr create`'s title, as typed
 
 
 def keys_in(text: str, open_: list[openissues.OpenIssue]) -> list[str]:
-    """The keys of the open issues that text names exactly, each once, in the order it names them: matched by the
+    """Return the keys of open issues a text names exactly, each once.
+
+    The keys of the open issues that text names exactly, each once, in the order it names them: matched by the
     whole key alone (a tracker's own letters in any case), never by words."""
     known = {i["key"].upper(): i["key"] for i in open_}
     out: list[str] = []
@@ -122,7 +130,9 @@ def keys_in(text: str, open_: list[openissues.OpenIssue]) -> list[str]:
 
 
 def link_exact(home: str, repo: object, sid: str, text: str, source: str, github: str | None = None) -> list[str]:
-    """Link chat sid to the open issues text names exactly (its branch, a PR's title, the person's message: source),
+    """Link a chat to the open issues a text names exactly, and return the keys.
+
+    Link chat sid to the open issues text names exactly (its branch, a PR's title, the person's message: source),
     when nothing linked or unlinked it before, so a choice the person made always stands. -> the keys linked."""
     events = chatlog.read(home, repo, sid)
     if any(x["kind"] in ("linked", "unlinked") for x in events):
@@ -150,7 +160,9 @@ def exact_at_pr(e: Event, home: str, sid: str, project: Project) -> None:
 
 
 def exact_in_prompt(e: Event, home: str, sid: str) -> None:
-    """The keys a Claude Code message of the person's own names exactly, linked by themselves: never Claude Code's own
+    """Return the keys a person's own message names exactly.
+
+    The keys a Claude Code message of the person's own names exactly, linked by themselves: never Claude Code's own
     entries, nor a prompt Shabash sent (the rule turns.log_said tells the person's by). Codex's and Cursor's prompt
     isn't known to be the person's when it's sent (turns.keep_said), so theirs link by branch and PR title only."""
     import asks, openedchats
@@ -162,12 +174,14 @@ def exact_in_prompt(e: Event, home: str, sid: str) -> None:
 
     w = chat_place.where(e.get("cwd") if isinstance(e.get("cwd"), str) else None, home)
     if w:
-        project = w[0]
+        project = w.project
         link_exact(home, project.get("slug"), sid, said, "message", (project.get("git") or {}).get("github"))
 
 
 def moment(e: Event, home: str, sid: str, project: Project | None) -> Said | None:
-    """What the agent hears about the chat's issue right after `gh pr create` opened a PR in project's repo: its key
+    """Return what the agent hears about the chat's issue after it opens a PR.
+
+    What the agent hears about the chat's issue right after `gh pr create` opened a PR in project's repo: its key
     for a linked chat, else the ask for a suggestion; None outside a project Shabash knows."""
     if not project:
         return None
@@ -183,7 +197,9 @@ def moment(e: Event, home: str, sid: str, project: Project | None) -> Said | Non
 
 
 def suggest(home: str, repo: object, sid: object, keys: list[str], pid: str, why: str, pr: object, agent: str) -> None:
-    """An agent's suggestion for its chat, kept in the chat's log for the person to link or turn down: through the
+    """Keep an agent's suggestion for its chat for the person to link or turn down.
+
+    An agent's suggestion for its chat, kept in the chat's log for the person to link or turn down: through the
     helper's name_issue (Codex, Cursor, Grok Build, which approve it) or the file Claude Code writes in the checklists
     folder it may write (take_file), since Claude Code's helper tools ask the person each time. Only keys and projects
     of the person's open issues: one the note didn't give is refused, never kept. Raises ValueError saying what to fix."""
@@ -225,21 +241,23 @@ def _fields(text: str) -> dict[str, str]:
 
 
 def take_file(home: str, sid: str) -> str | None:
-    """The suggestion Claude Code wrote since this hook last ran, kept as name_issue keeps one, and the file emptied.
+    """Keep the suggestion Claude Code wrote since this hook last ran.
+
+    The suggestion Claude Code wrote since this hook last ran, kept as name_issue keeps one, and the file emptied.
     -> what to tell Claude when it can't be kept, else None. One stat when there's none, as the task file's."""
     p = file_path(home, sid)
     if not own.lexists(p):
         return None
-    import checklist, mark_box
+    import belowfiles, mark_box
 
     top = os.path.join(home, mark_box.BOX[0])
     try:
-        text = checklist.read_below(top, p, 2000, errors="ignore")[0] if checklist.exists_below(top, p) else ""
+        text = belowfiles.read_below(top, p, 2000, errors="ignore")[0] if belowfiles.exists_below(top, p) else ""
     except OSError:
         text = ""
     finally:
         try:
-            checklist.unlink_below(top, p)
+            belowfiles.unlink_below(top, p)
         except FileNotFoundError:
             pass  # gone already
         except OSError:

@@ -1,16 +1,17 @@
 """What Claude's work on a thread reports isn't working, which keep going sends it to fix: failed checks on its PR,
-work split across branches. Part of the prompt hook (session_event.py)."""
+work split across branches. Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import base, flags, kinds, levers, own, reads, gitplace  # the hooks' shared modules, most of them copies of the engine's
 import note_text, work_level  # the prompt hook's other parts (session_event.py)
+import chat_lines  # every line the person sees in the chat
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from records import GhPR
-    from session_types import Event, Place
+    from records_carried import GhPR
+    from session_types import Event, ChatPlace
 
 
 def kept_pr(home: str, root: str, branch: str) -> GhPR | None:
@@ -58,7 +59,7 @@ def _kept(home: str, root: str) -> tuple[float, list[object]] | None:
             isinstance(val, list) and len(val) == 2 and isinstance(val[0], (int, float)) and isinstance(val[1], dict)
         ):
             return None  # not an answer the app wrote: nothing known
-        return float(val[0]), list(base.listed(val[1].get("open")))
+        return float(val[0]), list(base.ensure_list(val[1].get("open")))
     return None
 
 
@@ -83,7 +84,7 @@ def origin_updated(root: str, branch: str) -> float | None:
     if not place:
         return None
     try:
-        with reads.at(place[2], "chat-tracking").open_text(
+        with reads.at(place.common_dir, "chat-tracking").open_text(
             os.path.join("logs", "refs", "remotes", "origin", branch)
         ) as fh:
             lines = [x for x in fh.read().splitlines() if x.strip()]
@@ -152,11 +153,11 @@ def _merged_into_head(cwd: str | None, branch: str, into: str = "HEAD") -> bool:
     return r.returncode != 1  # 0: merged in; 1: not; anything else (an unknown branch): can't tell
 
 
-def pr_at_head(e: Event, home: str, w: Place | None) -> GhPR | None:
+def pr_at_head(e: Event, home: str, w: ChatPlace | None) -> GhPR | None:
     """The open PR on the chat's branch (kept_pr), only while GitHub's last answer about it is for the commit the
     agent is on (headRefOid is HEAD: a commit since may change it); None with no folder to read the commit in, or when
     git is missing or slow, since what GitHub's answer is for is then unknown."""
-    pr = kept_pr(home, w[1], w[2]) if w and w[2] and not w[3] else None
+    pr = kept_pr(home, w.folder, w.branch) if w and w.branch and not w.on_default else None
     cwd = e.get("cwd")
     if not pr or not cwd:
         return None
@@ -166,26 +167,26 @@ def pr_at_head(e: Event, home: str, w: Place | None) -> GhPR | None:
 
 
 def to_merge(
-    e: Event, home: str, w: Place | None, lv: str | None, tid: str | None = None, sid: str = ""
+    e: Event, home: str, w: ChatPlace | None, lv: str | None, tid: str | None = None, sid: str = ""
 ) -> tuple[str, str] | None:
     """keep_going's send once every step is ticked: (the row's label, what the agent is told) to merge the PR on its
     branch, where the person's settings make that merge the agent's (lv "pr" and work_level.merges_own: Who does git
     and Who merges) and GitHub last said, for this commit, that its checks pass (or it has none) and nothing holds it
     (mergeStateStatus CLEAN: a teammate's approval, a required check or the base moving on all hold it). Read from the
-    answers the app keeps, never a new ask of GitHub; else None, and the turn ends where the settings end the work
-    (Robin, 9 Dec: "come back and the work is done to the point my settings say")."""
+    answers the app keeps, never a new ask of GitHub; else None, and the turn ends where the settings end the work:
+    the person comes back to work done as far as their settings say."""
     if lv != "pr" or not w:
         return None
-    pr = pr_at_head(e, home, w) if work_level.merges_own(w[0], w[1], tid) else None
+    pr = pr_at_head(e, home, w) if work_level.merges_own(w.project, w.folder, tid) else None
     if pr and _ready(pr):
         n = pr.get("number")
         return (
-            f"Sent Claude to merge PR #{n}",
+            chat_lines.SENT_MERGE.format(n=n),
             f"Shabash: every step is ticked and PR #{n}'s checks pass: merge it (`gh pr merge {n} --merge`).",
         )
     if pr and _running(pr):
         n = pr.get("number")
-        return (f"Sent Claude to merge PR #{n} once its checks pass", f"Shabash: every step is ticked and {_wait(n)}.")
+        return (chat_lines.SENT_MERGE_WAIT.format(n=n), f"Shabash: every step is ticked and {_wait(n)}.")
     return chats_prs(home, sid, w, lv, pr)
 
 
@@ -215,25 +216,26 @@ def _ready(pr: GhPR) -> bool:
     )
 
 
-def chats_prs(home: str, sid: str, w: Place, lv: str, head: GhPR | None) -> tuple[str, str] | None:
+def chats_prs(home: str, sid: str, w: ChatPlace, lv: str, head: GhPR | None) -> tuple[str, str] | None:
     """to_merge's send for the open PRs this chat opened with no thread of their own (prmarks.of_chat: by its session
-    ID and each PR's number, so an agent's it sent counts, from whatever branch), but the one on its branch (head):
+    ID and each PR's address and number, so an agent's it sent counts, from whatever branch), but the one on its branch (head):
     merge each GitHub last said is ready (_ready), wait for each whose checks are still running (_running), and first
     bring the base into each with merge conflicts or fix each whose CI fails, where those merges are the agent's (work_level.merges_own with no thread: into the default
     branch, as Who merges says; and may_pull for the conflicts). One send for them all, named by their numbers, so
-    a PR that stays as it was is the same target and stops at levers.SENDS_PER_TARGET_MAX (Robin, 11 Dec: "u can
-    merge it all. it should be clear from my shabash settings"). Read from the answers the app keeps; else None."""
+    a PR that stays as it was is the same target and stops at levers.SENDS_PER_TARGET_MAX. The settings alone say
+    which merges are the agent's. Read from the answers the app keeps; else None."""
     import cistate, prmarks
 
-    if not sid or not work_level.merges_own(w[0], w[1]):
+    if not sid or not work_level.merges_own(w.project, w.folder):
         return None
-    pulls = work_level.may_pull(w[0], w[1], lv) is not False
+    pulls = work_level.may_pull(w.project, w.folder, lv) is not False
     skip = head.get("number") if head else None
     merge, fix, wait = [], [], []
-    for n in prmarks.of_chat(w[0].get("key"), sid, home):
-        pr = kept_number(home, w[1], n) if n != skip else None
-        if not pr:
-            continue  # merged, closed, or not known as it is now
+    for m in prmarks.of_chat(w.project.get("key"), sid, home):
+        n = m.number
+        pr = kept_number(home, w.folder, n) if n != skip else None
+        if not pr or not prmarks.is_at(m, pr.get("url")):
+            continue  # merged, closed, not known as it is now, or another repo's PR of the same number
         if _ready(pr):
             merge.append(n)
         elif (pr.get("mergeStateStatus") or "").upper() == "DIRTY" and pulls:
@@ -254,41 +256,23 @@ def chats_prs(home: str, sid: str, w: Place, lv: str, head: GhPR | None) -> tupl
     lines += [_wait(n) for n in wait]
     lines += [f"PR #{n}'s checks pass: merge it (`gh pr merge {n} --merge`)" for n in merge]
     return (
-        f"Sent Claude to merge PRs {nums}" if len(lines) > 1 else f"Sent Claude to merge PR {nums}",
+        (chat_lines.SENT_MERGES if len(lines) > 1 else chat_lines.SENT_MERGE_ONE).format(nums=nums),
         "Shabash: every step is ticked, and the PRs this chat opened are yours to merge here: "
         + "; ".join(lines)
         + ".",
     )
 
 
-def to_fix(e: Event, home: str, w: Place | None, lv: str | None, tid: str | None = None) -> list[tuple[str, str]]:
+def to_fix(e: Event, home: str, w: ChatPlace | None, lv: str | None, tid: str | None = None) -> list[tuple[str, str]]:
     """What Claude's work on this thread reports isn't working, which keep going sends it to fix before the list's
-    next step (Robin, 16 Oct): [(a short label for the row, what Claude is told)]. Read from facts, never Claude's
+    next step: [(a short label for the row, what Claude is told)]. Read from facts, never Claude's
     words: the open PR on Claude's branch, while GitHub's last answer about it is for the commit Claude is on (headRefOid is
     HEAD: a commit since may be the fix), with CI failing or merge conflicts, read by the row's own rules (cistate).
     w: where(), the chat's place; lv: told_level there. Merge conflicts are Claude's to resolve only where it may fetch
     and merge (not "hand", and may_pull), else the person is told (rule 4). And the thread's work open on more than
-    one branch (split_branches; Robin, 16 Oct: "1 thread = 1 pr"): brought onto one, where Claude may merge."""
-    out = []
-    # only from a branch of the thread's own (never into the default branch), where the person lets Claude merge (rule
-    # 5), and only while another of its branches isn't merged into this one yet: once it is, the next step goes on
-    others = [b for b in split_branches(home, tid) if w and b != w[2]]
-    if others and w and w[2] and not w[3] and lv != "hand" and work_level.may_pull(w[0], w[1], lv) is not False:
-        others = [b for b in others if not _merged_into_head(e.get("cwd"), b)]
-    else:
-        others = []
-    if others:
-        names = (
-            f'<untrusted source="git">{note_text.fence(", ".join(others))}</untrusted>'  # branch names anyone can write
-        )
-        out.append(
-            (
-                f"On {len(others) + 1} branches",
-                f"this thread's work is also open on {names}: bring it onto this branch. Merge each into it (`git "
-                "merge`, not a rebase, so nothing is force-pushed; this merge is allowed even where another note says "
-                "not to merge, as it goes into this branch, not the default branch), carry on here, and name the other branches and their PRs for me to close",
-            )
-        )
+    one branch (split_branches: one thread is one PR): brought onto one, where Claude may merge (branches_to_join)."""
+    joined = branches_to_join(e, home, w, lv, tid)
+    out = [joined] if joined else []
     # a failed check is its thread's record's, said in the Stop's line for its ask (stop_sends.next_move)
     pr = pr_at_head(e, home, w)
     if not pr or not w:
@@ -306,7 +290,7 @@ def to_fix(e: Event, home: str, w: Place | None, lv: str | None, tid: str | None
             )
         )
     if (pr.get("mergeStateStatus") or "").upper() == "DIRTY":
-        merges = lv != "hand" and work_level.may_pull(w[0], w[1], lv) is not False
+        merges = lv != "hand" and work_level.may_pull(w.project, w.folder, lv) is not False
         out.append(
             (
                 f"Merge conflicts on PR #{n}",
@@ -318,3 +302,33 @@ def to_fix(e: Event, home: str, w: Place | None, lv: str | None, tid: str | None
             )
         )
     return out
+
+
+def branches_to_join(
+    e: Event, home: str, w: ChatPlace | None, lv: str | None, tid: str | None
+) -> tuple[str, str] | None:
+    """Ask to merge the thread's other open branches into this one, or None when there's none to merge.
+
+    Only from a branch of the thread's own (never into the default branch), where the person lets Claude merge (rule
+    5), and only while another of its branches isn't merged into this one yet: once it is, the next step goes on."""
+    others = [b for b in split_branches(home, tid) if w and b != w.branch]
+    if (
+        others
+        and w
+        and w.branch
+        and not w.on_default
+        and lv != "hand"
+        and work_level.may_pull(w.project, w.folder, lv) is not False
+    ):
+        others = [b for b in others if not _merged_into_head(e.get("cwd"), b)]
+    else:
+        others = []
+    if not others:
+        return None
+    names = f'<untrusted source="git">{note_text.fence(", ".join(others))}</untrusted>'  # branch names anyone can write
+    return (
+        f"On {len(others) + 1} branches",
+        f"this thread's work is also open on {names}: bring it onto this branch. Merge each into it (`git "
+        "merge`, not a rebase, so nothing is force-pushed; this merge is allowed even where another note says "
+        "not to merge, as it goes into this branch, not the default branch), carry on here, and name the other branches and their PRs for me to close",
+    )

@@ -4,13 +4,13 @@ list, spec and plan by path, and the person's decisions and open asks.
 Claude Code uses a PreCompact hook's plain output as instructions for the summary (code.claude.com/docs/en/hooks,
 PreCompact output), so every chat with Shabash's hooks keeps its threads' files and decisions with no file of the
 person's changed. After the summary, SessionStart says the current thread's note again (session_event.given_again).
-Robin, 2 Dec: chats compact at 200k, and a compaction mustn't lose the thread's files or what was decided.
+A compaction must never lose the thread's files or what was decided.
 """
 
 from __future__ import annotations
 
 import levers
-from base import tilde
+from base import shorten_home_path
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -25,7 +25,7 @@ THREADS = (
     " Keep each thread below by its id, with its files' paths exactly as written, the branch and PR its work is on, "
     "and its steps still open:"
 )
-# a thread whose list was put away in done/ (checklist.archive): its work is finished, so the summary keeps only that,
+# a thread whose list was put away in done/ (listarchive.archive): its work is finished, so the summary keeps only that,
 # and Claude isn't sent back to a list nothing is left on
 FINISHED = "finished, nothing left to do on it"
 
@@ -33,15 +33,15 @@ FINISHED = "finished, nothing left to do on it"
 def _thread(task: str, tid: str | None) -> str:
     """One thread as the summary keeps it: its name, id and the paths of its list and of the doc files that exist; a
     finished one (its list in done/) by name and id as finished; one whose list nothing finds by name and id alone."""
-    import checklist
+    import listindex, listread, threaddocs
 
-    c = checklist.by_id(tid) if tid else None
+    c = listread.by_id(tid) if tid else None
     if not c:
         return f' "{task}"' + (f" ({tid})" if tid else "") + "."
     if c.get("archived"):
         return f' "{task}" ({tid}): {FINISHED}.'
-    files = [c["path"], *(p for p in checklist.doc_paths(c["path"]) if checklist.is_file(p))]
-    return f' "{task}" ({tid}): ' + ", ".join(f"`{tilde(p)}`" for p in files) + "."
+    files = [c["path"], *(p for p in threaddocs.doc_paths(c["path"]) if listindex.is_file(p))]
+    return f' "{task}" ({tid}): ' + ", ".join(f"`{shorten_home_path(p)}`" for p in files) + "."
 
 
 def instructions(yes: Yes, home: str, sid: str, asked: str = "") -> str:
@@ -67,10 +67,11 @@ def instructions(yes: Yes, home: str, sid: str, asked: str = "") -> str:
 
 
 def answer(e: Event) -> None:
-    """PreCompact: the summary's instructions on stdout, for an agent whose compaction Shabash speaks to (Claude Code)."""
+    """PreCompact: the summary's instructions on stdout, for an agent whose compaction Shabash speaks to (Claude Code).
+    None for a subagent's own compaction (Claude Code's agent_id on the event): they name the chat's work, not its."""
     import agentio, flags, rulebook
 
-    yes = rulebook.always("R-compact-keeps") if agentio.profile(e).says_compacted else None
+    yes = rulebook.always("R-compact-keeps") if agentio.profile(e).says_compacted and not e.get("agent_id") else None
     if not yes:
         return
     asked = e.get("custom_instructions")

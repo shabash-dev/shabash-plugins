@@ -17,7 +17,7 @@ import gates, kinds, own
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from records import MigrationRun
+    from records_carried import MigrationRun
 
 FILE = "migrations-applied.jsonl"  # where the hook writes them (migration_apply.record)
 KIND = "database migrations"  # the gate a migration file is (gates.GATE_DIRS)
@@ -26,7 +26,7 @@ STATES = kinds.MIGRATION_STATES  # a PR's migration, one of these
 NUMBER = re.compile(r"^(\d+)[_-]")
 
 
-def load(home: str) -> list[dict[str, object]]:
+def load_apply_records(home: str) -> list[dict[str, object]]:
     """Every record the hook wrote, oldest first. A line cut short or not a record is skipped: the others still count."""
     import base
 
@@ -37,7 +37,7 @@ def load(home: str) -> list[dict[str, object]]:
         return [d for d in base.json_records(fh) if isinstance(d.get("blobs"), dict) and isinstance(d.get("root"), str)]
 
 
-def state(path: str, blob: str | None, mine: Sequence[Mapping[str, object]]) -> MigrationRun:
+def find_migration_state(path: str, blob: str | None, mine: Sequence[Mapping[str, object]]) -> MigrationRun:
     """A PR's migration file at blob, against this repo's records (mine): {"state", and for applied or changed the
     record's "at", "commit", "cmd"}. applied: a record has this exact blob for this path (the latest such, so the
     line says the last time it ran); changed: records name the path, none with this blob (the latest one named);
@@ -46,8 +46,10 @@ def state(path: str, blob: str | None, mine: Sequence[Mapping[str, object]]) -> 
         return {"state": "unseen"}  # its file at the PR's head isn't here to compare (a head not fetched)
     import base
 
-    same = [r for r in mine if base.obj(r.get("blobs")).get(path) == blob]  # load kept only records with blobs
-    named = [r for r in mine if path in base.obj(r.get("blobs"))]
+    same = [
+        r for r in mine if base.ensure_object(r.get("blobs")).get(path) == blob
+    ]  # load kept only records with blobs
+    named = [r for r in mine if path in base.ensure_object(r.get("blobs"))]
     got = same or named
     if not got:
         return {"state": "unseen"}
@@ -61,7 +63,7 @@ def state(path: str, blob: str | None, mine: Sequence[Mapping[str, object]]) -> 
     }
 
 
-def number(path: str) -> tuple[str, str] | None:
+def find_migration_number(path: str) -> tuple[str, str] | None:
     """(the folder the migration's number is counted in, its number), or None for a file with no number: the
     first part under its migrations folder (supabase/migrations/053_x.sql: 053; prisma/migrations/2024…_init/
     migration.sql: 2024…)."""
@@ -73,10 +75,10 @@ def number(path: str) -> tuple[str, str] | None:
     return None
 
 
-def taken(path: str, base: list[str]) -> str | None:
+def find_taken_number(path: str, base: list[str]) -> str | None:
     """The file on the base branch (base: its paths under the same folder) that already has path's number, or None. Only
     where every entry in that folder is numbered: a folder of revision ids (alembic's hex) isn't counted by number."""
-    n = number(path)
+    n = find_migration_number(path)
     if not n:
         return None
     first = path[len(n[0]) + 1 :].split("/")[0]
@@ -90,7 +92,7 @@ def taken(path: str, base: list[str]) -> str | None:
 def next_free(path: str, names: list[str]) -> str | None:
     """The number one past the highest in path's migrations folder among names (its folder's entries on both
     branches), written as wide as path's own (053 -> 059), or None for a file with no number."""
-    n = number(path)
+    n = find_migration_number(path)
     if not n:
         return None
     tops = {x[len(n[0]) + 1 :].split("/")[0] for x in names if x.startswith(n[0] + "/")}

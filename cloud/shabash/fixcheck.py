@@ -1,5 +1,6 @@
-"""A fix that removes a problem's cause, not one that hides its symptom (the design_checks switch; Robin, 8 Oct;
-company/research/engineering-decisions-2026-10-08.md). Four moments, all instructions Claude reads, never a rule:
+"""Ask Claude for a fix that removes a problem's cause, not one that hides its symptom.
+
+Behind the design_checks switch. Four moments, all instructions Claude reads, never a rule:
 
   a prompt that reports something broken   the note asks for two steps first on the to-do list: the cause as seen,
                                            and what the fix changes and how it holds for people at ten times the scale
@@ -13,12 +14,11 @@ company/research/engineering-decisions-2026-10-08.md). Four moments, all instruc
   a list written, and each Stop             a "You:" step that only waits for the person to see, report or try
                                            something (a bug "next time it happens", "check it in the app") is sent
                                            back once, with what to do instead: look or test yourself, or make the
-                                           program record that path (Robin, 9 Oct)
+                                           program record that path
 
-On 8 Oct All threads froze: a read that never answered left the page's "a read is out" flag on, and every check
-skipped. The first fix called the read off after a time limit (13b95c0); the cause was slow GitHub work sharing one
-read and one flag with fast local changes (7dee498). Asking a model to do better barely changes it (METR, June 2025);
-a check at a set moment does, so this asks at set moments and stays quiet otherwise.
+A time limit on a read that never answers hides the cause, which may be slow work sharing one read and one flag with
+fast work. Asking a model to do better barely changes it (METR, June 2025); a check at a set moment does, so this asks
+at set moments and stays quiet otherwise.
 
 Hook-only: imports nothing outside the standard library but the modules the hooks carry (flags, levers, checklist)."""
 
@@ -36,14 +36,14 @@ if TYPE_CHECKING:
     from session_types import Event
     from rulebook import Said, Yes  # a note's words and their rule, and that the rule is on
 
-    from records import ListFile
+    from records_carried import ListFile
 
 # the two steps' openings, as the note asks Claude to write them and as the tick check finds them
 CAUSE_STEP = "Cause, seen in:"
 FIX_STEP = "The fix removes the cause:"
-CAUSE_LINE = "Cause:"  # the line under the ticked cause step that says what it was (checklist.step_line)
-# the uses a fix is tested against, for any project (Robin, 8 Oct: "don't overfit to my data"): the conditions that
-# turned 8 Oct's freeze from rare to certain, said the way they apply to any code
+CAUSE_LINE = "Cause:"  # the line under the ticked cause step that says what it was (checklist_text.step_line)
+# the uses a fix is tested against, for any project and never one person's data: the conditions that turn a rare
+# failure into a certain one, said the way they apply to any code
 SCALE_CASES = "ten times the data, users or files, a slow or failing network, a run of hours, and several processes or agents at once"
 
 # a message that reports something broken: what people write when a thing misbehaves, not when they ask for new work
@@ -54,8 +54,8 @@ BROKEN = re.compile(
     r"not (working|loading|showing|updating|closing|saving)|never (shows?|loads?|appears?|answers?|closes?|updates?|"
     r"finish\w*|ends?)|stopped (working|showing|loading)|error|errors|fails?|failing|failed|"
     r"why (did|does|is|isn't|doesn't) (it|this|that)|still (shows?|says?|sees?|see|gets?|can)|"
-    # how people report a fault without those words (eval, 9 Oct: half the harder cases' reports missed the list
-    # above): too slow, wrong, missing, twice, stale, a complaint
+    # how people report a fault without those words, which the list above misses: too slow, wrong, missing, twice,
+    # stale, a complaint
     r"slow\w*|takes? (forever|ages|too long)|times? out|timed out|timeouts|wrong|incorrect|missing|"
     r"duplicat\w*|twice|(two|three) times|stale|spamm\w*|complain\w*|strange|weird|can't be right|"
     r"keeps? (getting|showing|failing|saying)|never (arrived|received|got|came|sent)|went quiet|unhappy)\b",
@@ -64,8 +64,8 @@ BROKEN = re.compile(
 
 
 # text Claude Code hands on as a prompt that the person didn't type: another session's report (as the hook gets it,
-# `<agent-message from=…>`, and as the chat shows it), a background job's notice, a skill's body (13 Nov: an agent's
-# hand-back was read as a bug report, and every job's "completed (exit code 0)" as the person saying it's done)
+# `<agent-message from=…>`, and as the chat shows it), a background job's notice, a skill's body: otherwise an agent's
+# hand-back reads as a bug report, and a job's "completed (exit code 0)" as the person saying it's done
 NOT_TYPED = (
     "Another Claude session sent a message",
     "<agent-message",
@@ -208,7 +208,7 @@ def _read(path: str) -> list[str]:
 
 
 # a chat's marks of one kind: <kind>/<session>.jsonl, a line with all of them for each change (change); the file
-# <kind>/<session> holds the marks an older Shabash wrote whole (until 9 Dec), read until the log's first change
+# <kind>/<session> holds the marks an older Shabash wrote whole, read until the log's first change
 LOG = ".jsonl"
 
 
@@ -229,7 +229,7 @@ def once(home: str, kind: str, sid: str, key: str) -> bool:
 
 def change(home: str, kind: str, sid: str, made: Callable[[list[str]], list[str]]) -> bool:
     """This session's marks of this kind made into what made gives for them, and whether that changed any. The change
-    is one line at the end of the session's log (base.append: no hook waits for another, so one that hangs holds up
+    is one line at the end of the session's log (base.append_log_bytes: no hook waits for another, so one that hangs holds up
     none) with all the marks after it and the hash of the log it was made from, as git updates a ref only from the
     value it names (git update-ref <new> <old>). A line that lands after one it didn't read counts for nothing
     (_replayed), and its change is made again from the marks as they are then: made always gives for the marks as
@@ -243,11 +243,11 @@ def change(home: str, kind: str, sid: str, made: Callable[[list[str]], list[str]
         now = list(dict.fromkeys(made(was)))
         if now == was:
             return False  # the usual case: nothing to write
-        seen = base.append(p + LOG, json.dumps({"after": after, "set": now}).encode() + b"\n", seen=True)
+        seen = base.append_log_bytes(p + LOG, json.dumps({"after": after, "set": now}).encode() + b"\n", seen=True)
         if _replayed(p, seen)[1]:
             break
     if len(seen) > levers.MARKS_LOG_BYTES_MAX:  # one line for the log, made from the log it replaces
-        base.cut(p + LOG, lambda raw: json.dumps({"set": _replayed(p, raw)[0]}).encode() + b"\n")
+        base.trim_log(p + LOG, lambda raw: json.dumps({"set": _replayed(p, raw)[0]}).encode() + b"\n")
     return True
 
 
@@ -256,13 +256,13 @@ def _log(p: str) -> bytes:
         with own.open_bytes(p + LOG) as fh:
             return fh.read()
     except FileNotFoundError:
-        return b""  # nothing changed in this session since 9 Dec
+        return b""  # nothing changed in this session since marks became a log
 
 
 def _replayed(p: str, log: bytes) -> tuple[list[str], bool, str]:
     """The marks after log's whole lines, whether its last line counted, and the hash its next line is made after. A
     change counts when it was made from the log as it is before it (after), or by a cut, which reads the whole log
-    (base.cut): one made from marks another changed meanwhile counts for nothing, in this file or one a cut made. A
+    (base.trim_log): one made from marks another changed meanwhile counts for nothing, in this file or one a cut made. A
     cut's mark is no part of the log (base.log_lines): the cut reads past it and takes it out. Until a change counts,
     the marks are the ones an older Shabash wrote (p)."""
     import hashlib
@@ -273,13 +273,13 @@ def _replayed(p: str, log: bytes) -> tuple[list[str], bool, str]:
         op = base.json_object(line)
         counted = op is not None and op.get("after", h.hexdigest()) == h.hexdigest()
         if op is not None and counted:
-            out = base.texts(op.get("set"))
+            out = base.filter_texts(op.get("set"))
         h.update(line)
     if out is None:
         try:
             out = [k for k in dict.fromkeys(_read(p)) if k]
         except FileNotFoundError:
-            out = []  # a session started since 9 Dec, or with nothing of this kind said yet
+            out = []  # a session started since marks became a log, or with nothing of this kind said yet
     return out, counted, h.hexdigest()
 
 
@@ -298,12 +298,12 @@ def tool_input(e: Event) -> dict[str, object]:
 
 def still_open(c: ListFile | None) -> str:
     """What a hold waiting for the thread's list to be finished tells its agent: what's still open
-    (checklist.left_said, by the steps' flags: Shabash's own steps never hold it), then the asks taken off without a
+    (listprogress.left_said, by the steps' flags: Shabash's own steps never hold it), then the asks taken off without a
     tick, each by its ID (chat_branch.dropped_line), and that the person's `Test (you):` checks hold nothing. "" when
     nothing is."""
-    import chat_branch, checklist
+    import chat_branch, listprogress
 
-    shown = checklist.left_said({**c, "dropped": []} if c else None)  # the dropped ones are said apart, by their IDs
+    shown = listprogress.left_said({**c, "dropped": []} if c else None)  # the dropped ones are said apart, by their IDs
     gone = chat_branch.dropped_line(c) if c else ""
     if not shown and not gone:
         return ""
@@ -334,8 +334,9 @@ def waits(e: Event) -> str | None:
 
 
 def wait_note(yes: Yes) -> Said:
-    """What Claude is told when it starts a wait (9 Oct: a wait for "no sort running" grepped `ps` for a word in its
-    own command line, so it found itself and waited until Robin asked)."""
+    """What Claude is told when it starts a wait.
+
+    A check that can't pass waits forever without a word, such as a `ps | grep` that finds its own command line."""
     return yes.tell(
         (
             "Shabash: this waits in the background until something is true. Run its check once now, on its own, and say "

@@ -27,15 +27,8 @@ way. Every look and read is recorded as git's (reads.py), under the caller's why
 from __future__ import annotations
 
 import os, re
-from typing import Callable
+from typing import Callable, NamedTuple
 import reads
-
-TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing; mypy reads it as True
-if TYPE_CHECKING:
-    from typing import Optional, Tuple
-
-    # the work tree's top, this checkout's git folder, the repo's shared one, the branch (None: detached); real paths
-    Place = Tuple[str, str, str, Optional[str]]
 
 _HEAD_REF = "ref: refs/heads/"
 _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -43,7 +36,18 @@ _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _KNOWN = {"objectformat", "worktreeconfig", "noop", "preciousobjects", "partialclone", "relativeworktrees"}
 
 
-def find(folder: str | None, why: str | None) -> Place | None:
+class GitCheckout(NamedTuple):
+    """A checkout as find reads it, every path real.
+
+    Still a tuple, so `top, _, _, branch = found` unpacks it."""
+
+    top: str  # the work tree's top
+    git_dir: str  # this checkout's git folder
+    common_dir: str  # the repo's shared git folder (git_dir itself outside a worktree)
+    branch: str | None  # None: detached
+
+
+def find(folder: str | None, why: str | None) -> GitCheckout | None:
     """The checkout `folder` is in, as `git rev-parse --show-toplevel --git-common-dir --abbrev-ref HEAD` would say it,
     or None when git's files don't settle it the way git would (the module's docstring lists those): ask git then."""
     dirs = _repo(folder, why)
@@ -51,7 +55,7 @@ def find(folder: str | None, why: str | None) -> Place | None:
         return None
     top, gitdir, common = dirs
     head = _head(gitdir, common, why)
-    return (top, gitdir, common, head[0]) if head else None
+    return GitCheckout(top, gitdir, common, head[0]) if head else None
 
 
 def has_ref(folder: str | None, ref: str, why: str | None) -> bool | None:
@@ -80,7 +84,7 @@ _REF_BAD_CHARS = frozenset(" ~^:?*[\\\x7f")
 def head_branch(gitdir: str, why: str | None) -> tuple[str | None] | None:
     """(the branch the checkout's HEAD names, or None when it's detached at a commit), from its own HEAD file alone, or
     None when that file doesn't say it plainly (gone, a link, another shape): one small read, without find's checks of
-    the repo's refs and settings, for a caller that only needs the ref file HEAD points at (gitstate._shared_files)."""
+    the repo's refs and settings, for a caller that only needs the ref file HEAD points at (gitstatus._shared_files)."""
     if reads.at(gitdir, why).islink("HEAD"):
         return None
     head = (_text(gitdir, "HEAD", why) or "").strip()

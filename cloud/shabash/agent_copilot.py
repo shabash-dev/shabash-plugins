@@ -2,18 +2,17 @@
 typed, the files of its own in a repo, and what its hooks can and can't do.
 
 Plain data for agents.Profile (its fields documented there), made into a profile by agents.py, like every agent_*.py:
-it imports only agent_claude's shared pieces (Claude Code's event names, tool matchers and fields) and agent_codex's
-(a hooks file of its own in Claude's shapes), and plugin/hooks/ holds a copy the hooks read (mac/build.sh).
+it imports only agent_shared's pieces (Claude Code's event names, tool matchers and fields, and a hooks file of its
+own in Claude's shapes), and plugin/hooks/ holds a copy the hooks read (mac/build.sh).
 """
 
 from __future__ import annotations
 
-import agent_claude  # Claude Code's event names: Copilot runs a hook under one on its own matching event
-import agent_codex  # what an agent with its own Claude-shaped hooks file is: Copilot is the same
+import agent_shared  # Claude Code's event names, and a Claude-shaped hooks file of its own: Copilot's are the same
 
 # whether the shell step a hook event reports passed: never said, as Codex's, so no check's result is recorded from
 # Copilot (check_runs), and it has no entry for a failed step (agent_claude.FAILED_STEP)
-ran = agent_codex.ran
+read_step_result = agent_shared.never_said
 
 # Copilot's own tool names, each as Claude Code's: a hook under a Claude Code event name is matched and given the
 # tool by Claude's names (`copilot help config`, "Claude Code plugins, skills, hooks and settings"), and this maps any
@@ -51,13 +50,13 @@ PROFILE: dict[str, object] = dict(
     get_from="github.com/github/copilot-cli",
     install_cmd="npm install -g @github/copilot",
     install="Install Copilot CLI from github.com/github/copilot-cli",
-    **agent_codex.TERMINAL_ONLY,
+    **agent_shared.TERMINAL_ONLY,
     procs=("copilot",),
     # one prompt with nobody at the keyboard; a tool it would ask for is refused, not run
     headless=("copilot", "--no-color", "-p"),
     # its prompt hook's answer is dropped (a hooks file's userPromptSubmitted: cli-hooks-reference), and its
     # Notification hooks aren't among the events given Claude's input (CLAUDE_NAMED)
-    **agent_codex.WATCHED_PROMPT_HOOKS,
+    **agent_shared.WATCHED_PROMPT_HOOKS,
     # its own MCP servers' file, where the helper can go later (`copilot mcp add`)
     helper_file="~/.copilot/mcp-config.json",
     typed_from_hooks=True,
@@ -76,28 +75,32 @@ PROFILE: dict[str, object] = dict(
     shows_line=False,
     says_compacted=False,
     reader="copilot",
+    runs_checkout_guard=False,
     checks_unread=None,
     settings_files=("settings.json",),
     # Claude Code's shapes: with Claude's event names its input carries Claude's field names, and nothing of its own
     # tells its events apart, so Shabash's entries carry --copilot (agentio.agent_of)
-    **{**agent_claude.HOOK_SHAPES, "hook_tools": TOOLS},
+    **{**agent_shared.HOOK_SHAPES, "hook_tools": TOOLS},
     # no hook for an agent it sends starting or ending, the reviewer or the plan reader: only CLAUDE_NAMED come in
     # Claude's shape
-    hook_fallback=agent_claude.NO_AGENTS,
+    hook_fallback=agent_shared.NO_AGENTS,
     blocked_says=None,
-    hook_entries={k: v for k, v in agent_claude.HOOK_ENTRIES.items() if k in CLAUDE_NAMED},
+    hook_entries={k: v for k, v in agent_shared.CLAUDE_ENTRIES.items() if k in CLAUDE_NAMED},
     row_link=False,
     commands_copied=False,
     commands_record="commands_copilot",
     resume_args=("--resume", "{}"),
+    resume_mark=None,
     start_session_flag="--session-id",
     missing_says=(
         "This work was done in Copilot CLI, but Shabash can't find the copilot command. Install Copilot CLI "
-        "(npm install -g @github/copilot), or paste the path of copilot into Settings → Advanced → Programs, then "
+        "(npm install -g @github/copilot), or paste the path of copilot into Settings → Advanced → Command-line tools, then "
         "try again."
     ),
     missing_title="Shabash can't find Copilot CLI",
     missing_command="which copilot",
     # its built-in explore and general-purpose agents (`copilot help commands`: /agent)
     subagent_lookups="send broad searches to the explore agent and screenshot checks to the general-purpose agent; ",
+    # its own refusal keys are read at the top too (cli-hooks-reference)
+    **{**agent_shared.NO_CLAUDE_EXTRAS, "deny_fields": ("permissionDecision", "deny", "permissionDecisionReason")},
 )

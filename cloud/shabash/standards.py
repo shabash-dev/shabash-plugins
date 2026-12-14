@@ -1,20 +1,18 @@
-"""The engineering standards Shabash hands Claude, each with an id (the design_checks switch; Robin, 13 Oct: "making
-the agent actually read the stuff and use it while working is crucial"). A rule in a file Claude is only pointed at
-went unread: on 12 Oct a thread id was built from a slug of a name the day after "Match by ID, never by a guess" was
-written down, and nothing checked it. So:
+"""The engineering standards Shabash hands Claude, each with an id (the design_checks switch). A rule in a file Claude is
+only pointed at goes unread, and nothing checks it was followed. So:
 
   a recorded thread             Claude saves its plan first, naming the rules it read by id in save_plan's
                                 `standards` (threadrecord.PLAN_NEEDS); a cloud session's plan names them on its
                                 first line (`Standards read:`, DOC_READ; DOCS_SHAPE)
-  lists from before 15 Oct      their last step, `Stopped everything I started`, names the jobs Shabash still sees
+  lists in the older format     their last step, `Stopped everything I started`, names the jobs Shabash still sees
                                 (end_ticked)
 
 The guide is standards/*.md (a first page every task reads and parts read when a task touches them), carried as
 standards_text.py and written into the checklists folder, which Claude can already read (the checklist-folder
 permission), whenever a page changes. Imports only the standard library, base, own, flags, reads and standards_text.
 
-A team's own pages replace Shabash's of the same name, and a team's own first page the whole guide (Robin, 26 Oct,
-option B: teams review and revise the defaults): the ones in its setup repo's `.shabash/team/guide/` (teamsetup.py;
+A team's own pages replace Shabash's of the same name, and a team's own first page the whole guide, so a
+team can review and revise the defaults: the ones in its setup repo's `.shabash/team/guide/` (teamsetup.py;
 shabash.config.json → team_setup, a folder the person ticked), else, for a person with no team setup, their own in
 `~/.shabash/checklists/_guide/own/` (overlay). The guide written is
 Shabash's pages with those in their place, and the rule checks use the rules of the pages written (rules, named), so a
@@ -23,12 +21,14 @@ team page with rules of its own is checked by its own words, and one with no rul
 from __future__ import annotations
 
 import os, re
-from base import GUIDE_PAGES, tilde  # where the guide is written in the data folder; a path as Shabash shows one
+
+# where the guide is written in the data folder; a path as Shabash shows one
+from base import GUIDE_PAGES, shorten_home_path
 from base import log_failure  # a failure a step carries on past, in errors.log
 
 import own
 
-END_STEP = "Stopped everything I started"  # the last step of lists from before 15 Oct (E10)
+END_STEP = "Stopped everything I started"  # the last step of lists in the older format (E10)
 ID = re.compile(r"\bE(\d{1,2})\b")
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -40,8 +40,8 @@ if TYPE_CHECKING:
 from standards_text import BRIEF, PAGES
 
 # a rule as the pages define it: "- **E12 (P1). One change, one purpose.** What it asks.", its level from the rulebook
-# (tools/gen_standards.py), or with none on a page a team saved. Its head is read by pattern, its words by rule_lines
-# (26 Oct: one pattern for the line tried the spaces after the id again from each of them)
+# (tools/gen_standards.py), or with none on a page a team saved. Its head is read by pattern, its words by rule_lines:
+# one pattern for the whole line backtracks over the spaces after the id from each of them
 RULE_HEAD = re.compile(r"^[^\S\n]*[-*]\s+\*\*(E\d{1,2})(?: \(P[012]\))?\.(?=\s)", re.M)
 
 
@@ -85,7 +85,7 @@ def rule_lines(text: str) -> Iterator[tuple[str, str, str]]:
 # ~/.shabash/checklists/_guide/own/<page>.md
 GUIDE = os.path.join(*GUIDE_PAGES[:2], "own")
 # beside them, what own_copy wrote into each ({page: Shabash's text}): a page still
-# as written is Shabash's, not the person's, so Shabash's later changes to it still reach them (Robin, 11 Nov)
+# as written is Shabash's, not the person's, so Shabash's later changes to it still reach them
 COPIED = ".copied.json"
 _COPY_LOCK = __import__("threading").Lock()
 TEAM_GUIDE = os.path.join(".shabash", "team", "guide")  # a team's, in its setup repo (teamsetup.TEAM)
@@ -217,11 +217,11 @@ PART = re.compile(r"(?<![\w-])([a-z][a-z0-9_-]*\.md)\b")  # a part's file name i
 # step's tests, base.tests_way; the copy brief and plan format the Docs page shows first, docs.md)
 NAMED_BY_PATH = ("review.md", "tests.md", "git.md", "docs.md")  # git.md: its top (GIT_SHAPE) is never left out
 # the top of git.md, above Shabash's style lines or a team's or person's own: route tasks by independence and dependency;
-# the merge method isn't in it until a squash-merged thread is seen to land (thread 80cc89d8d4f36db6)
+# the merge method isn't in it until a squash-merged thread is seen to land
 GIT_SHAPE = (
     "# Git\n\nShabash builds your threads from these, whatever the rest of this page says:\n"
     "- Choose each task's PR route by scope: independent work can go to the default branch; coordinated work stays on the chat's feature branch.\n"
-    "- How far your agent takes git (merges, a PR left for review, a push, a commit or none) is set on Repos → Workflow: Your agent may, under Push, and Merged by, under Merge.\n\n"
+    "- How far your agent takes git (merges, a PR left for review, a push, a commit or none) is set on Workflow: Your agent may, under Push, and Who merges, under Merge.\n\n"
 )
 
 
@@ -229,8 +229,7 @@ def pages(data: str | None = None) -> dict[str, str]:
     """The guide's pages as Claude is given them, the first page first: Shabash's, with the team's or the person's in
     their place (overlay). A team's own first page (index.md) makes the guide theirs: its table is what points Claude
     at parts, so of Shabash's parts only those it names by file name are written, and checked by their rule ids, with
-    the pages a step names by path (NAMED_BY_PATH). 26 Oct: a page Combine both wrote pointed at speed.md, which wasn't
-    written, and /pr's reviewer was sent to a review.md that wasn't there."""
+    the pages a step names by path (NAMED_BY_PATH), so no page written points at a part that isn't there."""
     return _pages(overlay(data))
 
 
@@ -280,7 +279,7 @@ def guide_dir(root: str) -> str:
 def guide(root: str) -> str:
     """The first page's path in the checklists folder (root): every page (pages(): Shabash's, or a team's in its place)
     written to _guide/standards/ when it's missing or changed, so the first page's table points at parts that are
-    there; a page no longer among them (a team's extra part, taken out) is removed. The single file of before 15 Oct
+    there; a page no longer among them (a team's extra part, taken out) is removed. The older single file
     (_guide/standards.md) is removed, so Claude never reads its older rules."""
     d = guide_dir(root)
     try:
@@ -301,7 +300,7 @@ def guide(root: str) -> str:
 
 def shown(p: str) -> str:
     """A path as Claude reads it in a step: the home folder as ~."""
-    return tilde(p)
+    return shorten_home_path(p)
 
 
 def is_end(t: object) -> bool:
@@ -363,14 +362,14 @@ def texts(ids: list[str], known: dict[str, tuple[str, str]]) -> str:
 
 
 DOC_READ = "Standards read:"  # the doc's line naming the standards its plan used, by id
-# what a plan's Design part says it chose, one line per way not chosen (Robin, 5 Nov; checklist.design_choice reads them)
+# what a plan's Design part says it chose, one line per way not chosen (threaddocs.design_choice reads them)
 CHOICE_LINES = (
     "a line `Picked: <the way, and why, in one short sentence>`, naming the research it follows or why it departs "
     "from it, and, for each way you didn't pick, a line "
     "`Turned down: <the way> — <why not>`, each naming the way in the product's words, not by a letter or a code name"
 )
-# what a plan's Research part holds, written before its Design (Robin, 30 Nov: "always research best practices online
-# for the type of problem we're solving", then plan from it): said in the plan guide, standards/docs.md, in these words
+# what a plan's Research part holds, written before its Design: best practice for the kind of problem, researched
+# online, then the plan made from it; said in the plan guide, standards/docs.md, in these words
 RESEARCH_LINES = (
     "first the questions the design can't settle from the code or from what you already know (an unfamiliar library or "
     "API, a standard the work must follow, a problem others have solved, anything that may have changed since you were "
@@ -379,14 +378,13 @@ RESEARCH_LINES = (
     "know), write one line `None: <why>`. When you can't search the web, say so on the line and work from what you "
     "know"
 )
-# what a plan's Design part says it costs and builds on (Robin, 20 Nov: quality by default; checklist.COST and
-# REUSES read them)
+# what a plan's Design part says it costs and builds on (threaddocs.COST and REUSES read them)
 DESIGN_LINES = (
     "a line `Cost: <each loop, lookup or call it adds, and its time at ten times the data>` and a line `Reuses: <the "
     "helpers and parts it builds on, by name, in backticks>`, and for a screen a line `Pattern: <how GitHub, Linear or "
     "macOS show the same thing>`"
 )
-# what a plan's Review Focus part holds (Robin, 22 Nov, from Superpowers' writing-plans; checklist.has_focus reads it):
+# what a plan's Review Focus part holds (threaddocs.has_focus reads it):
 # said in the plan guide, standards/docs.md, in these words
 FOCUS_LINES = (
     "one line each for the inputs or failures that no test covers yet and that are most likely to break the work for "
@@ -394,9 +392,9 @@ FOCUS_LINES = (
     "most likely first and at most five, each naming the case and what a person would expect, and a `Test:` line for "
     "each, under the to-do step whose code it covers; when there are none, one line saying so and why"
 )
-# how Claude marks a check it ran, where the check is written, the one form checklist.TEST_LINE reads and the drawer's
-# Testing tab shows (Robin, 6 Nov: of 354 merged threads' 963 checks Claude ran, 64 were marked, since only /test and
-# a button since removed asked for the mark): every note that has Claude run a thread's checks says it
+# how Claude marks a check it ran, where the check is written, the one form checklist_text.TEST_LINE reads and the drawer's
+# Testing tab shows: a check is marked only when the note asking for it says how, so every note that has Claude run a
+# thread's checks says it
 MARK_RUN = (
     "When you run a `Test:` line's check, rewrite that line where it is: `Test passed: <its words> · by Claude`, or "
     "`Test failed: <its words> · Problem: <what you saw> · by Claude`."
@@ -411,24 +409,25 @@ def doc_named(text: object, known: dict[str, tuple[str, str]] | None = None) -> 
     return []
 
 
-# Robin, 12 Nov: the checklist and plan format is a guide page a team or person can change (docs.md); these are the
-# parts Shabash's checks read, which an own page always gets at its top, as git.md keeps GIT_SHAPE. Robin, 3 Dec: the
+# the checklist and plan format is a guide page a team or person can change (docs.md); these are the
+# parts Shabash's checks read, which an own page always gets at its top, as git.md keeps GIT_SHAPE. The
 # checklist is the spec, so a thread has no spec file, and the plan names each step by its number. A cloud session is
 # asked for its plan in these words (cloud/cloud_hook.mjs); a chat on the Mac plans through save_plan's fields
 DOCS_SHAPE = (
     "Shabash reads these parts of the checklist and plan, whatever the rest of this says:\n"
-    "- The checklist is the spec; there is no spec file. `(S<n>)` ends each step but `You:` questions, where n is its "
-    "place on the list. Each step's checks are its sub-items: its `Test: …` and `Test (you): …` lines, indented under it.\n"
+    "- The checklist is the product spec; there is no spec file. Under its `# ` name, before the steps: `Problem: …`, "
+    "`Success: …` and a `Non-goal: …` line for each thing it leaves out. `(S<n>)` ends each step but `You:` questions, "
+    "where n is its place on the list. Each step's checks are its sub-items: its `Test: …` and `Test (you): …` lines, "
+    "indented under it.\n"
     f"- The plan: its first line `{DOC_READ} <the ids of the rules you used>`; `## Research`, written before you design anything: "
     f"{RESEARCH_LINES}; `## Design`, built from that research, with {CHOICE_LINES}; "
-    f"{DESIGN_LINES}; `## Review Focus` with {FOCUS_LINES}; each "
-    "build step as `## P<n>. <how it's built> (<the S ids of the steps it serves>)` with `- [ ]` boxes. "
+    f"{DESIGN_LINES}; `## Review Focus` with {FOCUS_LINES}; no build steps. "
     f"{MARK_RUN}\n\n"
 )
 
 
 def brief(*keys: str) -> str:
     """The copy brief (docs.md's Copy brief, standards_text.BRIEF) for a place that writes these kinds of line: its
-    shared base (who reads it, voice, what never goes in), then each key's part, in the order given. Robin, 3 Dec: one
+    shared base (who reads it, voice, what never goes in), then each key's part, in the order given: one
     source, each place given the base and only the parts it writes."""
     return " ".join([BRIEF["base"]] + [BRIEF[k] for k in keys])

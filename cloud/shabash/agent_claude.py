@@ -1,13 +1,15 @@
 """Claude Code, as Shabash knows it: its folder, its hooks and settings files, its program and Mac app, how its commands
 are typed, the files of its own in a repo, and what its hooks can and can't do.
 
-Plain data, the fields agents.Profile lists and documents, read by agents.py, which makes its profile. Nothing imported:
-the hooks and the PR receipt carry a copy (plugin/hooks/agent_claude.py, plugin/scripts/agent_claude.py, mac/build.sh)
-and import it on every prompt. A new agent is one more file like this, its id in kinds.AGENTS and its file in agents.py.
+Plain data, the fields agents.Profile lists and documents, read by agents.py, which makes its profile. It imports only
+kinds and agent_shared, which holds the pieces other agents share with it: the hooks and the PR receipt carry a copy
+(plugin/hooks/agent_claude.py, plugin/scripts/agent_claude.py, mac/build.sh) and import it on every prompt. A new agent
+is one more file like this, its id in kinds.AGENTS and its file in agents.py.
 """
 
 from __future__ import annotations
 
+import agent_shared  # the hook shapes, entries and commands other agents share with Claude Code
 import kinds  # the places an agent runs (kinds.RUNS_IN): Claude Code runs in all of them
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
@@ -15,9 +17,9 @@ if TYPE_CHECKING:
     from typing import Mapping
 
 
-def ran(e: Mapping[str, object]) -> bool | None:
+def read_step_result(e: Mapping[str, object]) -> bool | None:
     """Whether the shell step this hook event reports passed: True, False, or None when the event doesn't say. Seen
-    on 2026-11-27 with Claude Code 2.1.332 (tools/hook_probe.py; docs/SETTINGS.md §4.9): PostToolUseFailure comes after a
+    with Claude Code 2.1.332 (tools/hook_probe.py; docs/SETTINGS.md §4.9): PostToolUseFailure comes after a
     step that exited non-zero, its `error` starting `Exit code`, and PostToolUse after one that exited 0, but also
     after a non-zero exit Claude Code reads as no error (`diff` of two files that differ, `grep` with no match: its
     tool_response then has `returnCodeInterpretation`) and after a step sent to the background, by the agent or by
@@ -34,8 +36,8 @@ def ran(e: Mapping[str, object]) -> bool | None:
     return False if failed and str(e.get("error") or "").startswith("Exit code") else None
 
 
-def unsaid(e: Mapping[str, object]) -> str | None:
-    """Why ran says nothing of a step, when the agent can do something about it (one of check_runs.WHY's names):
+def find_unsaid_reason(e: Mapping[str, object]) -> str | None:
+    """Why read_step_result says nothing of a step, when the agent can do something about it (one of check_runs.WHY's names):
     `background` for a step that hadn't finished, `unsaid` for one Claude Code gave no exit code for; None for an
     interrupt and anything else."""
     out, inp = e.get("tool_response"), e.get("tool_input")
@@ -46,70 +48,9 @@ def unsaid(e: Mapping[str, object]) -> str | None:
     return "unsaid" if "returnCodeInterpretation" in out else None
 
 
-# how its commands are typed, named and filed: /test, or /thread-test when the person has a /test of their own, one
-# Markdown file each; Cursor's are the same (agents.py)
-COMMANDS: dict[str, object] = dict(
-    typed="/",
-    command_names=("{}", "thread-{}"),
-    command_word="command",
-    command_files=("{}.md",),
-    old_commands=(),
-)
-
-# what its hooks send: Claude Code's own event and tool names, with no field of their own to tell them apart; Codex's
-# are the same (learn.chatgpt.com/docs/hooks)
-HOOK_SHAPES: dict[str, object] = dict(
-    version_field=None,
-    hook_events={},
-    hook_tools={},
-    hook_fields={},
-    shell_events=(),
-    hook_when={},
-    hook_what={},  # hooks.WHAT and NOTE say its entries, in its own name (hooks.said_by)
-    hook_note={},
-)
-
-# where an agent's hooks hear no agent the chat sends, so none is told anything at its start or stop, and it runs
-# neither of Shabash's agents, the PR reviewer and the plan reader (agents.py's hook_fallback): Codex's and Cursor's
-NO_AGENTS: dict[str, str | None] = {"SubagentStart": None, "SubagentStop": None, "reviewer": None, "reader": None}
-
-# its hooks' entries for a chat ending, a message sent and a turn ending, which Codex's events share by name
-CHAT_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
-    "SessionEnd": [(None, "session_end.py")],
-    "UserPromptSubmit": [(None, "session_event.py")],
-    "Stop": [(None, "session_event.py")],
-}
-
-# every hook entry: the session ending, what a session is doing (working, waiting for you), and the PR receipt after
-# Claude opens a PR or pushes to one. Grok Build's Claude-shaped hooks run the same ones (agent_grok.py)
-HOOK_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
-    **CHAT_ENTRIES,
-    # an agent Claude sent starts or finishes: its work goes onto its thread's branch (agentwork.py)
-    "SubagentStart": [(None, "session_event.py")],
-    "SubagentStop": [(None, "session_event.py")],
-    "Notification": [(None, "session_event.py")],
-    "PostToolUse": [
-        ("Bash|mcp__github__create_pull_request", "pr_receipt.py"),
-        ("*", "session_event.py"),
-    ],
-    # a Cursor chat starting (Cursor runs these hooks too, as its own events); and a Claude chat Claude Code
-    # compacted, resumed or cleared, whose thread's rules go to Claude again (session_event.given_again)
-    "SessionStart": [(None, "session_event.py")],
-    # Claude Code about to compact the chat: what its summary keeps, each thread's list, spec and plan and the person's
-    # decisions (compact_note)
-    "PreCompact": [(None, "session_event.py")],
-    # the steps Shabash holds: a merge before its checks, a commit on another thread's branch (before_tool.py)
-    # and a chat Shabash opened reading Claude Code's settings files (chatlock.py)
-    "PreToolUse": [
-        (
-            "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*merge_pull_request|mcp__t3-code__pull_request_(create|update|merge)",
-            "before_tool.py",
-        )
-    ],
-}
 # a shell step that failed: whether a check the agent marked for its thread failed (check_runs.py). Not in
-# HOOK_ENTRIES, which Grok Build shares: its hooks aren't seen to say how a step went (tells_passed). Cursor's is its
-# own postToolUseFailure entry (agent_cursor.py)
+# agent_shared.CLAUDE_ENTRIES, which Grok Build shares: its hooks aren't seen to say how a step went (tells_passed).
+# Cursor's is its own postToolUseFailure entry (agent_cursor.py)
 FAILED_STEP: dict[str, list[tuple[str | None, str]]] = {"PostToolUseFailure": [("Bash", "session_event.py")]}
 
 PROFILE: dict[str, object] = dict(
@@ -126,7 +67,7 @@ PROFILE: dict[str, object] = dict(
     home="~/.claude",
     hooks_file="~/.claude/settings.json",
     commands_dir=None,
-    **COMMANDS,
+    **agent_shared.COMMANDS,
     reads_commands_of=(),
     program="claude",
     get_from="claude.com/claude-code",
@@ -170,22 +111,27 @@ PROFILE: dict[str, object] = dict(
     looked_for_first=True,
     shows_line=True,
     says_compacted=True,
-    reader="scan",
+    reader="claude_history",
+    runs_checkout_guard=False,
     checks_unread=None,
     settings_files=("settings.json", "settings.local.json"),
-    **HOOK_SHAPES,
+    **agent_shared.HOOK_SHAPES,
     hook_fallback={},
     # Claude Code heads every blocked prompt "operation blocked by hook", so the line says that's the command working
     blocked_says='Claude Code says "blocked" because Shabash stops this prompt on purpose, before Claude sees it.',
-    hook_entries={**HOOK_ENTRIES, **FAILED_STEP},
+    hook_entries={**agent_shared.CLAUDE_ENTRIES, **FAILED_STEP},
     row_link=True,
     commands_copied=True,
     commands_record="commands",
     resume_args=("--resume", "{}"),
+    resume_mark=None,  # any terminal it was seen in, or the app it was opened from (sessionroute.resume_place)
     start_session_flag="--session-id",
     missing_says=None,
     missing_title=None,
     missing_command=None,
     # its Explore agent (Agent tool); a subagent is a fresh cache write, so one grep or a named file stays in the chat
     subagent_lookups="send broad searches to the Explore agent and screenshot checks to a subagent; ",
+    deny_fields=None,
+    has_review_agent=True,
+    writes_lists_unasked=True,
 )

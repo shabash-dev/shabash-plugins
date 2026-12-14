@@ -41,9 +41,9 @@ def main(src: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     chats = reads.at(os.path.dirname(src), "claude-history")  # the chat, named on its folder's line
     index = os.path.join(home, "archive", "index.json")
-    # the copy and the index under one lock, as archive.py's run holds it: sessions can end at the same moment, and a
-    # Refresh's archive writes the same copy (1 Dec: a chat ending during a Refresh took its .tmp from under it, and
-    # the Refresh ended on FileNotFoundError)
+    # the copy and the index under one lock, as archive.py's archive_sessions holds it: sessions can end at the same moment, and a
+    # Refresh's archive writes the same copy: without the lock, a chat ending during a Refresh takes its .tmp from
+    # under it and the Refresh ends on FileNotFoundError
     with open(index + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         size = chats.getsize(src)  # the size the index keeps is the size copied, should the chat grow meanwhile

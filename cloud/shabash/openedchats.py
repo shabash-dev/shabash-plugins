@@ -1,5 +1,6 @@
-"""The chats Shabash opens, known by their session IDs (Robin, 3 Nov for Sort with Claude, 4 Nov for every chat
-Shabash opens: Claude there can't open Claude Code's settings files). Each launch gets a random token written into its
+"""The chats Shabash opens, known by their session IDs.
+
+Claude in every chat Shabash opens can't open Claude Code's settings files. Each launch gets a random token written into its
 prompt. The prompt carries it into the chat, fresh or resumed, and the prompt hook claims it for that session. From
 then on the hook before a tool runs (chatlock.py) knows the session as one Shabash opened by its ID, never by its name
 or its words.
@@ -16,13 +17,13 @@ or its words.
   claim(session, prompt)   the session whose prompt carries an unclaimed token becomes one Shabash opened
   adopt(session, root)     a chat Shabash reopens with no prompt, known by its session ID already
   is_ours(session)         whether a session is one
-  only_file(session)       the one file a chat that copies a person's docs may write, the copy (Robin, 7 Dec)
+  only_file(session)       the one file a chat that copies a person's docs may write, the copy
   may_save(session, step)  whether a Save, Restore or Back up chat may take its one git step now ("commit" or
                            "push", the one its mark names): the turn answering the person's reply to its ask
-                           (_saves_on; Robin, 22 Nov)
+                           (_saves_on)
   saving(session)          whether a chat is one of those, asking or answered: its own words say its git steps
 
-Kept in ~/.shabash/opened-chats.json (sort-chats.json until 4 Nov, moved at the first save). Standard library, flags and
+Kept in ~/.shabash/opened-chats.json (an older sort-chats.json is moved there at the first save). Standard library, flags and
 own only: the hooks carry a copy (mac/build.sh).
 """
 
@@ -48,7 +49,7 @@ import base, flags, own
 # the one git step a chat's save mark lets through: Save, Restore and init commit, Back up pushes
 STEPS = ("commit", "push")
 LINE = "Shabash's mark for this chat: chat-{}"
-# sort- was the mark's prefix until 4 Nov: a token issued then is kept up to KEEP_S, so its prompt still claims it
+# sort- is the mark's older prefix: a token issued with it is kept up to KEEP_S, so its prompt still claims it
 TOKEN = re.compile(r"Shabash's mark for this chat: (?:chat|sort)-([0-9a-f]{24})\b")
 KEEP_S = 30 * 86_400  # a token is dropped after this long, but for a chore's that a chat claimed: it stays a chore
 
@@ -56,7 +57,7 @@ KEEP_S = 30 * 86_400  # a token is dropped after this long, but for a chore's th
 def _file() -> str:
     """Where the chats are kept now: the old file only until the first save (_save), as a look changes nothing."""
     path = os.path.join(flags.home(), "opened-chats.json")
-    # its name until 4 Nov, when every chat Shabash opens joined Sort's
+    # the older name, from when only Sort's chats were kept
     old = os.path.join(flags.home(), "sort-chats.json")
     return old if not own.exists(path) and own.exists(old) else path
 
@@ -77,10 +78,7 @@ def _save(d: OpenedChats) -> None:
     was, path = _file(), os.path.join(flags.home(), "opened-chats.json")
     own.write_json(path, d)
     if was != path:
-        try:
-            os.remove(was)
-        except FileNotFoundError:
-            pass  # another hook saved a moment ago
+        base.remove_if_there(was)  # another hook saved a moment ago
 
 
 def _is_chore(token: object) -> bool:
@@ -97,8 +95,8 @@ def issue(
     only: Optional[str] = None,
 ) -> Tuple[str, str]:
     """A new token for a chat Shabash opens in root, and the line its prompt ends with. chore: the chat is a clean-up
-    (Clean them up), which gets no thread, list or branch (Robin, 13 Nov: "it's just a clean up task"), whatever the
-    person types in it later (Robin, 7 Dec: their yes to it made a thread). tidy: a Tidy up chat, a chore too, by the
+    (Clean them up), which gets no thread, list or branch, whatever the person types in it later (a yes to its ask
+    never makes a thread). tidy: a Tidy up chat, a chore too, by the
     ID of its copy of the files it may change (tidycopies.py). saves:
     the one git step (STEPS) of a Save, Restore, Start saving versions ("commit") or Back up ("push") press for
     someone who doesn't use git, whose agent asks before it takes it (may_save). writes: the path of the one to-do list
@@ -167,8 +165,8 @@ def on_event(kind: str, session: object, prompt: object) -> bool:
 
 
 def _saves_on(kind: str, session: str, prompt: object) -> None:
-    """A Save or Restore chat's state, moved on by its events (Robin, 22 Nov: no git step unless the agent asks and the
-    person says yes):
+    """A Save or Restore chat's state, moved on by its events: no git step unless the agent asks and the person says yes.
+
 
       event                                   from      to
       a prompt with its save mark (issue's)   any       asked     the press; the agent's turn asks
@@ -209,7 +207,7 @@ def _saves_on(kind: str, session: str, prompt: object) -> None:
 
 def _step_of(token: object) -> Optional[str]:
     """The git step a token's save mark lets through (STEPS), or None for a token with none. A token issued before
-    23 Nov, when Back up got its own step, says True: those were all commits."""
+    Back up got its own step says True: those were all commits."""
     v = token.get("saves") if isinstance(token, dict) else None
     return "commit" if v is True else v if v in STEPS else None
 

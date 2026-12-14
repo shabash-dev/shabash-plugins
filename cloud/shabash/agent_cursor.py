@@ -1,20 +1,19 @@
 """Cursor, as Shabash knows it: its folder, its hooks, commands and helper files, its command line tool and Mac app,
 the files of its own in a repo, and what its hooks can and can't do. Plain data, read and copied as agent_claude.py
-says; its commands are Claude Code's kind, so it reads that one piece of agent_claude.py."""
+says; its commands are Claude Code's kind and it runs where Codex runs, so it reads those pieces of agent_shared.py."""
 
 from __future__ import annotations
 
-import agent_claude  # its commands are typed, named and filed as Claude Code's
-import agent_codex  # it runs in the same places as Codex
+import agent_shared  # its commands are typed, named and filed as Claude Code's, and it runs where Codex runs
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
 if TYPE_CHECKING:
     from typing import Mapping
 
 
-def ran(e: Mapping[str, object]) -> bool | None:
+def read_step_result(e: Mapping[str, object]) -> bool | None:
     """Whether the shell step this hook event (in Claude Code's names: agentio.normalize) reports passed: True, False,
-    or None when the event doesn't say. Seen on 2026-12-06 with cursor-agent (tools/hook_probe.py; docs/SETTINGS.md §4.9):
+    or None when the event doesn't say. Seen with cursor-agent (tools/hook_probe.py; docs/SETTINGS.md §4.9):
     a step that exits 0 comes as postToolUse, tool_name `Shell`, its tool_output a JSON object written as text with
     `output` and `exitCode`; one that exits non-zero comes as postToolUseFailure only, failure_type `error`,
     is_interrupt false, with error_message and no exit code. A postToolUse whose exitCode isn't 0 is a fail too. A
@@ -49,7 +48,7 @@ PROFILE: dict[str, object] = dict(
     name="Cursor",
     short="Cursor",
     # where Shabash follows it (kinds.RUNS_IN), and its cloud as the page names it ("Open in …"), None for none
-    runs_in=agent_codex.RUNS_IN,
+    runs_in=agent_shared.RUNS_IN,
     cloud="Cursor cloud agents",
     # its logo, the page's #i-ag-cursor (tools/gen_agents.py writes web/agent-logos.html)
     logo=(
@@ -58,7 +57,7 @@ PROFILE: dict[str, object] = dict(
     home="~/.cursor",
     hooks_file="~/.cursor/hooks.json",
     commands_dir="~/.cursor/commands",
-    **agent_claude.COMMANDS,
+    **agent_shared.COMMANDS,
     reads_commands_of=("codex",),
     program="cursor-agent",
     get_from="cursor.com/cli",
@@ -101,10 +100,11 @@ PROFILE: dict[str, object] = dict(
     shows_line=False,
     says_compacted=False,
     reader="cursor",
+    runs_checkout_guard=False,
     checks_unread="Cursor keeps no record of whether a check passed",
     settings_files=("cli-config.json",),
     version_field="cursor_version",
-    # seen on 2026-09-29 with Cursor 3.22 (cursor.com/docs/agent/hooks); a shell step reported on its own is Bash
+    # seen with Cursor 3.22 (cursor.com/docs/agent/hooks); a shell step reported on its own is Bash
     hook_events={
         "beforeSubmitPrompt": "UserPromptSubmit",
         "stop": "Stop",
@@ -140,9 +140,9 @@ PROFILE: dict[str, object] = dict(
     },
     hook_fields={},  # its fields are Claude Code's, but cwd (workspace_roots: agentio.normalize)
     shell_events=("beforeShellExecution", "afterShellExecution"),
-    # its prompt can't carry a note, so its notes go with the next tool step (hooks.cursor_entries); no subagent
+    # its prompt can't carry a note, so its notes go with the next tool step (hooks_cursor.cursor_entries); no subagent
     # events, and no reviewer agent
-    hook_fallback={"UserPromptSubmit": "PostToolUse", **agent_claude.NO_AGENTS},
+    hook_fallback={"UserPromptSubmit": "PostToolUse", **agent_shared.NO_AGENTS},
     blocked_says=None,  # how it shows a blocked prompt isn't in its docs
     # in ~/.cursor/hooks.json (cursor.com/docs/agent/hooks). A matcher is a regex over its own tool name (hook_tools). A
     # shell command is checked before it runs, an edit in preToolUse; either is refused with its reason
@@ -168,12 +168,12 @@ PROFILE: dict[str, object] = dict(
         "postToolUse": ("PostToolUse", "After Cursor uses a tool"),
         "postToolUseFailure": ("PostToolUseFailure", "After a command Cursor runs fails"),
     },
-    # where its entry does something Claude Code's words (hooks.WHAT) don't say
+    # where its entry does something Claude Code's words (hooks_claude.WHAT) don't say
     hook_what={
         ("beforeSubmitPrompt", "session_event.py"): ("Notes that Cursor started working.",),
         ("sessionStart", "session_event.py"): ("Notes that a Cursor chat started.",),
         ("sessionEnd", "session_end.py"): ("Notes that the chat ended.",),  # no copy is made then (archived_at_end)
-        # after the edits every agent's entry refuses (hooks.EDITS_REFUSED)
+        # after the edits every agent's entry refuses (hooks_claude.EDITS_REFUSED)
         ("preToolUse", "before_tool.py"): (
             "Refuses a merge through GitHub's MCP tool where a block you added holds merges, and names the gh pr merge "
             "to run instead.",
@@ -191,6 +191,7 @@ PROFILE: dict[str, object] = dict(
     commands_copied=False,
     commands_record="commands_cursor",
     resume_args=("--resume={}",),  # a chat the Cursor CLI keeps; the editor's start fresh
+    resume_mark=("via", "cli"),  # only a chat started with cursor-agent reopens in a terminal
     start_session_flag=None,
     missing_says="This work was done in Cursor, but Shabash can't find Cursor or its cursor-agent command. Install "
     "Cursor in Applications, or run the command below in Terminal and paste what it prints into Settings → Advanced → "
@@ -200,4 +201,5 @@ PROFILE: dict[str, object] = dict(
     # its built-in Explore and Browser subagents (docs.grok.com/build/agents-window/subagents, where
     # cursor.com/docs/subagents now redirects)
     subagent_lookups="send broad searches to the Explore subagent and screenshot checks to the Browser subagent; ",
+    **agent_shared.NO_CLAUDE_EXTRAS,
 )

@@ -3,9 +3,9 @@
 Shabash's standard for code is a branch of its own from the default branch, one small PR (about 400 changed lines),
 and done is "PR open with CI green". Claude only hears the parts it can do. Two things decide that, and the stricter wins:
 
-  the person's choice   the who-does-git block's value for the repo, once they add it in Repos → Workflow
+  the person's choice   the who-does-git block's value for the repo, once they add it in Workflow
                         (repochoices.set_git_who, blocks.who_of; who_level): commit; commit and push; or commit,
-                        push and open PRs (`all`, saved before 7 Dec, also leaves it the merge into main
+                        push and open PRs (`all`, the older saved value, also leaves it the merge into main
                         until the person picks who merges: blocks.agent_merges)
   their permissions     what Claude Code would let Claude run in this repo, read from the settings files Claude Code
                         reads (managed, the repo's .claude/settings.local.json and settings.json, ~/.claude/settings.json):
@@ -28,7 +28,9 @@ import fnmatch, json, os, re, subprocess, time
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 import agents, base, kinds, own, reads
-from base import at, listed, tests_way  # tests_way: how Claude is told to run tests, the guide's testing page
+
+# tests_way: how Claude is told to run tests, the guide's testing page
+from base import find_value_at, ensure_list, tests_way
 from base import log_failure  # a failure a step carries on past, in errors.log
 
 if TYPE_CHECKING:
@@ -37,7 +39,8 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from kinds import FinishMode, FolderState, GitLevel, RepoWhy
-    from records import Project, RepoChoicesRepo
+    from records_thread import Project
+    from records_settings import RepoChoicesRepo
     from rulebook import Due
 
     WhoSource = Literal["repo", "default", "permissions"]  # where who_level's answer came from (choices.Source's)
@@ -88,20 +91,19 @@ LAST_STEP: dict[str, str] = {
 }
 # the last to-do at each level Claude may take work to (LEVELS)
 DONE = {lv: LAST_STEP[lv] for lv in reversed(LEVELS)}  # most first: pr, push, local, hand
-# A task's list is the work alone, so work can always finish (D60, Robin, 13 Oct: "i want the tasks to be pure to the work,
-# so that they can actually finish"). Claude commits each piece on the task's branch; the person opens its PR (Shabash's
+# A task's list is the work alone, so work can always finish (D60). Claude commits each piece on the task's branch; the person opens its PR (Shabash's
 # Open PR hands it to their agent); it's tested and merged in review. Every place Claude hears about a task's list
 # says it in these words: the prompt and Stop notes, the jobs, Codex's note, the task tool
 
 
 def carried(lv: str | None) -> bool:
     """Whether Claude takes a finished thread on itself (finish_words): at the pr or push level. Every place that words
-    a finished thread asks this first; at the other levels each says the person moves it on (D60, 13 Oct)."""
+    a finished thread asks this first; at the other levels each says the person moves it on (D60)."""
     return lv in ("pr", "push")
 
 
-# how a spent work copy is removed, learned by the cleanup chats of 4 Nov (a removal the sandbox stopped halfway, the node
-# tools link git counts as untracked, a copy whose repo moved): said by Clean them up (workcopies.remove_job) and after
+# how a spent work copy is removed, covering a removal the sandbox stopped halfway, the node tools link git counts as
+# untracked, and a copy whose repo moved: said by Clean them up (workcopies.remove_job) and after
 # every merge Claude makes (AFTER_MERGE), one text
 REMOVE_STEPS = (
     "Run each removal with the sandbox off: git deletes a copy's files before its own record, so a removal the sandbox "
@@ -113,8 +115,8 @@ REMOVE_STEPS = (
 )
 # what Claude does right after each merge it makes (said in the note right after its `gh pr merge`,
 # after_tool.merged_moment, and in thread_cmd's /merge): the merged branch's work copies, now spent, removed by the
-# chat that made them (Robin, 8 Nov: a window stayed open on a clean copy whose work was all in main, as only /merge said to remove it)
-# the merged branch itself, once its copies are gone (Robin, 28 Nov: yes, Claude deletes it, never Shabash): -d, never
+# chat that made them, so no window stays open on a clean copy whose work is all in main
+# the merged branch itself, once its copies are gone (Claude deletes it, never Shabash): -d, never
 # -D, so git keeps a branch with commits the merge didn't take; one still checked out, or an open chat's own, stays
 DELETE_MERGED = (
     "Then delete the merged branch with `git -C <repo> branch -d <branch>`, never `-D`, and never the branch the PR "
@@ -151,20 +153,18 @@ def finish_words(
     due: Due | None = None,
 ) -> str:
     """What happens once every step of a thread's list is ticked, by how far Claude takes git here (the level) and who
-    merges a PR into the default branch (merges_chosen) (Robin, 29 Oct: "revise the hook rules to reflect what the user selected in
-    settings about git"; his pick: Claude carries it on where Settings let it do all git and merge): at the PR level
+    merges a PR into the default branch (merges_chosen), as the person set in Settings: Claude carries it on where
+    Settings let it do all git and merge. At the PR level
     Claude pushes, opens its PR into its chat's branch, has it reviewed and merges it once its checks pass, where the
-    person lets it merge that kind of PR in the repo (Robin, 7 Dec: one choice for a thread's PR into its chat's
-    branch, one for the default branch) (chosen, else read now); at the push level Claude pushes and the person opens the
-    PR. At every other level the person pushes it and opens its PR (Robin, 22 Nov: Shabash runs no command that
-    changes git or GitHub).
+    person lets it merge that kind of PR in the repo (one choice for a thread's PR into its chat's branch, one for the
+    default branch) (chosen, else read now); at the push level Claude pushes and the person opens the PR. At every other
+    level the person pushes it and opens its PR: Shabash runs no command that changes git or GitHub.
     project: the repo's project, for whether its blocks let Claude merge into the default branch (merges_chosen) when
     chosen isn't given, and which rules are on there (repo_due) when due isn't: the PR's review is asked for only with
     its block."""
     if lv == "pr":
         chosen = merges_chosen(project=project) if chosen is None else chosen
-        # a PR into the default branch by the repo's blocks, said apart from a thread's only when they differ (the
-        # review of #344); with no repo known here (a job's text), the hooks, which know the repo, say it then
+        # a PR into the default branch by the repo's blocks, said apart from a thread's only when they differ; with no repo known here (a job's text), the hooks, which know the repo, say it then
         main = (
             "leave one into the default branch for the person's review"
             if chosen.get("review")
@@ -203,7 +203,7 @@ def finish_words(
 
 
 # In a team's repo a thread's PR opens as a draft at its first commit, so teammates see work in progress on GitHub
-# (Robin, 26 Nov: "yes to all"), said in the note that names the thread's branch (chat_branch.thread_branch) where the
+# said in the note that names the thread's branch (chat_branch.thread_branch) where the
 # agent opens PRs (the pr level). An instruction, never a hold (rule 4). A person's own repos keep the PR for the end
 DRAFT_FIRST = (
     "This is a team's repo: after this thread's first commit, push its branch and open its PR as a draft into "
@@ -229,12 +229,12 @@ def draft_first(
 
 def on_github(project: Mapping[str, object] | None) -> bool:
     """Whether this repo has GitHub to push to, fetch from and open PRs in: its project's GitHub repo, as the engine
-    reads it from git's remotes (gitstate.github_repo) or the person gave it (macfix). True where no project is known
+    reads it from git's remotes (ghrepo_read.github_repo) or the person gave it (macfix). True where no project is known
     (a tool's description, a job's text), where nothing says there's none. The one fact every note that names a push,
     a fetch or a PR asks (work_level.may_pull, carried_finish, draft_first, one_commit, chat_branch's notes,
     thread_cmd's steps), as Work's rows do (finish.finish_mode, work_level.end_step): a repo with no GitHub remote, a
     remote off GitHub included, ends merged into its default branch on this Mac (no_remote_end), with nothing pushed
-    and no PR (1 Dec: a repo with no remote was told to `git push -u origin` its chat's branch)."""
+    and no PR: a repo with no remote is never told to push its chat's branch."""
     if project is None:
         return True
     g = project.get("git")
@@ -271,8 +271,7 @@ def no_remote_finish(lv: str | None, chosen: dict[str, bool]) -> str:
 def carried_finish(lv: str | None, project: Mapping[str, object] | None = None) -> str | None:
     """What Claude does with a finished thread where it carries it on itself (finish_words), by this level and the
     person's merge choices; None where the person moves it on. Every note that words a finished thread asks this, so
-    none says the person moves it on while another says Claude does (Robin, 6 Nov: two notes in one prompt
-    disagreed). project: the repo's, so a PR into the default branch is said as it ends there (finish_words). In a
+    none says the person moves it on while another says Claude does. project: the repo's, so a PR into the default branch is said as it ends there (finish_words). In a
     repo with no GitHub (on_github), at every level, how its branch is merged here (no_remote_finish), never a PR."""
     if lv is not None and not on_github(project):
         return no_remote_finish(lv, merges_chosen(project=project))
@@ -292,7 +291,7 @@ def work_only(
 
 
 # who opens the PR, by level: Claude at the PR level (finish_words), the person at the push level, and at the others
-# with nothing pushed (OPENS_DEFAULT; Robin, 22 Nov: Shabash runs no command that changes git or GitHub)
+# with nothing pushed (OPENS_DEFAULT; Shabash runs no command that changes git or GitHub)
 OPENS = {
     "pr": "",
     "push": "Don't open a PR: the person opens it. ",
@@ -365,9 +364,8 @@ def commits_here(due: Due) -> str:
 # each time the Team page reads that list (srv_account.get_team), so a hook needs no call to the server
 TEAM_REPOS = "team-repos.json"
 HAND_TASK = "Don't commit, push, or create or switch branches: the person does git."
-# the git steps above are the person's yes already, given in Settings (Robin, 19 Nov: "theres no need for my approval
-# if my settings show what claude is allowed to do", "git related"): 20 of his 136 short "ok"s in four days answered
-# "Merge #<n>? I'd say yes"
+# the git steps above are the person's yes already, given in Settings, so Claude never asks again for one they allow:
+# a "Merge it? I'd say yes" question only costs the person a reply
 SETTINGS_YES = "The git steps these Settings let you take are the person's yes already: take them without asking."
 TEST_LINES = (
     "Write each check of the work indented under the step it checks, not as a step of its own: `Test: <what to try, "
@@ -391,8 +389,8 @@ def bring_in(cfg: object = None) -> str:
 
 def merges_chosen(project: Mapping[str, object] | None = None, c: RepoChoicesRepo | None = None) -> dict[str, bool]:
     """{thread, main, review, known}: thread whether Claude merges a thread's PR into its chat's branch (the feature
-    branch) and main one into the default branch, as the person chose for the repo (blocks.merges_feature, merges_main;
-    Robin, 7 Dec), review where the one into the default branch is left to the person; known once the repo is (c: its
+    branch) and main one into the default branch, as the person chose for the repo (blocks.merges_feature, merges_main),
+    review where the one into the default branch is left to the person; known once the repo is (c: its
     choices, else its project's folders'), else the hooks, which know it, say it (merge_words): a thread's is Claude's
     until they hold it. Read here for the notes, Work's rows and chat_branch.into_main alike."""
     import blocks, repochoices
@@ -442,21 +440,21 @@ def kind_known(p: Mapping[str, object], why: RepoWhy) -> bool:
 def worked_kind(p: Mapping[str, object], known: KnownKinds | None = None) -> tuple[bool, RepoWhy, str]:
     """repo_kind's answer from the repo's facts alone, first that applies: on the person's Shabash team's repo list
     (team_projects: "list"), a fork as GitHub last said (gh-forks.json, kept for a ticked folder: "fork"), who GitHub
-    says has access to it (gh-access.json, gitstate.access_people, you left out by your login: "access" when someone else does, "only_you" when
+    says has access to it (gh-access.json, ghrepo_read.access_people, you left out by your login: "access" when someone else does, "only_you" when
     no one does), and only where GitHub hasn't said, others commit to its default branch (build.py's team.others:
     "others"); else the person's own ("alone"). Access decides over commits: a tool that commits under a name of its
-    own (Claude, T3 Code) is never a teammate (Robin, 24 Nov)."""
+    own (Claude, T3 Code) is never a teammate."""
     k = known_kinds() if known is None else known
     if p.get("key") in k["listed"]:
         return True, "list", ""
-    for path in listed(p.get("paths")):
+    for path in ensure_list(p.get("paths")):
         got = k["forks"].get(os.path.realpath(path)) if isinstance(path, str) else None
         parent = got[2].get("parent") if isinstance(got, list) and len(got) == 3 and isinstance(got[2], dict) else None
         if isinstance(parent, str) and parent:
             return True, "fork", parent
     said = [
         got[2]
-        for path in listed(p.get("paths"))
+        for path in ensure_list(p.get("paths"))
         if isinstance(path, str)
         and isinstance(got := k["access"].get(os.path.realpath(path)), list)
         and len(got) == 3
@@ -545,8 +543,8 @@ def checked_words(due: Due) -> str:
 
 def test_lines(agent: str | None = None) -> str:
     """The Test lines' rule, the same at every level, naming the agent it's said to
-    (agents.short: "Claude" for Claude Code's, or none given)."""
-    return TEST_LINES.format(who=agents.short(agent))
+    (agents.name_agent: "Claude" for Claude Code's, or none given)."""
+    return TEST_LINES.format(who=agents.name_agent(agent))
 
 
 def who_level(root: str | None, c: RepoChoicesRepo | None = None) -> tuple[GitLevel, WhoSource]:
@@ -561,10 +559,10 @@ def who_level(root: str | None, c: RepoChoicesRepo | None = None) -> tuple[GitLe
 
 def chosen_level(root: str | None, c: RepoChoicesRepo | None = None) -> tuple[GitLevel, WhoSource]:
     """How far the person lets Claude take git in the repo at root (who_level), before Claude Code's permissions cap
-    it: the who-does-git block's value where they added it (blocks.who_of; Robin, 3 Dec), else every step ("pr")."""
+    it: the who-does-git block's value where they added it (blocks.who_of), else every step ("pr")."""
     import blocks, repochoices
 
-    who = blocks.who_of(repochoices.get(root) if c is None else c)
+    who = blocks.who_of(repochoices.get_choices(root) if c is None else c)
     return (blocks.LEVEL[who], "repo") if who else ("pr", "default")
 
 
@@ -572,7 +570,7 @@ def repo_choices(root: str | None, c: RepoChoicesRepo | None = None) -> RepoChoi
     """The repo's choices: c where the caller has them, else those saved for root, else None (no repo known)."""
     import repochoices
 
-    return c if c is not None else repochoices.get(root) if root else None
+    return c if c is not None else repochoices.get_choices(root) if root else None
 
 
 def one_commit(
@@ -642,7 +640,7 @@ def home() -> str:
 
 def _config() -> dict[str, object]:
     """The person's settings as parsed (flags.settings: read again only when the file changed; every row of the list
-    asks, 28 Oct), {} when there are none yet. Never changed by a caller: it's the kept object."""
+    asks), {} when there are none yet. Never changed by a caller: it's the kept object."""
     import flags
 
     d = flags.settings(home())
@@ -714,7 +712,7 @@ def _perms_now(root: str | None) -> dict[str, bool]:
         if not isinstance(perms, dict):
             continue
         for key, lst in (("allow", allow), ("deny", deny)):
-            lst += [str(x) for x in listed(perms.get(key))]
+            lst += [str(x) for x in ensure_list(perms.get(key))]
         said = perms.get("defaultMode")
         if isinstance(said, str):
             mode = said  # the most specific file's
@@ -733,8 +731,8 @@ def _perms_now(root: str | None) -> dict[str, bool]:
 
 def _sig(root: str | None) -> list[list[str | int]]:
     """Each settings file Claude Code reads for this repo, with its time, size and inode: what a repo's answer is kept
-    by, so a file changed, added or removed is a new answer at once, and nothing is asked again because time passed
-    (Robin, 26 Oct). Lists, so the key reads back from git-allowed.json as it was written."""
+    by, so a file changed, added or removed is a new answer at once, and nothing is asked again because time passed.
+    Lists, so the key reads back from git-allowed.json as it was written."""
     return _stamps(_files(root))
 
 
@@ -756,7 +754,7 @@ def _cache_file() -> str:
 
 def _cache_load() -> dict[str, object]:
     """git-allowed.json in the data folder, a copy the caller may change, parsed again only when the file changed
-    (flags.own_json: every row of the list asks, 28 Oct)."""
+    (flags.own_json: every row of the list asks)."""
     import flags
 
     try:
@@ -768,7 +766,7 @@ def _cache_load() -> dict[str, object]:
 
 def _kept_at(v: object) -> float:
     """When a kept answer was asked (its "at"), for keeping the newest: 0 for one with none."""
-    t = at(v, "at")
+    t = find_value_at(v, "at")
     return t if isinstance(t, (int, float)) else 0
 
 
@@ -789,7 +787,7 @@ def perms(root: str | None, cache: bool = True) -> dict[str, bool]:
     key, sig = "perms:" + root, _sig(root or None)
     if cache:
         c = _cache_load().get(key)
-        kept = at(c, "p")
+        kept = find_value_at(c, "p")
         if (
             isinstance(c, dict)
             and c.get("sig") == sig
@@ -869,10 +867,10 @@ def _sandbox_push_now(root: str) -> SandboxPush | None:
         if isinstance(sb.get("allowUnsandboxedCommands"), bool):
             way_out = sb["allowUnsandboxedCommands"]  # likewise
         creds = sb.get("credentials")
-        for f in listed(creds.get("files") if isinstance(creds, dict) else None):
+        for f in ensure_list(creds.get("files") if isinstance(creds, dict) else None):
             if isinstance(f, dict) and f.get("mode") == "deny" and _hides_ssh(f.get("path")):
                 hidden = True
-        excluded += [str(x).strip() for x in listed(sb.get("excludedCommands")) if str(x).strip()]
+        excluded += [str(x).strip() for x in ensure_list(sb.get("excludedCommands")) if str(x).strip()]
     if not (sandboxed and hidden):
         return None
     # a command the person excluded runs outside the sandbox and reads the key; one that reaches the remote over
@@ -949,9 +947,9 @@ def stricter(a: GitLevel, b: GitLevel) -> GitLevel:
 
 # Whether a chat may work in a repo's own folder, or needs a copy of its own. Asked of the branch the folder is
 # holding, never of who was seen there lately: switching the folder's branch is wrong exactly when that branch
-# belongs to work that isn't finished, whether or not anyone is at the keyboard. A chat quit without a clean end
-# used to hold its folder for half an hour (copies nothing needed), and a chat idle on a merged branch didn't hold
-# it at all (Robin, 3 Nov: 181 copies, 22 GB). folder_state covers every case; a case added without an answer fails
+# belongs to work that isn't finished, whether or not anyone is at the keyboard: a chat quit without a clean end
+# holds nothing, and a chat idle on a merged branch holds nothing either, so spent copies don't pile up. folder_state
+# covers every case; a case added without an answer fails
 # tests/test_gitwho.py.
 FOLDER_STATES = kinds.FOLDER_STATES
 
@@ -1062,10 +1060,14 @@ def unseen(co: GitCheckout | None) -> bool:
     return co is not None and co.get("dirty", 0) is None
 
 
+# Claude's instructions when nothing says which branch is the default: never a guessed name
+UNKNOWN_DEFAULT = "the repo's main branch (ask the person if unsure)"
+
+
 def branch_from(default: str | None) -> str:
     """How a note names the branch new work starts from: the repo's default branch by name, or, when nothing says
     which, the main branch, asked of the person rather than guessed."""
-    return f"`{default}`" if default else "the repo's main branch (ask the person if unsure)"
+    return f"`{default}`" if default else UNKNOWN_DEFAULT
 
 
 def new_work(
@@ -1080,11 +1082,11 @@ def new_work(
     a branch, a worktree of its own, asking first, or (the person does git) nothing about git at all. default: the
     repo's default branch, or None when nothing says which (never a guessed name). fetch: Claude may fetch here
     (may_pull), so the new branch starts from GitHub's latest default branch, never this checkout's copy of it, which
-    can be far behind, nor the branch Claude is on (Robin, 15 Oct: "and an up to date main always"). merged: this work
+    can be far behind, nor the branch Claude is on. merged: this work
     has merged (chat_branch.merged_next), so there's nothing of it to finish first. first: this is the chat's first
     work, so an edit git tracks in the checkout is most likely another chat's or the person's, and the work starts in
-    a copy of its own, leaving it as it is (Robin, 27 Nov: a pushed edit left in a shared checkout held every session
-    after it on old code for two days). A chat can edit before it names its work, and only the agent knows which edits
+    a copy of its own, leaving it as it is, so an edit left in a shared checkout never holds the sessions after it on
+    old code. A chat can edit before it names its work, and only the agent knows which edits
     are its own, so the note tells it to switch here instead when they all are."""
     if lv == "hand":
         return "tell the person it's new work." if merged else "don't add it here: tell the person it's new work."
@@ -1134,7 +1136,7 @@ def new_work(
 
 def _base_ref(default: str | None, into: str | None = None) -> tuple[str, str]:
     """The branch to keep up with as the text names it, and the ref to compare with: the chat's branch a row's PR goes
-    into (into: checklist.pr_base), else the default branch; never a guessed name."""
+    into (into: chatbranches.pr_base), else the default branch; never a guessed name."""
     if into:
         return f"`{into}`", f"origin/{into}"
     return (f"`{default}`", f"origin/{default}") if default else ("the default branch", "origin/HEAD")
@@ -1148,10 +1150,11 @@ def _moved_on(lv: str, base: str, ref: str, here: str) -> str:
 
 
 def keep_current(lv: str, default: str | None = None, pull: bool = True, into: str | None = None) -> str:
-    """What Claude is told about a task's branch falling behind the branch it keeps up with (Robin, 10 Oct: "that should be a
-    basic rule while working ... whenever there are updates"): bring them in the person's way (_merge_in), when Claude
+    """What Claude is told about a task's branch falling behind the branch it keeps up with.
+
+    Bring them in the person's way (_merge_in), when Claude
     commits here and may pull; else tell the person. default: as in new_work, never a guessed name. into: the chat's
-    branch this branch's PR goes into (checklist.pr_base), kept up with in its place, so the PR holds only its own
+    branch this branch's PR goes into (chatbranches.pr_base), kept up with in its place, so the PR holds only its own
     change."""
     base, ref = _base_ref(default, into)
     if lv == "hand" or not pull:
@@ -1167,7 +1170,7 @@ def _merge_in(ref: str, main: str) -> str:
     into) into its branch, never its branch into the default branch (main, as the text names it): keep_current's rule,
     said at its moments
     (keep_current_now, after a commit or a tick) and in a job's text (loop.py). By the person's choice in
-    Workflow (bring_in; Robin, 11 Nov): a merge, or a rebase while the branch has never been pushed, a merge once it has, so
+    Workflow (bring_in): a merge, or a rebase while the branch has never been pushed, a merge once it has, so
     nothing is force-pushed."""
     how = (
         f"merge them in (`git merge {ref}`), even where another note says not to merge: this merge goes into this "
@@ -1178,7 +1181,7 @@ def _merge_in(ref: str, main: str) -> str:
         f"(`git merge {ref}`), even where another note says not to merge, so nothing is force-pushed. This goes into "
         f"this branch, not into {main}."
     )
-    if bring_in() != "rebase":  # the words as they were before the choice (Robin, 10 Oct)
+    if bring_in() != "rebase":  # the merge words, kept for everyone who didn't choose rebase
         return (
             f"run `git fetch`, and if `{ref}` has commits this branch doesn't, {how} Fix clear conflicts and run the tests "
             f"again {tests_way()}; if one touches someone else's change and what they meant isn't clear, stop and ask. "

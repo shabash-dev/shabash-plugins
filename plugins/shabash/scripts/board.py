@@ -65,7 +65,7 @@ def respond(req: dict[str, Any]) -> dict[str, Any]:
     if method == "initialize":
         version = params.get("protocolVersion")
         result = {"protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2025-11-25",
-                  "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "shabash-board", "version": "0.4.0"}}
+                  "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "shabash-board", "version": "0.4.1"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

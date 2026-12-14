@@ -1,6 +1,6 @@
-"""The companies a person names: groups of their work in All threads, such as Sprint, Reported bugs or New product
-(D55, Robin, 12 Oct: "we call them companies in shabash ... shabash still needs to work the same underneath with our
-semantic sorting"). docs/WHERE-WORK-LIVES.md, 12 Oct.
+"""The companies a person names: groups of their work in All threads, such as Sprint, Reported bugs or New product.
+
+D55: they're called companies, and the sorting underneath works the same. docs/WHERE-WORK-LIVES.md.
 
 Kept in shabash.config.json → companies, a list in the person's order:
 
@@ -18,13 +18,16 @@ from __future__ import annotations
 
 import os, re
 
-from base import listed
+from base import ensure_list
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Mapping, Optional
 
-    from records import Company, CompanyKept, CompanyProposal, CompanyRule, Config, Places, Row
+    from records_files import Company, CompanyKept, CompanyProposal, CompanyRule
+    from records_settings import Config
+    from records_setup import Places
+    from records_row import Row
 
     Titled = Optional[Callable[[str], str]]  # a folder's name for a company made from it (names.folder_name)
 
@@ -102,7 +105,7 @@ def shown_in(
 
 
 def folders(places: Places | None, title: Titled = None) -> list[Company]:
-    """The folders of repos the person works from: each a company by default, when they've named none (Robin, 12 Oct:
+    """The folders of repos the person works from: each a company by default, when they've named none:
     people start Claude at the root of a folder of repos and Claude picks the repo, so the folder is one employer's
     work). Only where most chats in its repos started at the folder itself or in a planning repo inside it: someone who
     keeps unrelated products in one folder and starts Claude inside each repo keeps a company per repo.
@@ -137,8 +140,8 @@ def folders(places: Places | None, title: Titled = None) -> list[Company]:
 
 def effective(cfg: Mapping[str, object] | None, places: Places | None = None, title: Titled = None) -> list[Company]:
     """The companies All threads groups by: the ones the person named first, then the folders of repos they work from
-    (folders), so a row none of theirs takes still lands in its folder (keeping Sprint used to drop the folder company,
-    and the rest fell back to a company per repo: fact check of Anthony's plan, 12 Oct). None of either: a company per
+    (folders), so a row none of theirs takes still lands in its folder (without the folders, naming Sprint alone would
+    drop every other row back to a company per repo). None of either: a company per
     repo, as before."""
     return named(cfg) + folders(places, title)
 
@@ -156,7 +159,7 @@ def assign(
     cos = effective(cfg, places, title)
     if not cos:
         return
-    roots = {p.get("key"): [r for r in listed(p.get("paths")) if isinstance(r, str)] for p in projects}
+    roots = {p.get("key"): [r for r in ensure_list(p.get("paths")) if isinstance(r, str)] for p in projects}
     for it in items:
         tk, ck = it.get("ticket"), it.get("checklist")
         found = (issues or {}).get((tk.get("key") if tk else None) or "")
@@ -179,7 +182,7 @@ def listing(
         os.path.realpath(x): k
         for p in projects
         if isinstance(k := p.get("key"), str)
-        for x in listed(p.get("paths"))
+        for x in ensure_list(p.get("paths"))
         if isinstance(x, str)
     }
     for c in cos:
@@ -213,7 +216,7 @@ def upsert(cfg: Config, name: str, about: str, repos: Iterable[str], rule: objec
 
 
 def proposals(issues: Mapping[str, object] | None, cfg: Mapping[str, object] | None) -> list[CompanyProposal]:
-    """Companies Shabash proposes from the person's ticket board (Robin, 12 Oct: "Shabash proposes, you edit in place"):
+    """Companies Shabash proposes from the person's ticket board (Shabash proposes, the person edits in place):
     the sprint or cycle running now, when some of their open tickets are in it, and each label on at least
     LABEL_MIN of their open tickets, most used first, at most LABELS. A rule already among their companies, or one
     they dropped, isn't proposed again. [{name, about, rule, count, came}]: came says where it was read."""
@@ -223,7 +226,7 @@ def proposals(issues: Mapping[str, object] | None, cfg: Mapping[str, object] | N
         if isinstance(i, dict) and i.get("mine") and i.get("type") in ("unstarted", "started")
     ]
     have = {json_key(c.get("rule")) for c in named(cfg) if c.get("rule")}
-    dropped = {json_key(r) for r in listed((cfg or {}).get("companies_dropped"))}  # not a list: none dropped
+    dropped = {json_key(r) for r in ensure_list((cfg or {}).get("companies_dropped"))}  # not a list: none dropped
     out: list[CompanyProposal] = []
     running = [i for i in mine if i.get("cycle_now")]
     if running and json_key({"cycle": "current"}) not in have | dropped:
@@ -240,7 +243,7 @@ def proposals(issues: Mapping[str, object] | None, cfg: Mapping[str, object] | N
     counts: dict[str, list[dict[str, object]]] = {}
     for i in mine:
         # no ID: labels are kept by name, as a rule is: two boards' labels of one name count as one
-        for name in listed(i.get("labels")):
+        for name in ensure_list(i.get("labels")):
             counts.setdefault(str(name), []).append(i)
     for name, xs in sorted(counts.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))[:LABELS]:
         rule: CompanyRule = {"label": name}

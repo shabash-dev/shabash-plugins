@@ -5,14 +5,14 @@ Claude Code sends its own events (UserPromptSubmit, PreToolUse, Stop...). Codex 
 turn_id, and its session files are under ~/.codex. Cursor runs Shabash's own entries in ~/.cursor/hooks.json, and the hooks in
 ~/.claude/settings.json too ("third-party configs", on by default; that copy steps aside: twin()), with its own names
 (beforeSubmitPrompt, preToolUse, stop...), no cwd (workspace_roots instead), and its own tool names (Shell, Write,
-Read). Seen on 2026-09-29 with Cursor 3.22; cursor.com/docs/agent/hooks. Grok Build runs Shabash's own entries in
+Read), as Cursor 3.22 sends them (cursor.com/docs/agent/hooks). Grok Build runs Shabash's own entries in
 ~/.grok/hooks/shabash.json (marked --grok), and the hooks in ~/.claude/settings.json and ~/.cursor/hooks.json too (its
 "Claude Code compatibility" and "Cursor compatibility", on by default; those copies step aside: twin()). Its events
 carry Claude Code's event name as hook_event_name, and the rest in camelCase (hookEventName, sessionId, toolName,
 toolInput), its own tool names (run_terminal_command, read_file, search_replace), and no transcript_path; it reads
-Claude Code's answers (hookSpecificOutput's permissionDecision, a Stop's decision "block"). From its docs, read
-2026-12-03 (docs.grok.com/build/features/hooks; github.com/xai-org/grok-build, docs/user-guide/10-hooks.md), not yet
-seen in a real Grok event.
+Claude Code's answers (hookSpecificOutput's permissionDecision, a Stop's decision "block"). That shape is its docs'
+(docs.grok.com/build/features/hooks; github.com/xai-org/grok-build, docs/user-guide/10-hooks.md), not yet checked
+against a real Grok event.
 
 normalize() turns any of them into the Claude shape the scripts read, with "agent" added. The reply helpers write
 each agent's answer: Claude's hookSpecificOutput; Codex's is the same except that it can't show an "ask" (it fails the
@@ -33,10 +33,11 @@ import os
 import agents  # each agent's profile: standard library and kinds only, so every hook can pay for it
 import own  # the data folder's files
 import reads  # what this looks at and reads outside the data folder, and why (a copy of the engine's)
+import kinds  # the hook events' names
 
 TYPE_CHECKING = False  # every hook imports this module: typing is read by the type checker, never loaded
 if TYPE_CHECKING:
-    from records import HookAnswer
+    from records_thread import HookAnswer
     from session_types import Event
     from typing import Callable, Mapping
 
@@ -72,12 +73,12 @@ def agent_of(e: Event) -> str:
     if marked:
         return marked[0]
     tp = str(e.get("transcript_path") or "")
-    codex_home = os.path.expanduser(agents.get("codex").home)
+    codex_home = os.path.expanduser(agents.get_profile("codex").home)
     if (
         "turn_id" in e
         or tp.startswith(codex_home + os.sep)
         or "/.codex/" in tp
-        or e.get("hook_event_name") == "PermissionRequest"
+        or e.get("hook_event_name") == kinds.PERMISSION_REQUEST
     ):
         return "codex"
     return UNMARKED
@@ -88,9 +89,9 @@ _CALLER: list[str] = []  # the agent of the event this process read last (normal
 
 def caller() -> str:
     """The agent this hook runs for, by its profile's id (one of kinds.AGENTS): the event's that normalize read last,
-    Claude Code's before any (agents.of). Only for the writers of a thread's log that are never handed the event: a
+    Claude Code's before any (agents.find_agent). Only for the writers of a thread's log that are never handed the event: a
     task's mark and its list (mark_box.log_named, todo_list) and the commits a newly named task claims
-    (commit_stamps.claim_waiting). A writer with the event in hand names its agent from it (agents.of)."""
+    (commit_stamps.claim_waiting). A writer with the event in hand names its agent from it (agents.find_agent)."""
     return _CALLER[0] if _CALLER else agents.STORED
 
 
@@ -102,8 +103,8 @@ def calls_as(agent: str) -> None:
 
 def profile(e: Event) -> agents.Profile:
     """The profile of the agent an event is from: the "agent" normalize added, or Claude Code's for an event with none
-    (as its own events come, and stored ones: agents.of)."""
-    return agents.get(agents.of(e))
+    (as its own events come, and stored ones: agents.find_agent)."""
+    return agents.get_profile(agents.find_agent(e))
 
 
 def cursor_format(e: Event) -> bool:
@@ -182,13 +183,41 @@ def trace(hook: str) -> None:
         pass  # as the log: a crash report must never fail the session either
 
 
+class _Traced:
+    """traced's block: see traced."""
+
+    __slots__ = ("hook",)
+
+    def __init__(self, hook: str) -> None:
+        self.hook = hook
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, tb: object) -> bool:
+        if kind is None or not issubclass(kind, Exception):
+            return False  # finished, or an interrupt or exit: it goes on up
+        trace(self.hook)
+        return True
+
+
+def traced(hook: str) -> _Traced:
+    """Run a with block so it never gets in the way of the hook.
+
+    `with agentio.traced(hook):` writes down an Exception the block raises under hook (trace), and the hook goes on
+    after the block; an interrupt or exit goes on up. A with block, not a call,
+    so the traceback written starts in the caller's own function, as an except block there would have it.
+    Not a shortcut: a hook is never in the way, and this is where its failure is written down."""
+    return _Traced(hook)
+
+
 def background() -> list[str]:
     """The start of the command for work a hook leaves running after it returns: taskpolicy -b puts it on the
     efficiency cores, so the fan stays off; nothing on a Mac without taskpolicy."""
     return ["/usr/sbin/taskpolicy", "-b"] if reads.exists("/usr/sbin/taskpolicy", "setup") else []
 
 
-# each field a hook reads, by the type it must have (records.HookEvent): another type is left out, as if it weren't sent
+# each field a hook reads, by the type it must have (records_thread.HookEvent): another type is left out, as if it weren't sent
 _FIELDS: dict[str, tuple[type, ...]] = {
     **dict.fromkeys(
         (
@@ -232,7 +261,9 @@ def normalize(raw: object) -> Event:
     sent = {k: v for k, v in raw.items() if isinstance(k, str) and _fits(k, v)}
     if not _is_event(sent):
         return {}  # never: sent holds only what fits
-    named_as = agents.get(agents.of({"agent": agent_of(sent)})).hook_fields  # Grok's camelCase, as Claude Code's
+    named_as = agents.get_profile(
+        agents.find_agent({"agent": agent_of(sent)})
+    ).hook_fields  # Grok's camelCase, as Claude Code's
     both = {**{named_as[k]: v for k, v in sent.items() if k in named_as}, **sent}  # a field sent in both: its own
     if "hook_event_name" not in sent and isinstance(both.get("hook_event_name"), str):  # Grok's name alone
         both["hook_event_name"] = pascal(str(both["hook_event_name"]))
@@ -241,7 +272,7 @@ def normalize(raw: object) -> Event:
         return {}  # never: kept holds only what fits
     e = kept
     e["agent"] = agent_of(e)
-    _CALLER[:] = [agents.of(e)]
+    _CALLER[:] = [agents.find_agent(e)]
     if not cursor_format(e):
         if cwd := e.get("cwd"):
             e["cwd"] = _spelled(cwd)
@@ -344,7 +375,7 @@ def _on(e: Event, on: Callable[[str], bool]) -> bool:
         # tick on this Mac
         return True
     # no known agent: input that isn't an object ({})
-    return agents.known(agent) and on(profile(e).id)
+    return agents.is_known_agent(agent) and on(profile(e).id)
 
 
 def block_prompt(e: Event, reason: str) -> HookAnswer:
@@ -459,21 +490,20 @@ def decide(e: Event, reason: str) -> HookAnswer:
     copilot-cli-reference/cli-hooks-reference)."""
     out: HookAnswer = {
         "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
+            "hookEventName": kinds.PRE_TOOL,
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
         }
     }
     if cursor_format(e):
         out.update({"permission": "deny", "agent_message": reason, "user_message": reason})
-    elif agent_of(e) == "copilot":
-        out.update({"permissionDecision": "deny", "permissionDecisionReason": reason})
-    elif agent_of(e) == "goose":  # its PreToolUse reads only decision and reason (its hooks/mod.rs classify_output)
-        out.update({"decision": "block", "reason": reason})
+    elif (p := agents.PROFILES.get(agent_of(e))) and p.deny_fields:  # a server-only agent's word has no profile
+        decision, word, why = p.deny_fields
+        out[decision], out[why] = word, reason
     return out
 
 
-AGENT_PROCS = set(agents.procs())  # Claude Code's, Codex's and the Cursor CLI's processes
+AGENT_PROCS = set(agents.list_agent_processes())  # Claude Code's, Codex's and the Cursor CLI's processes
 
 
 def twin(e: Event, script: str) -> bool:
@@ -538,13 +568,23 @@ def twin(e: Event, script: str) -> bool:
     )
 
 
+def heard(e: Event, script: str) -> bool:
+    """Say whether script answers this event.
+
+    It does when Shabash answers its agent's hooks (answered), the chat is one Shabash is in (whose_chat.ours, which keeps a failure's words out of the log until it says yes), and this run isn't the copy that
+    steps aside for the agent's own entry (twin). Asked in that order, each only when the one before says yes."""
+    import whose_chat
+
+    return answered(e) and whose_chat.ours(e) and not twin(e, script)
+
+
 def helper_ready(agent: str, call: str | None = None) -> bool:
     """Shabash's helper (shabash_mcp.py) is set up in this agent, so it can save its task and checklist without asking.
     Never while the last install left a note that it stayed out (hooks.helper_notes: a `shabash` server of the
     person's own, a file that didn't read). For Claude Code, whose own program puts the helper in (no helper_file),
-    by what the install kept: its saves went through a press of Add these or Update (hooks._saves_now). call: also
+    by what the install kept: its saves went in at an install, a launch's included (hookperms.saves_now). call: also
     that this one save (one of kinds.SAVES_OF the agent) runs without asking, by the same record (kinds.saves_shown):
-    one this build added that no press has shown yet asks first, and Settings says to press Update."""
+    one this build added that no install has recorded yet asks first, and Settings says to press Update."""
     import flags, kinds
 
     kept = [own.read_dict(os.path.join(flags.home(), x)) or {} for x in (kinds.HOOKS_ADDED, kinds.HELPER_NOTES)]
@@ -554,7 +594,7 @@ def helper_ready(agent: str, call: str | None = None) -> bool:
         entry = kinds.save_entries(agent, (call,))
         if not entry or kinds.saves_shown(agent, kept[0]).get(entry[0]) is None:
             return False
-    f = agents.get(agent).helper_file
+    f = agents.get_profile(agent).helper_file
     if not f:
         form = kinds.SAVE_FORMS.get(agent)  # none for an agent with no helper (Goose): nothing it saves
         if form is None:

@@ -1,9 +1,10 @@
 """A chat's marks (marks/<session>.jsonl): the threads it has been on, by their IDs, and the work it filed for later.
-Part of the prompt hook (session_event.py)."""
+Part of the session-event hook (session_event.py)."""
 
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
+from typing import NamedTuple  # the hooks that load this module have loaded typing already (gitplace)
 import own, taskbox, threadid  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -12,7 +13,9 @@ if TYPE_CHECKING:
 
     from typing_extensions import TypeGuard  # typing's own from 3.10
 
-    from records import ListFile, Project, TookMark
+    from records_carried import ListFile
+    from records_thread import Project
+    from records_session import TookMark
 
 
 def last_mark(home: str, sid: str) -> TookMark | None:
@@ -22,37 +25,44 @@ def last_mark(home: str, sid: str) -> TookMark | None:
 
 def thread_of(mid: object) -> str | None:
     """A mark's thread, by the ID it carries (an old ID resolved to the new one), or None for a mark with none. Never
-    from the task's name (Robin, 15 Oct: "forget name matching"): two threads may share a name."""
+    from the task's name: two threads may share a name."""
     tid = threadid.resolve(mid) if isinstance(mid, str) and mid else None
     return tid or None
 
 
-def current_task(home: str, sid: str | None) -> tuple[str, str | None] | None:
-    """(task, thread id or None) this chat is on now: the last it named (session_tasks), or None before it names one."""
+class CurrentTask(NamedTuple):
+    """The task a chat is on now, as its marks name it."""
+
+    name: str
+    thread_id: str | None  # None: a mark the hook couldn't place in a project
+
+
+def current_task(home: str, sid: str | None) -> CurrentTask | None:
+    """The task this chat is on now: the last it named (session_tasks), or None before it names one."""
     tasks = session_tasks(home, sid) if sid else []
-    return tasks[-1] if tasks else None
+    return CurrentTask(*tasks[-1]) if tasks else None
 
 
 def named_the_other_way(home: str, sid: str, task: str, way: str) -> str | None:
     """The thread this chat is on, when a task named with no ID is that one again, by the other of the two ways a chat
     is told of (chat_tools.without): "tool" after its file, or "file" after the tool, as its marks keep it. Only under
-    the name just given, and never two by one way, which are two tasks (Robin, 15 Oct: "forget name matching"). A thread
+    the name just given, and never two by one way, which are two tasks: a name alone never joins one. A thread
     with no way kept (a mark from before they were) is never joined."""
     now = current_task(home, sid)
-    if not now or not now[1] or now[0] != task:
+    if not now or not now.thread_id or now.name != task:
         return None
-    ways = {m["way"] for m in session_marks(home, sid) if m.get("way") and thread_of(m.get("id")) == now[1]}
-    return now[1] if ways and way not in ways else None
+    ways = {m["way"] for m in session_marks(home, sid) if m.get("way") and thread_of(m.get("id")) == now.thread_id}
+    return now.thread_id if ways and way not in ways else None
 
 
 def thread_list(company: str, tid: str | None) -> ListFile | None:
-    """A thread's own to-do list in the company (checklist.find by its ID), or None with no thread or no list.
+    """A thread's own to-do list in the company (listread.find by its ID), or None with no thread or no list.
     checklist loads only here, once a thread is asked about: it's slow to load on every prompt."""
     if not tid:
         return None
-    import checklist
+    import listread
 
-    return checklist.find(company, thread=tid)
+    return listread.find(company, thread=tid)
 
 
 def session_tasks(home: str, sid: str) -> list[tuple[str, str | None]]:
@@ -69,13 +79,13 @@ def session_tasks(home: str, sid: str) -> list[tuple[str, str | None]]:
 
 
 def chat_home(home: str, company: str, sid: str) -> str | None:
-    """The chat whose branch this chat's work goes into (checklist.chat_home), from the threads it has taken up here in
+    """The chat whose branch this chat's work goes into (chatbranches.chat_home), from the threads it has taken up here in
     the order it first took each up (its marks, oldest first): a chat opened to carry a thread on took that one up
     first, whatever it was renamed to since."""
-    import checklist
+    import chatbranches
 
     took = [thread_of(m.get("id")) for m in session_marks(home, sid) if not m.get("asked")]
-    return checklist.chat_home(company, sid, [t for t in dict.fromkeys(took) if t])
+    return chatbranches.chat_home(company, sid, [t for t in dict.fromkeys(took) if t])
 
 
 def known_thread(home: str, sid: str | None, p: Project | None, tid: str) -> bool:
@@ -88,11 +98,11 @@ def known_thread(home: str, sid: str | None, p: Project | None, tid: str) -> boo
         return True
     if tid in set(threadid.old_to_new().values()):
         return True
-    import checklist
+    import kinds, listindex, listread  # loaded only when the cheaper answers above found nothing
 
-    if p and (checklist.index_of(p["key"]).get("thread:" + tid) or checklist.find(p["key"], thread=tid)):
+    if p and (listindex.index_of(p["key"]).get(kinds.thread_key(tid)) or listread.find(p["key"], thread=tid)):
         return True  # its list, by the index or by its file's name (a list from before the index, or mid-migration)
-    return checklist.by_id(tid) is not None
+    return listread.by_id(tid) is not None
 
 
 def stamped(said: TookMark, t: int | None = None) -> TookMark:
@@ -131,7 +141,7 @@ def jsonl(path: str) -> list[dict[str, object]]:
 
     try:
         with own.open_text(path) as fh:
-            return [m for m in bgjobs.records(fh) if isinstance(m.get("task"), str) and m["task"]]
+            return [m for m in bgjobs.read_json_records(fh) if isinstance(m.get("task"), str) and m["task"]]
     except OSError:  # none yet
         return []
 
@@ -170,14 +180,13 @@ def session_marks(home: str, sid: str) -> list[TookMark]:
 
 def waiting_here(home: str, sid: str) -> list[tuple[str, str]]:
     """[(name, thread id)] of work this chat filed for later and hasn't marked as its task since, by its thread's ID,
-    oldest first; not work whose latest filing waits for a day still to come (`after:`; Robin, 8 Oct: a task for
-    around Nov 8 was started on Oct 8), not work whose list is finished or put away (Robin, 9 Oct: a task another
-    one's commit finished was still offered), and not work closed since this chat filed it (sessiongate.let_go: filed
-    again from another chat, it's that chat's to start; 8 Dec: keep going sent Claude to start work closed on Robin's
-    word). Filed work with no thread ID (made where Shabash knew no project) is left out: nothing but its name would say
+    oldest first; not work whose latest filing waits for a day still to come (`after:`), not work whose list is
+    finished or put away (another task's commit may have finished it), and not work closed since this chat filed it
+    (chatmerge_gate.let_go: filed again from another chat, it's that chat's to start; closed, it's never started again
+    here). Filed work with no thread ID (made where Shabash knew no project) is left out: nothing but its name would say
     when it was started."""
     import datetime
-    import parks, sessiongate  # parks imports this module
+    import parks, chatmerge_gate  # parks imports this module
 
     today = datetime.date.today().isoformat()
     last: dict[str, TookMark] = {}  # thread id -> its latest mark in this chat
@@ -197,19 +206,18 @@ def waiting_here(home: str, sid: str) -> list[tuple[str, str]]:
         first.setdefault(thread_of(m.get("id")), i)
     out.sort(key=lambda x: first.get(x[1], 0))
     filed = {tid: float(last[tid].get("t") or 0) / 1000 for _, tid in out}
-    over = sessiongate.let_go(home, filed) | {r.get("id") for r in parks.pending_closes(home, sid)}
+    over = chatmerge_gate.let_go(home, filed) | {r.get("id") for r in parks.pending_closes(home, sid)}
     return [x for x in out if x[1] not in over and not finished_here(x[1])]
 
 
 def finished_here(mid: str | None) -> bool:
-    """A task whose to-do list is all ticked or put away, found by its thread's ID wherever the chat is now (Robin,
-    13 Oct: a chat whose folder was ~/.shabash/checklists, after ticking a list there, was offered a task another chat
-    had finished, and /thread then opened that task's old PR). mid: the task's mark's ID. False for a task with no
+    """A task whose to-do list is all ticked or put away, found by its thread's ID wherever the chat is now, so a
+    chat in ~/.shabash/checklists is never offered a task another chat finished. mid: the task's mark's ID. False for a task with no
     thread."""
-    import checklist
+    import listread
 
     tid = thread_of(mid)
-    c = checklist.by_id(tid) if tid else None
+    c = listread.by_id(tid) if tid else None
     if c is None:
         return False
     return bool(c.get("archived")) or bool(c.get("total")) and c["done"] >= c["total"]

@@ -1,11 +1,13 @@
-"""The task mailbox (checklists/_now): the mark Claude leaves when its work moves on, taken and kept with its
-thread's ID and list, and the task the chat moved to. Part of the prompt hook (session_event.py)."""
+"""Take the mark Claude leaves in the task mailbox when its work moves on, and keep its new task.
+
+The mailbox is checklists/_now. Each mark is kept with its thread's ID and list. Part of the session-event hook
+(session_event.py)."""
 
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, base, own, threadid, shabash_line  # the hooks' shared modules, most of them copies of the engine's
-from base import tilde  # a path as Shabash shows one: ~ for your home folder
+import agentio, base, chat_lines, kinds, own, threadid, shabash_line  # the hooks' shared modules, most of them copies of the engine's
+from base import shorten_home_path  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
 import chat_branch, chat_marks, chat_place, commit_stamps, parks, work_level
@@ -15,7 +17,8 @@ if TYPE_CHECKING:
     from typing import Literal, Mapping, Optional
 
     import threadlog
-    from records import LeftOpen, ListFile, TookMark
+    from records_session import LeftOpen, TookMark
+    from records_carried import ListFile
 
     Typed = Optional[Mapping[str, object]]  # a typed task's record: save_task's work, asks and questions
     Filed = Literal["short", "id", "follows", "ignored", "after", "repos", "owner", "company", "route", "scope", "todo"]
@@ -23,12 +26,13 @@ if TYPE_CHECKING:
 
 
 def todo_list(home: str, rec: TookMark, cwd: str | None, place: PlaceFn | None = None) -> ListFile | None:
-    """A new task's to-do list, written with its name, becomes its checklist where the app finds it: under its thread
-    (checklists/<company>/thread-<id>.md), and under the branch too when the branch has none. A task that has a list
-    keeps it. Returns the list, or None when the folder isn't one Shabash knows (build.py writes it then). place:
-    place_of, when the caller has it. From a folder of repos, a task that names its repos (`repos:`) is filed under the
-    first, and its list says which (a `Repos:` line). A typed thread (its log has asks) keeps its list as its log
-    gives it: a note's steps and ticks change nothing there."""
+    """Make a new task's to-do list, written with its name, its checklist where the app finds it.
+
+    Filed under its thread (checklists/<company>/thread-<id>.md), and under the branch too when the branch has none. A
+    task that has a list keeps it. Returns the list, or None when the folder isn't one Shabash knows (build.py writes it
+    then). place: place_of, when the caller has it. From a folder of repos, a task that names its repos (`repos:`) is
+    filed under the first, and its list says which (a `Repos:` line). A typed thread (its log has asks) keeps its list
+    as its log gives it: a note's steps and ticks change nothing there."""
     w, start = chat_place.list_place(home, rec, cwd, place)
     if not w:
         return None
@@ -37,36 +41,39 @@ def todo_list(home: str, rec: TookMark, cwd: str | None, place: PlaceFn | None =
     tid = chat_marks.thread_of(rec.get("id"))
     if not tid:
         return None  # a mark with no thread: build.py writes its list once a thread holds it
-    import checklist
+    import listheader, listread, listwrite
 
-    have = checklist.find(p["key"], key="thread:" + tid, thread=tid)
+    have = listread.find(p["key"], key=kinds.thread_key(tid), thread=tid)
     if have:
         return have  # its list is its record's (thread_calls.take_task): a note's steps and ticks change nothing there
     before, _, _ = work_level.list_end(w, None, cwd, tid)
-    c = checklist.set_follows(
-        checklist.write_list(
-            p["key"], "thread:" + tid, rec["task"], rec["todo"], repos=repos, before=before, thread=tid
+    c = listheader.set_follows(
+        listwrite.write_list(
+            p["key"], kinds.thread_key(tid), rec["task"], rec["todo"], repos=repos, before=before, thread=tid
         ),
         rec.get("follows"),
     )
-    c = checklist.set_owner(c, rec.get("owner"))  # someone else's part: the list says whose
-    c = checklist.set_ignored(c, rec.get("ignored"))  # only files git ignores: no branch or PR (thread_branch)
-    c = checklist.set_company(c, rec.get("company"))  # which of the person's companies it's in, as Claude picked
-    c = checklist.set_short(c, rec.get("short"))  # its name in a few words, as Claude wrote it (else cut from the name)
-    c = checklist.set_route(c, rec.get("route"), rec.get("scope"))
+    c = listheader.set_owner(c, rec.get("owner"))  # someone else's part: the list says whose
+    c = listheader.set_ignored(c, rec.get("ignored"))  # only files git ignores: no branch or PR (thread_branch)
+    c = listheader.set_company(c, rec.get("company"))  # which of the person's companies it's in, as Claude picked
+    c = listheader.set_short(
+        c, rec.get("short")
+    )  # its name in a few words, as Claude wrote it (else cut from the name)
+    c = listheader.set_route(c, rec.get("route"), rec.get("scope"))
     if c:
-        shabash_line.say(f"Started a thread: {rec['task']}")
-        checklist.log_steps(c)  # the list as made, in the thread's own log
+        shabash_line.say(chat_lines.STARTED.format(task=rec["task"]))
+        listwrite.log_steps(c)  # the list as made, in the thread's own log
     return c  # its branch: thread_branch, for a task the chat starts (never one filed for later)
 
 
 def with_record(
     home: str, sid: str, said: TookMark, cwd: str | None, place: PlaceFn | None, typed: Mapping[str, object]
 ) -> TookMark:
-    """A typed task's mark (said, with its thread's ID), taken all or nothing: its `named` line and its record's lines
-    (save_task's work, asks and questions, which Shabash's helper takes in the call) written in one save to the log
-    of the thread it lands on, the mark kept while that log is still this save's, and its list written from them
-    (thread_calls.take_task). No
+    """Take a typed task's mark all or nothing: its thread's log lines, the mark, and its list.
+
+    said: the mark, with its thread's ID. Its `named` line and its record's lines (save_task's work, asks and
+    questions, which Shabash's helper takes in the call) are written in one save to the log of the thread it lands on,
+    the mark kept while that log is still this save's, and its list written from them (thread_calls.take_task). No
     tick is carried. The mark gets "saved", what the agent is told (the IDs its asks have), and "list", where its
     list is (none when it couldn't be made yet), neither kept in the mark. Raises thread_calls.Refused, with the line
     the agent is told, when the lines aren't written: then nothing is kept, so the same call sent again is new."""
@@ -87,7 +94,9 @@ def with_record(
             raise thread_calls.Refused(f"Not saved: the chat's mark wasn't kept ({e.strerror or e}).") from None
 
     named = named_line(sid, rec)
-    c, saved = thread_calls.take_task(home, sid, tid, agentio.caller(), rec, typed, w[0]["key"], repos, named, keep)
+    c, saved = thread_calls.take_task(
+        home, sid, tid, agentio.caller(), rec, typed, w.project["key"], repos, named, keep
+    )
     out: TookMark = {**kept[0], "saved": saved}
     if c:
         out["list"] = c["path"]
@@ -95,7 +104,9 @@ def with_record(
 
 
 def named_line(sid: str, rec: TookMark) -> threadlog.Event:
-    """A mark as its thread's `named` line (threadlog): its name, its short name and the chat."""
+    """Return a mark as its thread's named line: its name, its short name and the chat.
+
+    The line is threadlog's `named` kind."""
     import threadlog
 
     e: threadlog.Event = {
@@ -112,10 +123,11 @@ def named_line(sid: str, rec: TookMark) -> threadlog.Event:
 
 
 def log_named(home: str, sid: str, rec: TookMark, given: object) -> None:
-    """The mark just kept for a task the agent named, as a `named` line of its thread's log, by the thread's ID. A
-    thread made by this mark (its ID isn't the one the note gave: with_thread_id made it) gets its log with this
-    line; a thread from before the log has none, and this line is left out as its others are. A mark with no thread
-    writes none."""
+    """Log the mark just kept for a task the agent named in its thread's log, by the thread's ID.
+
+    Written as a `named` line. A thread made by this mark (its ID isn't the one the note gave: with_thread_id made it)
+    gets its log with this line; a thread from before the log has none, and this line is left out as its others are. A
+    mark with no thread writes none."""
     tid = chat_marks.thread_of(rec.get("id"))
     if not tid:
         return
@@ -128,7 +140,7 @@ def log_named(home: str, sid: str, rec: TookMark, given: object) -> None:
 # to a one-file mailbox inside the checklists folder (the one folder it may already edit, so no new permission). The
 # next time this hook runs (after that tool), it takes the file, cleans it, and keeps the mark in
 # ~/.shabash/marks/<session>.jsonl, which Claude can't edit. Shabash's build splits the session at the marks (marks.py).
-BOX = ("checklists", "_now")  # a company's folder never starts with "_": checklist.slug makes it "-"
+BOX = ("checklists", "_now")  # a company's folder never starts with "_": checklist_text.slug makes it "-"
 
 
 def box_path(home: str, sid: str) -> str:
@@ -136,25 +148,36 @@ def box_path(home: str, sid: str) -> str:
 
 
 def box_waiting(home: str, sid: str) -> bool:
-    """Whether this session's mailbox holds a mark not yet taken, looked for without following a linked folder."""
+    """Whether this session's mailbox holds a mark not yet taken.
+
+    Looked for without following a linked folder."""
     if not own.lexists(box_path(home, sid)):
         return False  # one stat, almost always
-    import checklist
+    import belowfiles
 
-    return checklist.exists_below(os.path.join(home, BOX[0]), box_path(home, sid))
+    return belowfiles.exists_below(os.path.join(home, BOX[0]), box_path(home, sid))
 
 
-# the sessions whose task file, just read, named no task: kept for this hook's run only, for the note that says so
-UNNAMED: dict[str, bool] = {}
+# the sessions whose task file, just read, saved nothing, with what the agent is told of it: kept for this hook's run
+# only, for the note that says so (unsaved_note)
+UNSAVED: dict[str, str] = {}
 UNNAMED_SAID = (
     "Shabash: that task file named no task, so nothing was filed or changed. Write the task's name on its first line, "
     "then its other lines (`id:`, `ignored`, `park`, its steps)."
 )
+# a task file whose record the check refused (thread_calls.Refused): the refusal, and the file's form to write it in
+REFUSED_SAID = (
+    "Shabash: that task file wasn't saved, so nothing was filed or changed. {why} Write the file again: its name, "
+    "then `work: fix`, `change` or `question`, each `- [ ] step` with its kind on the line under it ({kinds}), and "
+    "for a fix or change `before:` and `after:` lines, what happens now and once it's done."
+)
 
 
 def _named_by_id(home: str, sid: str, text: str) -> TookMark | None:
-    """A task file that names no task but carries the ID of a thread this chat was on is about that thread, under the
-    name on record for it (26 Nov: `id: …` and `ignored` alone named the task "ignored"). None when the file has no
+    """Name a task file that names no task by the thread of this chat whose ID it carries.
+
+    The file is about that thread, under the name on record for it, so `id: …` and `ignored` alone never name a task
+    "ignored". None when the file has no
     `id:` line, or its thread isn't one of this chat's: nothing says which task it means."""
     import taskbox
 
@@ -163,30 +186,53 @@ def _named_by_id(home: str, sid: str, text: str) -> TookMark | None:
     return taskbox.parse(names[0] + "\n" + text) if names else None
 
 
-def unnamed_note(sid: str) -> str | None:
-    """What the agent is told when the task file it just wrote named no task; None when it named one."""
-    return UNNAMED_SAID if UNNAMED.get(sid) else None
+def unsaved_note(sid: str) -> str | None:
+    """Return what the agent is told when the task file it just wrote saved nothing.
+
+    It named no task, or its record was refused. None when it was saved."""
+    return UNSAVED.get(sid)
+
+
+def file_record(home: str, got: TookMark, text: str, cwd: str | None, place: PlaceFn | None = None) -> Typed:
+    """Return the record a task file saves, as the helper's call with the same fields would.
+
+    That is its `work:` line, its steps as
+    asks, each with the kind on the line under it as its type, and its `start:`, `before:` and `after:` lines (taskbox.read_record).
+    Checked when it's taken (with_record) as save_task's is, so a file and a call make the same record.
+
+    None for a file with no `work:` line, which is taken as a call with no `work` is (its steps the agent's list),
+    for a park or close, and for one from a folder Shabash doesn't track, which has no project to keep a record in
+    (its mark is kept unplaced, and said: with_thread_id)."""
+    import taskbox
+
+    lines = taskbox.read_record(text)
+    if "work" not in lines or got.get("park") or not chat_place.list_place(home, got, cwd, place)[0]:
+        return None
+    asks = [{"text": s["text"], **({"type": s["type"]} if "type" in s else {})} for s in got.get("todo") or []]
+    return {**lines, **({"asks": asks} if asks else {})}
 
 
 def take_mark(
     home: str, sid: str, cwd: str | None = None, place: PlaceFn | None = None, cloud: bool = False
 ) -> TookMark | None:
-    """The mark Claude left since this hook last ran: recorded, and the mailbox emptied so the next one is a new file
+    """Take the mark Claude left since this hook last ran, or None when there's none.
+
+    Recorded, and the mailbox emptied so the next one is a new file
     (the Write tool writes a new file without reading it first). A new task's to-do list, written with its name,
     becomes its checklist (todo_list). None when there's none: one stat, almost always. The hook and Shabash's helper
-    both take this chat's mailbox (shabash_mcp._chat): taken by one alone (checklist.take_below), so a note is never
+    both take this chat's mailbox (shabash_mcp._chat): taken by one alone (belowfiles.take_below), so a note is never
     taken twice. cloud: a Claude cloud session's event, handed on here (cloudinbox.hand_on), whose branch is the
     cloud's (with_branch)."""
     box = box_path(home, sid)
     if not own.lexists(box):
         return None  # one stat, almost always: no mailbox
-    import checklist  # takes the mailbox without following a link (Claude may edit this folder)
+    import belowfiles  # takes the mailbox without following a link (Claude may edit this folder)
 
     top = os.path.join(home, BOX[0])
-    if not checklist.exists_below(top, box):
+    if not belowfiles.exists_below(top, box):
         return None  # only through a _now that is a link: never looked into
     try:
-        text = checklist.take_below(top, box, 4000, errors="ignore")
+        text = belowfiles.take_below(top, box, 4000, errors="ignore")
     except FileNotFoundError:
         return None  # the other taker has it
     import taskbox
@@ -195,9 +241,24 @@ def take_mark(
     if not got:
         got = _named_by_id(home, sid, text)
     if not got:
-        UNNAMED.update({sid: True} if text.strip() else {})  # written, and named no task: said at once (unnamed_note)
+        UNSAVED.update({sid: UNNAMED_SAID} if text.strip() else {})  # written, and named no task: said at once
         return None
-    return take_note(home, sid, got, cwd, place, cloud=cloud)
+    if not got.get("id") and not got.get("later") and not got.get("park"):
+        # the task this chat is on, named again the other way (its file after the tool, or the tool after its file)
+        again = chat_marks.named_the_other_way(home, sid, got["task"], str(got.get("way") or "file"))
+        got = {**got, "id": again} if again else got
+    # a cloud session's has no record: its list is the cloud's own (cloudinbox), with no helper there to record with
+    typed = None if cloud else file_record(home, got, text, cwd, place)
+    import thread_calls
+
+    try:
+        took = take_note(home, sid, got, cwd, place, typed, cloud=cloud)
+    except thread_calls.Refused as e:
+        UNSAVED[sid] = REFUSED_SAID.format(why=e, kinds=", ".join(kinds.STEP_KINDS))
+        return None
+    if took and took.get("saved") and not took.get("filed") and took.get("id") != got.get("id"):
+        shabash_line.say(f"Started a thread: {took['task']}")  # the helper's own takes say it after the call
+    return took
 
 
 def take_note(
@@ -209,23 +270,23 @@ def take_note(
     typed: Typed = None,
     cloud: bool = False,
 ) -> TookMark | None:
-    """A task note, read (taskbox.parse), taken: its mark kept with its thread's ID, its thread's log started or
+    """Take a task note: keep its mark, start its thread's log, make its list and link its branch.
+
+    Read by taskbox.parse: its mark kept with its thread's ID, its thread's log started or
     added to, its list made, its branch linked. The one taking of a note, whoever read it: the hook, from the mailbox
     an agent wrote (take_mark), and Shabash's helper, in a save_task call that carries `work` (typed: the call's
     work, asks and questions, saved as the thread's record: with_record). cloud: as take_mark's. With typed it raises
     thread_calls.Refused when the record isn't written, and the mark carries "saved": what the agent is told of it."""
     said: TookMark = {**got}  # the mark as the steps below add to it
+    if typed is not None:
+        said.pop("todo", None)  # its steps are its record's asks, from which its list is written
     if said.get("park"):  # parked or closed here, never the chat's task now; it takes no record (the helper refuses)
         w = chat_place.known_place(place, cwd, home)
         return parks.park_later(home, sid, said, w) if said["park"] == "park" else parks.close_mark(home, sid, said, w)
     if said.get("later"):
         return file_later(home, sid, said, cwd, place, typed)
     before = chat_marks.session_tasks(home, sid)
-    way = said.setdefault("way", "file")
-    if typed is None and not said.get("id"):
-        again = chat_marks.named_the_other_way(home, sid, said["task"], way)
-        if again:
-            said["id"] = again
+    said.setdefault("way", "file")
     given = said.get("id")
     said = with_thread_id(home, sid, said, cwd, place)
     said = with_follows(said, cwd, home, place)
@@ -236,58 +297,55 @@ def take_note(
         rec = chat_marks.keep_mark(home, sid, said)
         log_named(home, sid, rec, given)
     if typed is None and said.get("todo"):
-        try:
+        with agentio.traced("session_event todo list"):
             c = todo_list(home, rec, cwd, place=place)
             if c:
                 rec = {**rec, "list": c["path"]}  # not kept in the mark: where the list is, for the note to Claude
-        except Exception:
-            agentio.trace("session_event todo list")
     mark_ignored(home, said, rec, cwd, place)
     rec = with_branch(home, sid, rec, before, cwd, place, cloud)
     if before and (before[-1][1] is None or before[-1][1] != rec.get("id")):  # left for another thread
-        try:
+        with agentio.traced("session_event left behind"):
             left = left_behind(home, cwd, *before[-1], place=place)
             if left:
                 rec = {**rec, "left": left}  # not kept either: for the note to Claude
                 note_leaving(home, sid, left)
-        except Exception:
-            agentio.trace("session_event left behind")
     notes = joined_notes(home, rec, before)
     return {**rec, "notes": notes} if notes else rec
 
 
 def joined_notes(home: str, rec: TookMark, before: list[tuple[str, str | None]]) -> str | None:
-    """Where the agent notes of a typed thread kept by a chat before this one are (checklist.NOTES), when this chat
-    takes the thread up for the first time (no task it was on before is this thread: before) and the file is there,
-    looked up by name and never opened; for the note to Claude (list_note). None otherwise: an old thread, a thread
-    the chat was on already, no notes written."""
-    import checklist, threadlog
+    """Return where an earlier chat's agent notes for a typed thread are, when this chat first takes it up.
+
+    The notes are threaddocs.NOTES; taken up for the first time (no task it was on before is this thread: before) and
+    the file is there, looked up by name and never opened; for the note to Claude (list_note). None otherwise: an old
+    thread, a thread the chat was on already, no notes written."""
+    import belowfiles, listindex, listread, threaddocs, threadlog
 
     tid = chat_marks.thread_of(rec.get("id"))
     if not tid or any(t == tid for _, t in before) or not threadlog.typed(threadlog.read(home, tid)):
         return None
-    c = checklist.by_id(tid)
-    p = checklist.notes_path(c["path"]) if c else None
-    return p if p and checklist.exists_below(checklist.ROOT, p) else None
+    c = listread.by_id(tid)
+    p = threaddocs.notes_path(c["path"]) if c else None
+    return p if p and belowfiles.exists_below(listindex.ROOT, p) else None
 
 
 def mark_ignored(home: str, said: TookMark, rec: TookMark, cwd: str | None, place: PlaceFn | None) -> None:
-    """A task named again with `ignored` or `not ignored` and no list (one with a list gets it in todo_list): its
-    thread's list gets or loses its `Files: ignored by git` line (checklist.set_ignored), or, for a typed thread, a
-    `sized` line of its record that says so (threadfiles.sized), from which its list is written. A failure is written down, and the mark goes on."""
+    """Mark or unmark a thread's work as only in ignored files, when its task is named again with no list.
+
+    Named with `ignored` or `not ignored`; one with a list gets it in todo_list. Its thread's list gets or loses its
+    `Files: ignored by git` line (listheader.set_ignored), or, for a typed thread, a `sized` line of its record that
+    says so (threadfiles.sized), from which its list is written. A failure is written down, and the mark goes on."""
     flag = said.get("ignored")
     if flag is None or said.get("todo"):
         return
-    import checklist, threadfiles
+    import listheader, listread, threadfiles
 
-    try:
+    with agentio.traced("session_event ignored"):
         w = chat_place.known_place(place, cwd, home)
         tid = chat_marks.thread_of(rec.get("id"))
-        c = checklist.find(w[0]["key"], thread=tid) if w and tid else None
+        c = listread.find(w.project["key"], thread=tid) if w and tid else None
         if c and not threadfiles.sized(home, c["path"], ignored=flag):
-            checklist.set_ignored(c, flag)
-    except Exception:
-        agentio.trace("session_event ignored")
+            listheader.set_ignored(c, flag)
 
 
 def with_branch(
@@ -299,11 +357,12 @@ def with_branch(
     place: PlaceFn | None,
     cloud: bool = False,
 ) -> TookMark:
-    """The mark, with "branch_note" (not kept: for the note to Claude) and "branch_line" (for the person) when the
-    chat moved to its task, not when the task it's on was named again: the branch the thread was linked to now
-    (thread_branch). Never for a cloud session's event (cloud): the note can't reach the cloud, so a name kept here
-    would never be made, and its chat would say Branch deleted (1 Dec); its thread takes the branch the cloud reports
-    (chat_branch.cloud_branch)."""
+    """Add the thread's branch to the mark, when the chat moved to its task.
+
+    "branch_note" (not kept: for the note to Claude) and "branch_line" (for the person), not when the task it's on
+    was named again: the branch the thread was linked to now (thread_branch). Never for a cloud session's event
+    (cloud): the note can't reach the cloud, so a name kept here would never be made, and its chat would say Branch
+    deleted; its thread takes the branch the cloud reports (chat_branch.cloud_branch)."""
     if cloud or (before and before[-1][1] == rec.get("id")):
         return rec
     try:
@@ -321,9 +380,10 @@ def with_branch(
 
 
 def with_follows(said: TookMark, cwd: str | None, home: str, place: PlaceFn | None) -> TookMark:
-    """The mark with its `follows`, a link back to a thread this project has a list for, from any chat (Robin, 9 Oct:
-    work carries on finished work in a line, wherever that work was done), by its thread's ID; an id with no list, or
-    the task itself, is dropped."""
+    """Return the mark with its link back to a thread this project has a list for, from any chat.
+
+    Its `follows`, by its thread's ID: work carries on finished work in a line, wherever that work was done. An id with
+    no list, or the task itself, is dropped."""
     if not said.get("follows"):
         return said
     follows = chat_marks.thread_of(said["follows"])
@@ -336,45 +396,48 @@ def with_follows(said: TookMark, cwd: str | None, home: str, place: PlaceFn | No
 
 
 def linkable(said: TookMark, cwd: str | None, home: str, place: PlaceFn | None = None) -> bool:
-    """Whether a mark's `follows` names another thread this project has a to-do list for."""
+    """Whether a mark's link back names another thread this project has a to-do list for."""
     w = chat_place.known_place(place, cwd, home)
     if not w:
         return False
-    import checklist
+    import listread
 
     tid = str(said.get("follows") or "")
-    return bool(tid) and tid != said.get("id") and bool(checklist.find(w[0]["key"], thread=tid))
+    return bool(tid) and tid != said.get("id") and bool(listread.find(w.project["key"], thread=tid))
 
 
 def with_thread_id(
     home: str, sid: str | None, said: TookMark, cwd: str | None, place: PlaceFn | None = None
 ) -> TookMark:
-    """The mark with its thread's ID, kept with it so everything after goes by the ID (Robin, 15 Oct: "we need unique
-    hashes per thread"; "forget name matching"). An `id:` Claude gave names its thread when Shabash has that thread
-    (an old ID resolved first); a mark with none, or with one that names no thread, starts a new thread with a new
-    random ID (threadid.mint), never one made from its name, so two tasks of one name are two threads. Outside a
-    folder Shabash knows there's no project to mint in: an ID Shabash has stays, else the mark has none and says, as
-    "unplaced", the folder it was placed by."""
+    """Return the mark with its thread's ID, kept with it so everything after goes by the ID.
+
+    Each thread has its own unique ID, and nothing is matched by name. An `id:` Claude gave names its thread when
+    Shabash has that thread (an old ID resolved first); a mark with none, or with one that names no thread, starts a new
+    thread with a new random ID (threadid.mint), never one made from its name, so two tasks of one name are two threads.
+    Outside a folder Shabash knows there's no project to mint in: an ID Shabash has stays, else the mark has none and
+    says, as "unplaced", the folder it was placed by."""
     tid = chat_marks.thread_of(said.get("id"))
     try:
         w = chat_place.list_place(home, said, cwd, place)[0]
     except Exception:
         agentio.trace("session_event mark id")
         w = None
-    p = w[0] if w else None
+    p = w.project if w else None
     if tid and chat_marks.known_thread(home, sid, p, tid):
         return {**said, "id": tid}
     said = {**said}
     said.pop("id", None)
     # no project for this folder: the mark keeps no thread, and says the folder it was placed by, so a chat whose tasks
-    # Shabash can't track shows why (Robin, 2 Nov: a wonders-frontend chat named five tasks on 1 Nov and none got a
-    # thread, with no trace of why)
+    # Shabash can't track shows why, never naming tasks that get no thread with no trace of why
     return {**said, "id": threadid.mint(chat_place.project_slug(p))} if p else {**said, "unplaced": cwd or ""}
 
 
 def noted(took: TookMark | None) -> bool:
-    """Whether a mark has something Claude is told at once (list_note.list_note): a new list, a task left with steps open, work
-    filed for later, a park or close, a task kept with no thread (unplaced), or the notes of a thread it joins."""
+    """Whether a mark has something Claude is told at once.
+
+    As list_note.list_note says it: a new list, a task left with steps open, work
+    filed for later, a park or close, a task kept with no thread (unplaced), the notes of a thread it joins, or a
+    record saved from the agent's own file (the helper's call answers with its own)."""
     return bool(
         took
         and (
@@ -384,16 +447,16 @@ def noted(took: TookMark | None) -> bool:
             or took.get("parked")
             or took.get("unplaced") is not None
             or took.get("notes")
+            or took.get("saved")
         )
     )
 
 
-# Work asked for mid-task, to do after it (Robin, 7 Oct: a redesign he asked for while another task ran was never
-# written down, and two hours later nobody remembered it). One thread is one PR, so it's a new thread at once, linked
-# to this chat: Claude names it with a line `up next` in the mailbox, the message that asked is marked as that thread's
-# (its "asked" mark, so All threads has its row and its to-do list from then), and at the next message the chat goes
-# back to the task it was on (its "back"), with no word from Claude. Every note in the chat lists it until a mark of
-# this chat names it again.
+# Work asked for mid-task, to do after it, is written down at once so it's never forgotten while another task runs. One
+# thread is one PR, so it's a new thread at once, linked to this chat: Claude names it with a line `up next` in the
+# mailbox, the message that asked is marked as that thread's (its "asked" mark, so All threads has its row and its to-do
+# list from then), and at the next message the chat goes back to the task it was on (its "back"), with no word from
+# Claude. Every note in the chat lists it until a mark of this chat names it again.
 
 
 # what a filing keeps of its note, in the order taskbox.parse gives them: after, not offered before that day; owner,
@@ -421,16 +484,16 @@ def file_later(
     place: PlaceFn | None = None,
     typed: Typed = None,
 ) -> TookMark:
-    """Work to do after the current task: its own thread, from the message that asked, and its to-do list. The chat's
+    """File work to do after the current task as its own thread, with its to-do list.
+
+    From the message that asked. The chat's
     task comes back at the next message (resume_after_ask). The mark, with "filed" and "list" for the note."""
     before = chat_marks.session_tasks(home, sid)
     keep: TookMark = {"task": said["task"]}
     for k in FILED_KEEPS:
         if k in said:
             keep[k] = said[k]
-    keep = with_thread_id(
-        home, sid, keep, cwd, place
-    )  # started under another name with that id, it's still started (8 Oct)
+    keep = with_thread_id(home, sid, keep, cwd, place)  # started under another name with that id, it's still started
     new: TookMark = {**keep, "asked": True}
     if before:
         new["back"] = list(before[-1])
@@ -439,17 +502,17 @@ def file_later(
     rec: TookMark = {**chat_marks.keep_mark(home, sid, new), "filed": True}
     log_named(home, sid, rec, said.get("id"))
     if said.get("todo"):
-        try:
+        with agentio.traced("session_event up next list"):
             c = todo_list(home, rec, cwd, place=place)
             if c:
                 rec["list"] = c["path"]
-        except Exception:
-            agentio.trace("session_event up next list")
     return rec
 
 
 def resume_after_ask(home: str, sid: str) -> TookMark | None:
-    """At the message after work was filed for later: the chat back on the task it was on, marked a moment after
+    """Put the chat back on the task it was on, at the message after work was filed for later.
+
+    Marked a moment after
     this message so the filed thread keeps only the message that asked. None when the last mark isn't a filing."""
     ms = chat_marks.session_marks(home, sid)
     last = ms[-1] if ms else None
@@ -466,16 +529,20 @@ def resume_after_ask(home: str, sid: str) -> TookMark | None:
     return {**chat_marks.keep_mark(home, sid, back, t=int(time.time() * 1000) + 2000), "resumed": True}
 
 
-HANDOFF_LINE = "Hand-off: <where it stands and what's next>"  # checklist.HANDOFF reads it back
+HANDOFF_LINE = "Hand-off: <where it stands and what's next>"  # checklist_text.HANDOFF reads it back
 
 
 def leaving_path(home: str, sid: str) -> str:
-    """The thread this chat moved on from with steps open, by its id, until the next Stop has checked it (left_open)."""
+    """Return where the thread this chat left with steps open is kept, until the next Stop checks it.
+
+    Kept by its id, for left_open."""
     return os.path.join(home, "leaving", sid)
 
 
 def note_leaving(home: str, sid: str, left: LeftOpen) -> None:
-    """Kept for the next Stop: the thread this chat just moved on from with steps open (left_behind), by its id."""
+    """Keep the thread this chat just moved on from with steps open for the next Stop, by its id.
+
+    As left_behind finds it."""
     if not left.get("thread"):
         return  # no id: nothing to find its list by, and never by its name (E1)
     try:
@@ -487,27 +554,23 @@ def note_leaving(home: str, sid: str, left: LeftOpen) -> None:
 
 
 def forget_leaving(home: str, sid: str) -> None:
-    try:
-        os.remove(leaving_path(home, sid))
-    except FileNotFoundError:  # nothing kept: the usual case
-        pass
-    except OSError:
-        base.log_failure("mark_box.forget_leaving")  # anything else is a failure, said; the same fallback follows
+    base.remove_if_there(leaving_path(home, sid), "mark_box.forget_leaving")  # nothing kept: the usual case
 
 
 def left_behind(
     home: str, cwd: str | None, task: str, tid: str | None = None, place: PlaceFn | None = None
 ) -> LeftOpen | None:
-    """The task a session is leaving, when its list still has steps not ticked: {task, list, open}. On 4 Oct a task's
-    last two steps (a check for the person, and the commit) stayed unticked once the chat moved on, and the chat's
-    window was kept open for it all afternoon. place: place_of, when the caller has it."""
+    """Return the task a session is leaving when its list still has steps not ticked.
+
+    {task, list, open}, so a task's last steps, such as a check for the person and the commit, aren't left unticked
+    once the chat moves on. place: place_of, when the caller has it."""
     w = chat_place.known_place(place, cwd, home)
     if not w:
         return None
     tid = chat_marks.thread_of(tid)
     if not tid:
         return None  # no thread: no list to find (thread_list)
-    c = chat_marks.thread_list(w[0]["key"], tid)
+    c = chat_marks.thread_list(w.project["key"], tid)
     if not c or c.get("archived"):
         return None
     open_ = [i["text"] for i in c["items"] if not i["done"]]
@@ -515,37 +578,63 @@ def left_behind(
 
 
 def join_from_prompt(home: str, sid: str, prompt: str) -> TookMark | None:
-    """A session's first prompt that names one task's checklist file (Continue's job does, in the terminal, the Claude
-    and Codex apps, or pasted) puts the session on that task, as if Claude had marked it by id: the task's own row and
-    list, not a second task under whatever words Claude names it with (3 Oct: this happened to Continue's own job).
-    Only before the session has a task, and only for a path to exactly one task. The mark, or None."""
+    """Put a session on the task whose checklist its first prompt names, as if Claude had marked it.
+
+    Continue's job names one, in the terminal, the Claude and Codex apps, or pasted. The session joins the task's own
+    row and list, never a second task under whatever words Claude names it with. Only before the session has a task,
+    and only for a path to exactly one task. Returns the mark, or None."""
     if not sid or not prompt or chat_marks.session_tasks(home, sid) or box_waiting(home, sid):
         return None
     root = os.path.join(home, "checklists")
-    forms = {root, tilde(root)}
-    found: set[tuple[str, str]] = set()
-    for f in forms:  # checklist.slug keeps a company folder and a file name to these characters
-        found |= set(re.findall(re.escape(f) + r"/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+\.md)", prompt))
+    found = lists_named(root, prompt)
     if not found:
         return None  # no list named: nothing to read (and checklist not imported)
-    import checklist  # reads the index and the list without following a link (Claude may edit this folder)
+    tids = threads_listed(root, found)
+    if len(tids) != 1:
+        return None
+    tid = tids.pop()
+    task = joined_name(home, root, tid, found)
+    import taskbox
+
+    task = taskbox.plain(task or "", 80)
+    if not task:
+        return None
+    return chat_marks.keep_mark(home, sid, {"task": task, "id": tid})
+
+
+def lists_named(root: str, prompt: str) -> set[tuple[str, str]]:
+    """Return each checklist file the prompt names by its path, as its company folder and file name."""
+    forms = {root, shorten_home_path(root)}
+    found: set[tuple[str, str]] = set()
+    for f in forms:  # checklist_text.slug keeps a company folder and a file name to these characters
+        found |= set(re.findall(re.escape(f) + r"/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+\.md)", prompt))
+    return found
+
+
+def threads_listed(root: str, found: set[tuple[str, str]]) -> set[str]:
+    """Return the IDs of the threads each company's index links to the named lists."""
+    import belowfiles  # reads the index and the list without following a link (Claude may edit this folder)
 
     tids = set()
     for company, name in found:
         if company.startswith(("_", ".")):
             continue  # the task mailbox, never a list
         try:
-            idx = json.loads(checklist.read_below(root, os.path.join(root, company, "index.json"))[0])
+            idx = json.loads(belowfiles.read_below(root, os.path.join(root, company, "index.json"))[0])
         except (OSError, ValueError):  # no index for that company (or a linked one): no task there to join
             continue
         tids |= {
-            str(chat_marks.thread_of(k[len("thread:") :]))
+            str(chat_marks.thread_of(t))
             for k, v in (idx if isinstance(idx, dict) else {}).items()
-            if k.startswith("thread:") and v == name
+            if (t := kinds.thread_of_key(k)) is not None and v == name
         }
-    if len(tids) != 1:
-        return None
-    tid = tids.pop()
+    return tids
+
+
+def joined_name(home: str, root: str, tid: str, found: set[tuple[str, str]]) -> str | None:
+    """Return the joined task's name as the app shows it, else its list's heading, else None."""
+    import belowfiles
+
     task = None
     try:  # the task's name as the app shows it
         projects = chat_place.data_projects(home)
@@ -567,43 +656,35 @@ def join_from_prompt(home: str, sid: str, prompt: str) -> TookMark | None:
     if not task and len(found) == 1:
         company, name = next(iter(found))
         try:
-            text = checklist.read_below(root, os.path.join(root, company, name), 4000, errors="ignore")[0]
+            text = belowfiles.read_below(root, os.path.join(root, company, name), 4000, errors="ignore")[0]
             task = next((l.lstrip("#").strip() for l in text.splitlines() if l.startswith("# ")), None)
         except OSError:  # the list is gone: no name, so no join
             task = None
-    import taskbox
-
-    task = taskbox.plain(task or "", 80)
-    if not task:
-        return None
-    return chat_marks.keep_mark(home, sid, {"task": task, "id": tid})
+    return task
 
 
 def take_task(e: Event, kind: str, home: str, sid: str, place: PlaceFn) -> TookMark | None:
-    """The task this session moved to since the hook last ran: the mark Claude left (take_mark), or, on a prompt that
+    """Take the task this session moved to since the hook last ran, or None.
+
+    The mark Claude left (take_mark), or, on a prompt that
     names one task's checklist, that task (join_from_prompt). None when neither; a failure is written down."""
     took = None
-    try:
+    with agentio.traced("session_event mark"):
         took = take_mark(home, sid, e.get("cwd"), place=place, cloud=e.get("cloud") is True) if sid else None
-    except Exception:
-        agentio.trace("session_event mark")
-    if kind == "UserPromptSubmit" and sid and not took:
-        try:
+    if kind == kinds.PROMPT and sid and not took:
+        with agentio.traced("session_event join"):
             took = join_from_prompt(home, sid, str(e.get("prompt") or ""))
-        except Exception:
-            agentio.trace("session_event join")
-    if kind == "UserPromptSubmit" and sid and not took:
-        try:
+    if kind == kinds.PROMPT and sid and not took:
+        with agentio.traced("session_event resume"):
             took = resume_after_ask(home, sid)
-        except Exception:
-            agentio.trace("session_event resume")
     settle(home, sid, took)
     return took
 
 
 def log_task(home: str, sid: object, took: TookMark | None) -> None:
-    """A task a chat took up, as a line of events.jsonl (never work filed for later, or parked): sid as the event
-    gave it."""
+    """Log a task a chat took up in the events log, never work filed for later, or parked.
+
+    sid: as the event gave it."""
     if took and not took.get("filed") and not took.get("parked"):
         import event_log
 
@@ -611,10 +692,10 @@ def log_task(home: str, sid: object, took: TookMark | None) -> None:
 
 
 def settle(home: str, sid: str, took: TookMark | None) -> None:
-    """After a task is taken, by the hook or by the helper's own taking: the commits the chat made under its finished
-    task before naming this one are this one's (never for work filed for later, or parked)."""
+    """Give the task just taken the commits the chat made under its finished task before naming it.
+
+    After a task is taken, by the hook or by the helper's own taking: those commits are this one's (never for work filed
+    for later, or parked)."""
     if took and not took.get("filed") and not took.get("parked"):
-        try:
+        with agentio.traced("session_event claim"):  # they keep waiting; the next task named claims them
             commit_stamps.claim_waiting(home, sid)
-        except Exception:  # they keep waiting; the next task named claims them
-            agentio.trace("session_event claim")

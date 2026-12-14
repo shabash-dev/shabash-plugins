@@ -8,7 +8,7 @@ Each call checks its path is Shabash's own (strictly_ours: the data folder, Shab
 temp folder Shabash made), and each run that it starts one of Shabash's own programs. Under the test suite a path of
 the person's fails (ours); in the app, one that isn't Shabash's is recorded as a read with no reason and written to
 errors.log, so it shows in the privacy report and can't pass unseen. writes_here=True: the folder a write of
-Shabash's goes to, which can be the person's own (a file written into their repo: common.write_their_file), looked
+Shabash's goes to, which can be the person's own (a file written into their repo: filewrites.write_their_file), looked
 at only for that write (its mode, Shabash's own unfinished temp files), never read; it isn't checked.
 
 Standard library only, and only base of Shabash's: the hooks (plugin/hooks) and the receipt (plugin/scripts) carry a
@@ -52,8 +52,8 @@ def ours(path: str) -> bool:
 
 
 # Shabash's own folders after following links, by the path given, worked out once a process: realpath looks at every
-# folder on the way (lstat), and every file Shabash opens is checked against them (25 Oct: about 390,000 lstats a
-# rebuild of All work, a third of its CPU). The data folder, the code and the app don't move while Shabash runs.
+# folder on the way (lstat), and every file Shabash opens is checked against them (hundreds of thousands of lstats a
+# rebuild of All work otherwise). The data folder, the code and the app don't move while Shabash runs.
 _REAL: dict[str, str] = {}
 
 
@@ -104,14 +104,13 @@ def _temp(p: str) -> bool:
     return False
 
 
-# the paths a build of All work checks: 3,862 on 13 Nov (about 1,200 rows), each checked about 20 times
+# the paths a build of All work checks: thousands, each checked many times
 @functools.lru_cache(maxsize=16384)
 def _given_ours(path: str, data: str, shipped: str, app: str) -> bool:
     """path (absolute) is in the data folder data, Shabash's code or the app as given, or in a temp folder of
     Shabash's: a question of these strings alone, looking at nothing on disk, so its answer is kept by all of them
     (the suite and a checkout's SHABASH_HOME move the data folder within a process, and a test moves SHIPPED). The
-    checks a build makes each normalised the path and the roots again (13 Nov: ~73,700 calls and ~353,000 normpaths a
-    build of All work, 1.2 s)."""
+    checks a build makes would each normalise the path and the roots again, tens of thousands of calls a build."""
     p = os.path.normpath(path)
     return _under(p, _given_roots(data, shipped, app)) or _temp(p)
 
@@ -121,7 +120,7 @@ def strictly_ours(path: str) -> bool:
     following links."""
     given = os.fspath(path)
     # the path as given in a root as given, or a temp folder of Shabash's: the answer below, without resolving any
-    # links (realpath walks the path a folder at a time: 0.09 ms a call, paid per file by a listing's looks, 22 Oct).
+    # links (realpath walks the path a folder at a time, paid per file by a listing's looks).
     # Kept by the path as given when it's absolute; a relative one is made absolute first (the working folder can move)
     if _given_ours(given if os.path.isabs(given) else os.path.abspath(given), base.data_home(), SHIPPED, APP or ""):
         return True
@@ -176,7 +175,7 @@ def _program(argv: Sequence[str], cwd: str | None = None) -> None:
         return
     import reads
 
-    _stray(repr(list(argv)[:2]), lambda: reads.run(list(argv), None, cwd))
+    _stray(repr(list(argv)[:2]), lambda: reads.record_run(list(argv), None, cwd))
 
 
 class held:
@@ -253,8 +252,7 @@ def sweep_stale_temps(folder: str, name: str, suffix: str) -> None:
 class through_temp:
     """`with own.through_temp(path, mode) as fh:` a new temp file beside path (temp_beside), opened to write bytes, and
     renamed over path when the block ends. A block that raises, or a write that fails, raises; the old file stays and
-    the temp file is removed, so no failure leaves one behind (10 Dec: gitwho's cache and archive's copies each left
-    theirs). exact_mode sets mode whatever the umask. The one writer through a temp file: replace_through_temp writes
+    the temp file is removed, so no failure leaves one behind. exact_mode sets mode whatever the umask. The one writer through a temp file: replace_through_temp writes
     text through it, and a stream (archive's gzip copies) writes into fh."""
 
     def __init__(self, path: str, mode: int, suffix: str = ".tmp", exact_mode: bool = False) -> None:
@@ -284,12 +282,8 @@ class through_temp:
 
     def _drop(self) -> None:
         self.fh.close()
-        try:
-            os.unlink(self.tmp)
-        except FileNotFoundError:
-            pass  # never made it to disk, or already gone: nothing left to clean up
-        except OSError:
-            base.log_failure("own.drop_temp")  # anything else is a failure, said; the same fallback follows
+        # never made it to disk, or already gone: nothing left to clean up
+        base.remove_if_there(self.tmp, "own.drop_temp")
 
 
 def replace_through_temp(
@@ -353,7 +347,7 @@ def os_open(path: str, flags: int, mode: int = 0o777, *, dir_fd: int | None = No
 def folder_fd(top: str, names: list[str], make: bool = False, mode: int = 0o777) -> int:
     """An open fd for the folder top/names..., each name below top opened without following a link; made (with mode,
     as os.makedirs would) when make. Raises OSError for a link or anything that isn't a folder. The caller closes it.
-    The one walk down from a folder of Shabash's own: the checklists folder's files (checklist.py) and each thread's
+    The one walk down from a folder of Shabash's own: the checklists folder's files (listindex.py) and each thread's
     log (threadlog.py) are reached by it."""
     if make:
         os.makedirs(top, exist_ok=True)
@@ -403,8 +397,8 @@ def open_made(d: int, name: str, flags: int, mode: int = 0o666) -> int:
     """open_file for a file that is made when it isn't there (flags with O_CREAT, without O_EXCL): opened as it is,
     which is the usual case and one open; made (O_EXCL) only when it isn't there; and, when another writer made it in
     between, opened as theirs. On macOS an open that may make a file at a folder's fd, without O_EXCL, can raise
-    FileNotFoundError while another process is making that same file (26 Nov: three writers on a new thread's log lost
-    a line 1 run in 25; 3,952 of 9,000 racing opens); one that only opens, or only makes, can't. The one shape for
+    FileNotFoundError while another process is making that same file (racing writers on a new thread's log lose a
+    line); one that only opens, or only makes, can't. The one shape for
     every such open: a thread's log and its lock (threadlog), a company's index lock and a file written below a folder
     (checklist).
     What can happen between its steps: two writers both find nothing, one makes it, the other's make says it's there

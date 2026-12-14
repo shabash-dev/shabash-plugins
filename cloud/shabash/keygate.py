@@ -1,5 +1,6 @@
-"""A commit with a key in it is held before it's made (E11, P0; Robin, 15 Nov: "ok" to reading the
-lines a commit adds). Before an agent's `git commit` in a folder the person ticked, the lines that commit adds are read on
+"""A commit with a key in it is held before it's made (E11, P0).
+
+Before an agent's `git commit` in a folder the person ticked, the lines that commit adds are read on
 this Mac, only to look for a known key's shape (KEY_SHAPE): an API key's or token's prefix and length, or a private
 key's block with its key under it. One found refuses the commit, naming its file and line and the kind of key by its
 public prefix (`ghp_`, `sk-`), never any of the key. Nothing read is kept or sent; each read is recorded (reads.py,
@@ -110,9 +111,9 @@ def what_it_adds(words: list[str]) -> tuple[bool, list[str], bool, bool]:
 def diff(folder: str, stages_all: bool, paths: list[str], include: bool, amend: bool = False) -> str:
     """The lines this commit would add, as git shows them in one fixed shape, up to READ_BYTES; "" when git can't
     answer (written down). An amend's commit replaces the last one, so its lines are those against that commit's
-    parent: the last commit's own lines are in it again (4 Dec: `git commit --amend -C HEAD` passed with a key the
-    commit it replaced had). A repo's first commit, or an amend of it, has no commit before it: its lines are read
-    against git's empty tree, so every line it adds counts (11 Dec, Robin's yes: a first commit's keys went unread)."""
+    parent: the last commit's own lines are in it again, so `git commit --amend -C HEAD` can't pass a key the commit
+    it replaces had. A repo's first commit, or an amend of it, has no commit before it: its lines are read against
+    git's empty tree, so every line it adds counts and a first commit's keys are read too."""
     import agentio, flags, reads, subprocess
 
     shape = ["-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"]
@@ -164,8 +165,8 @@ def _merged_side(git: list[str], asks: list[list[str]], base: str) -> str | None
     """While git is finishing a merge (MERGE_HEAD resolves): the same diffs taken against the branch being merged in,
     whose added lines are the result's lines that branch doesn't have; None with no merge underway, or when git can't
     answer (written down), so the commit is read as before. A merge's own lines are those new against both parents,
-    as git's combined diff shows them: without this, every line the merged branch brought read as the commit's own
-    (30 Nov: a merge of main was held for three lines main already had)."""
+    as git's combined diff shows them: without this, every line the merged branch brought reads as the commit's own,
+    and a merge of main is held for lines main already has."""
     import agentio, reads, subprocess
 
     try:

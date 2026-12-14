@@ -1,40 +1,38 @@
-"""Claude's `git commit` waits until its own chat ran the repo's checks after its last edit (Robin, 3 Nov: the person's
-own checks before a commit, kept on their Mac in repochoices, never commands from a file in the repo; Shabash never
-runs them itself). The chat's transcript (the event's transcript_path, its own Claude Code record; for an agent's commit,
-the agent's own, in <chat>/subagents/, with the chat's in time order: _together) is read for its tool calls: the last Edit, Write, MultiEdit or NotebookEdit
-of a file in the commit's checkout, then each check as a part of a Bash command run in that checkout.
+"""Hold an agent's commit or merge until its chat has passed the repo's checks since its last change.
 
-4 Nov: an agent's shell starts in the chat's folder, so it runs `cd <its checkout> && <check>`, which the letter-for-
-letter match this had never counted, and its commits were refused however often it ran them. A command naming a commit
-inside a heredoc or quotes was held as one, an edit of a file outside the repo (the thread's checklist) restarted the
-checks, and an agent's commit was read against the chat's record, where none of its calls are.
+The checks are the person's own, run before a commit and kept on their Mac in repochoices, never commands from a file
+in the repo; Shabash never runs them itself. The chat's transcript (the event's transcript_path, its own Claude Code
+record; for an agent's commit, the agent's own, in <chat>/subagents/, with the chat's in time order: _together) is
+read for its tool calls: the last Edit, Write, MultiEdit or NotebookEdit of a file in the commit's checkout, then each
+check as a part of a shell command run in that checkout.
 
-2 Dec (Robin: "the merge hold requires the repo's checks to pass, not just run"): a check counts only when its last
-run since the last edit passed, read from the run's own result in the transcript (_result, _notice), never its
-printed words.
+An agent's shell starts in the chat's folder, so a check run as `cd <its checkout> && <check>` counts as run there. A
+command that only names a commit inside a heredoc or quotes isn't one, an edit of a file outside the repo (the
+thread's checklist) doesn't restart the checks, and an agent's commit is read against its own record and its chat's.
+
+A check counts only when its last run since the last edit passed, read from the run's own result in the transcript
+(_result, _notice), never its printed words: the hold asks for the checks to pass, not just run.
 
   held(e, cmd)                   the reason the commit waits, naming each check not passed since the last edit, or None
-  merge_held(e, folder, named, default, head)  the same for a merge into the default branch (repochoices checks_main; Robin,
-                                 19 Nov); a merge of origin's default branch in since needs only the checks before a commit
+  merge_held(e, folder, named, default, head)  the same for a merge into the default branch (repochoices checks_main);
+                                 a merge of origin's default branch in since needs only the checks before a commit
 
-4 Dec: Codex's commits and merges too (the review: its session file records each command, its folder and its exit
-code, and each file an edit changed): its rollout is read into the same calls (_codex), so both holds answer the same
-way for it. Cursor's transcripts carry no result, and Grok Build's had no session to check against, so theirs go on.
-Copilot CLI's too (_copilot): its session's events.jsonl records each shell step's exit code and each file an edit
-changed; and Goose's (_goose) and OpenCode's (_opencode), whose databases keep each shell step's result with its
-exit code.
+Every agent whose record says how a run ended is read into the same calls, so both holds answer the same way for it:
+Codex's session file records each command, its folder and its exit code, and each file an edit changed (_codex);
+Copilot CLI's session events.jsonl records each shell step's exit code and each file an edit changed (_copilot); and
+Goose's (_goose) and OpenCode's (_opencode) databases keep each shell step's result with its exit code. Cursor's
+transcripts carry no result, and Grok Build's have no session to check against, so theirs go on.
 
-3 Dec: a git step that changes a checkout's files with no edit (`git reset --hard <other>`, `git checkout <other> --
-.`, `git stash pop`, `gh pr checkout`...) let a commit and a merge through on code the checks never ran on. Each one
-(_moves) is now a change there, for both holds. Reading only the PR's own work copy for a merge (so #2099's edit in
-another copy wouldn't hold it) was tried and dropped: two reviews found ways past it, and every copy of the repo stays
-one place for a merge (_shared).
+A git step that changes a checkout's files with no edit (`git reset --hard <other>`, `git checkout <other> -- .`,
+`git stash pop`, `gh pr checkout`...) would let a commit or a merge through on code the checks never ran on, so each
+one (_moves) is a change there, for both holds. Every copy of the repo is one place for a merge (_shared): reading
+only the PR's own work copy leaves ways past the hold.
 
-4 Dec: every copy stays one place for git steps and checks, but an edit counts for a merge only in the merge's own
-copy or one on the PR's branch (as mergestage read it from the PR), and a push from another copy counts when it may
-send that branch (_pushed_from): an edit in another session's work copy, or a check run there for its own commit, no
-longer holds this one's merge (#2099), and code from there still can't reach the PR unchecked, by a merge into a copy
-here (BRINGS), a move (_moves) or a push of its branch.
+Every copy stays one place for git steps and checks, but an edit counts for a merge only in the merge's own copy or
+one on the PR's branch (as mergestage read it from the PR), and a push from another copy counts when it may send that
+branch (_pushed_from): an edit in another session's work copy, or a check run there for its own commit, never holds
+this one's merge, and code from there still can't reach the PR unchecked, by a merge into a copy here (BRINGS), a
+move (_moves) or a push of its branch.
 """
 
 from __future__ import annotations
@@ -57,7 +55,7 @@ _AGENT_ID = re.compile(r"[A-Za-z0-9_-]+")  # Claude Code's agent IDs: a file nam
 # Goose's and OpenCode's databases (each profile's checks_unread, which Settings and Workflow say too)
 READS = tuple(a for a, p in agents.PROFILES.items() if p.checks_unread is None)
 
-# How a check's last run since the last change ended (2 Dec): "passed", or one of these, each with its words; "none"
+# How a check's last run since the last change ended: "passed", or one of these, each with its words; "none"
 # for no run since. "waiting": sent to the background with no notice of its end yet, or no result written; "hidden":
 # the command's exit code isn't the check's (a `;`, `||`, `&`, or a pipe without pipefail after it)
 _SAID = {
@@ -78,7 +76,9 @@ Judged = tuple[str, str, str, str, str, str]
 
 
 def _read(path: str) -> tuple[List[Call], dict[str, str], dict[str, bool]]:
-    """The transcript's tool calls (Call), in order: each line of Claude Code's transcript carries the shell's folder
+    """Read a Claude Code transcript's tool calls in order, with each call's folder and time.
+
+    The transcript's tool calls (Call), in order: each line of Claude Code's transcript carries the shell's folder
     at that step, and the time it was written. With them, how each call's result ended by its id (_result), and, for
     each job sent to the background, whether its notice said it exited 0 (_notice), all read in one pass."""
     out: List[Call] = []
@@ -91,8 +91,8 @@ def _read(path: str) -> tuple[List[Call], dict[str, str], dict[str, bool]]:
                 results.update(_result(d))
                 notices.update(_notice(d))
                 # Claude Code's own calls only: an `api-request-blob` line copies messages already in the file, with no
-                # time or folder (14 Nov, the review: so an old Edit copied after a check restarted it, and the
-                # agent's and chat's calls could never be put in time order)
+                # time or folder: an old Edit copied after a check would restart it, and the agent's and chat's
+                # calls could never be put in time order
                 if d.get("type") != "assistant":
                     continue
                 cwd, at = str(d.get("cwd") or ""), str(d.get("timestamp") or "")
@@ -112,7 +112,9 @@ def _read(path: str) -> tuple[List[Call], dict[str, str], dict[str, bool]]:
 
 
 def _codex_text(command: object) -> str:
-    """The command a Codex shell step ran: the text its `zsh -lc` (or bash, sh, `-c`) runs, else its words joined."""
+    """Give the command a Codex shell step ran.
+
+    The command a Codex shell step ran: the text its `zsh -lc` (or bash, sh, `-c`) runs, else its words joined."""
     if isinstance(command, str):
         return command.strip()
     if not isinstance(command, list):
@@ -126,7 +128,9 @@ def _codex_text(command: object) -> str:
 
 
 def _codex_ended(item: dict[str, object]) -> str:
-    """How a Codex command ended: "passed" for exit code 0 (with status completed, when it has one), "waiting" while
+    """Say how a Codex command ended: passed, waiting or failed.
+
+    How a Codex command ended: "passed" for exit code 0 (with status completed, when it has one), "waiting" while
     it's in progress, else "failed" (a non-zero exit, a declined or failed run)."""
     status = item.get("status")
     if status == "in_progress":
@@ -135,7 +139,9 @@ def _codex_ended(item: dict[str, object]) -> str:
 
 
 def _codex(path: str) -> List[Judged]:
-    """Codex's rollout (the event's transcript_path, under ~/.codex/sessions) read into the calls _together gives for
+    """Read Codex's session file into the same calls a Claude Code transcript gives.
+
+    Codex's rollout (the event's transcript_path, under ~/.codex/sessions) read into the calls _together gives for
     Claude Code: each finished command (`item_completed` of a CommandExecution, or an older session's
     `exec_command_end`) with its folder and how it ended, and each file an edit changed (a FileChange's, or an older
     patch's `changes`) as an Edit; a declined change changed nothing. A path that isn't absolute can't be placed, so it
@@ -166,7 +172,9 @@ def _codex(path: str) -> List[Judged]:
 
 
 def _copilot_ended(data: dict[str, object], detached: bool) -> str:
-    """How a Copilot shell step ended: "passed" for exit code 0, "failed" for another or a step that didn't run (a
+    """Say how a Copilot shell step ended: passed, failed or waiting.
+
+    How a Copilot shell step ended: "passed" for exit code 0, "failed" for another or a step that didn't run (a
     refusal: success false, no exit code), "waiting" for one sent to the background with no exit code yet."""
     shell = data.get("shellExecution")
     code = shell.get("exitCode") if isinstance(shell, dict) else None
@@ -176,11 +184,13 @@ def _copilot_ended(data: dict[str, object], detached: bool) -> str:
 
 
 def _copilot(e: Event) -> List[Judged]:
-    """Copilot CLI's events for this session (~/.copilot/session-state/<session_id>/events.jsonl, the file its history
+    """Read Copilot CLI's events for this session into the same calls a Claude Code transcript gives.
+
+    Copilot CLI's events for this session (~/.copilot/session-state/<session_id>/events.jsonl, the file its history
     is read from) read into the calls _together gives for Claude Code: each finished shell step
     (tool.execution_complete after its tool.execution_start, matched by toolCallId) with its exit code, run in the
     session's folder (session.start's or a resume's context.cwd: each step gets a shell of its own), and each file a
-    finished edit changed (its fileEdits) as an Edit. Seen 4 Dec with Copilot CLI 1.0.114, in a scratch repo: `false`
+    finished edit changed (its fileEdits) as an Edit. In Copilot CLI 1.0.114: `false`
     ends with shellExecution.exitCode 1 and success true, a refused step with success false and no exit code. The step
     being held isn't there yet: a step is read once it ends."""
     sid = e.get("session_id")
@@ -220,13 +230,17 @@ def _copilot(e: Event) -> List[Judged]:
 
 
 def _goose_ok(result: object) -> bool:
-    """Whether a Goose tool's toolResult says it did what it was asked: status success, not flagged isError."""
+    """Tell whether a Goose tool's result says it did what it was asked.
+
+    Whether a Goose tool's toolResult says it did what it was asked: status success, not flagged isError."""
     value = result.get("value") if isinstance(result, dict) and result.get("status") == "success" else None
     return isinstance(value, dict) and value.get("isError") is not True
 
 
 def _goose_ended(result: object) -> str:
-    """How a Goose shell step ended, from its toolResponse's toolResult: "passed" for exit code 0, "failed" for
+    """Say how a Goose shell step ended, from its tool result.
+
+    How a Goose shell step ended, from its toolResponse's toolResult: "passed" for exit code 0, "failed" for
     another, a step it flagged isError (a timeout, output it couldn't collect) or one that didn't run (status error)."""
     value = result.get("value") if isinstance(result, dict) else None
     out = value.get("structuredContent") if isinstance(value, dict) else None
@@ -235,7 +249,9 @@ def _goose_ended(result: object) -> str:
 
 
 def _goose_call(part: dict[str, object]) -> tuple[str, dict[str, object]]:
-    """A Goose toolRequest's tool, by the part of its name after the last "__" (as its tool_hooks.rs
+    """Read a Goose tool request's tool and its arguments.
+
+    A Goose toolRequest's tool, by the part of its name after the last "__" (as its tool_hooks.rs
     categorize_tool), and its arguments; ("", {}) for one it couldn't parse."""
     call = part.get("toolCall")
     value = call.get("value") if isinstance(call, dict) and call.get("status") == "success" else None
@@ -246,14 +262,18 @@ def _goose_call(part: dict[str, object]) -> tuple[str, dict[str, object]]:
 
 
 def _edit_of(path: str, cwd: str, when: str) -> Judged:
-    """An edit of path, as _together gives one: made whole against the chat's folder cwd (a path relative to none
+    """Make an edit call for a path, made whole against the chat's folder.
+
+    An edit of path, as _together gives one: made whole against the chat's folder cwd (a path relative to none
     names no file)."""
     full = path if os.path.isabs(path) else os.path.join(cwd, path) if cwd else ""
     return ("Edit", "", "", os.path.realpath(full) if full else "", when, "")
 
 
 def _goose_rows(sid: str) -> tuple[str, list[tuple[object, object]]]:
-    """The session's working_dir and its messages' (content_json, created_timestamp), in order, from Goose's
+    """Read a Goose session's working folder and its messages, in order, from its database.
+
+    The session's working_dir and its messages' (content_json, created_timestamp), in order, from Goose's
     database opened read-only; ("", []) where it can't be read."""
     db = reads.at(os.path.expanduser(agent_goose.SESSIONS_DB), WHY)
     if not db.isfile():
@@ -273,10 +293,12 @@ def _goose_rows(sid: str) -> tuple[str, list[tuple[object, object]]]:
 
 
 def _goose(e: Event) -> List[Judged]:
-    """Goose's messages for this session (its sessions.db, the database its history is read from) read into the calls
+    """Read Goose's messages for this session into the same calls a Claude Code transcript gives.
+
+    Goose's messages for this session (its sessions.db, the database its history is read from) read into the calls
     _together gives for Claude Code: each shell step (a toolRequest for shell, then the toolResponse of the same id)
     with how it ended, run in the session's working_dir, and each file a write or edit changed as an Edit. From its
-    source, read 4 Dec (aaif-goose/goose developer/shell.rs, conversation/message.rs, tool_result_serde.rs): a shell
+    source (aaif-goose/goose developer/shell.rs, conversation/message.rs, tool_result_serde.rs): a shell
     result is {status: success, value: {isError, structuredContent: {exit_code}}}, isError true for a non-zero exit
     or a timeout. The step being held isn't there yet: a step is read once Goose saves its result."""
     sid = e.get("session_id")
@@ -310,7 +332,9 @@ def _goose(e: Event) -> List[Judged]:
 
 
 def _opencode_rows(sid: str) -> tuple[str, list[object]]:
-    """The session's directory and its parts' data, in order, from OpenCode's database opened read-only; ("", [])
+    """Read an OpenCode session's folder and its parts' data, in order, from its database.
+
+    The session's directory and its parts' data, in order, from OpenCode's database opened read-only; ("", [])
     where it can't be read."""
     db = reads.at(os.path.expanduser(agent_opencode.SESSIONS_DB), WHY)
     if not db.isfile():
@@ -332,11 +356,13 @@ def _opencode_rows(sid: str) -> tuple[str, list[object]]:
 
 
 def _opencode(e: Event) -> List[Judged]:
-    """OpenCode's parts for this chat (its opencode.db, the database its history is read from; a subagent's step reads
+    """Read OpenCode's parts for this chat into the same calls a Claude Code transcript gives.
+
+    OpenCode's parts for this chat (its opencode.db, the database its history is read from; a subagent's step reads
     its own child session, agent_id, as Claude Code's reads its agent's transcript) read into the calls _together
     gives for Claude Code: each finished bash step with its exit code (state.metadata.exit), run in its workdir or
     the session's directory, and each file an edit, write or apply_patch changed as an Edit. From its source, read
-    4 Dec (anomalyco/opencode v1.19.6 tool/shell.ts, edit.ts, write.ts, apply_patch.ts): a tool part is {type: tool,
+    (anomalyco/opencode v1.19.6 tool/shell.ts, edit.ts, write.ts, apply_patch.ts): a tool part is {type: tool,
     tool, state: {status, input, metadata, time}}, its exit null for a step killed by a timeout or an abort. The step
     being held isn't there yet: a step is read once it ends."""
     sid = e.get("agent_id") if e.get("agent_type") == "subagent" else e.get("session_id")
@@ -373,7 +399,9 @@ def _opencode(e: Event) -> List[Judged]:
 
 
 def _result(r: dict[str, object]) -> dict[str, str]:
-    """{tool call id: how it ended} for a Claude Code tool result line: "failed" for an error (a non-zero exit, a
+    """Read how each tool call in a Claude Code result line ended, by the call's ID.
+
+    {tool call id: how it ended} for a Claude Code tool result line: "failed" for an error (a non-zero exit, a
     refusal), a non-zero exit Claude Code read as fine (grep's "No matches found": returnCodeInterpretation) or a run
     stopped part way (interrupted); "bg:<job id>" for one sent to the background, which its notice ends; else
     "passed". toolUseResult is read only beside a line's one result, the only shape Claude Code writes."""
@@ -403,11 +431,13 @@ def _result(r: dict[str, object]) -> dict[str, str]:
 
 
 def _notice(r: dict[str, object]) -> dict[str, bool]:
-    """{job id: whether it exited 0} for each background job a notice in this line says is over (bgjobs.notices: the
+    """Read whether each background job a notice in this line says is over exited 0, by the job's ID.
+
+    {job id: whether it exited 0} for each background job a notice in this line says is over (bgjobs.read_task_notices: the
     notices Claude Code itself writes, never a quote of one). Only "completed" with "(exit code 0)" passed: Claude Code
     also says completed for a grep's exit 1 (seen 82 times in 150 of this Mac's transcripts)."""
     out: dict[str, bool] = {}
-    for block in bgjobs.NOTICE_RE.findall(bgjobs.notices(r)):
+    for block in bgjobs.NOTICE_RE.findall(bgjobs.read_task_notices(r)):
         jid, status, summary = (
             bgjobs.NOTICE_ID.search(block),
             bgjobs.NOTICE_STATUS.search(block),
@@ -421,7 +451,9 @@ def _notice(r: dict[str, object]) -> dict[str, bool]:
 
 
 def _judged(calls: List[Call], results: dict[str, str], notices: dict[str, bool]) -> List[Judged]:
-    """The calls with how each Bash call ended in place of its id: its result, a background job's by its notice
+    """Put how each shell call ended in place of its ID.
+
+    The calls with how each Bash call ended in place of its id: its result, a background job's by its notice
     ("waiting" until one comes), "waiting" for a call with no result written yet."""
 
     def ended(tool: str, tid: str) -> str:
@@ -437,7 +469,9 @@ def _judged(calls: List[Call], results: dict[str, str], notices: dict[str, bool]
 
 
 def _tokens(cmd: str) -> List[str]:
-    """cmd's words and the operators between its parts, heredocs' text out and each new line a `;`. A redirect shlex
+    """Split a command into its words and the operators between its parts.
+
+    cmd's words and the operators between its parts, heredocs' text out and each new line a `;`. A redirect shlex
     splits at its & (`2>&1` as `2>`, `&`, `1`) is one word again. [] when a quote doesn't close: nothing in it counts."""
     text = cmdwords.uncommented(tool_call.shell(cmd)).replace("\\\n", " ").replace("\n", ";")
     try:
@@ -456,7 +490,9 @@ def _tokens(cmd: str) -> List[str]:
 
 
 def _run(w: List[str]) -> List[str]:
-    """A part's words as what it runs: wrappers off (VAR=x, env, timeout), and its redirects, which only say where
+    """Give a part's words as what it runs, without wrappers or redirects.
+
+    A part's words as what it runs: wrappers off (VAR=x, env, timeout), and its redirects, which only say where
     its output goes."""
     out: List[str] = []
     skip = False
@@ -474,18 +510,24 @@ def _run(w: List[str]) -> List[str]:
 
 
 def _parts(cmd: str, cwd: str, every: bool = False) -> List[tuple[List[str], Optional[str]]]:
-    """Each part of cmd that surely runs to its end (not after `||`, not sent off with `&`; every: all of them), as
+    """List each part of a command that surely runs to its end, with the folder it runs in.
+
+    Each part of cmd that surely runs to its end (not after `||`, not sent off with `&`; every: all of them), as
     what it runs (_run), with the folder it runs in (_split); never a `cd`."""
     return [(w, d) for w, d, before, after in _split(cmd, cwd) if w[0] != "cd" and (every or _surely(before, after))]
 
 
 def _surely(before: str, after: str) -> bool:
-    """A part that surely runs to its end: not after `||`, not sent off with `&`."""
+    """Tell whether a part surely runs to its end.
+
+    A part that surely runs to its end: not after `||`, not sent off with `&`."""
     return before != "||" and after != "&"
 
 
 def _split(cmd: str, cwd: str) -> List[tuple[List[str], Optional[str], str, str]]:
-    """Each part of cmd with words, `cd`s too, as (what it runs (_run), the folder it runs in, the operator before it,
+    """List each part of a command with its words, its folder and the operators around it.
+
+    Each part of cmd with words, `cd`s too, as (what it runs (_run), the folder it runs in, the operator before it,
     the operator after it (";" for the last)). The folder: cwd, then each `cd <dir>` joined on by `&&`, or by anything
     else when <dir> is a folder on the Mac; None once that can't be told (a `cd` to a variable, or to a folder that
     isn't there that the next part runs after even when it failed)."""
@@ -501,8 +543,8 @@ def _split(cmd: str, cwd: str) -> List[tuple[List[str], Optional[str], str, str]
         if w and w[0] == "cd":
             d = os.path.expanduser(w[1] if len(w) > 1 else "~")
             to = os.path.normpath(os.path.join(folder or "", d))
-            # joined by && the next part runs only once it worked; joined otherwise (`cd x; check`, 13 Nov: never
-            # counted, so the check was run again), a folder that's there is where it went
+            # joined by && the next part runs only once it worked; joined otherwise (`cd x; check`, which must
+            # count too, or the check is run again), a folder that's there is where it went
             ok = folder is not None and "$" not in d and "`" not in d and (t == "&&" or reads.isdir(to, WHY))
             folder = to if ok else None
             out.append((w, folder, before, t))
@@ -513,7 +555,9 @@ def _split(cmd: str, cwd: str) -> List[tuple[List[str], Optional[str], str, str]
 
 
 def _pipefail(w: List[str]) -> bool:
-    """A part that makes a pipe's exit code its first failing part's: `set -o pipefail`, `set -euo pipefail`,
+    """Tell whether a part makes a pipe's exit code its first failing part's.
+
+    A part that makes a pipe's exit code its first failing part's: `set -o pipefail`, `set -euo pipefail`,
     `setopt pipefail` (zsh, Claude Code's shell on a Mac)."""
     if w and w[0] == "setopt":
         return any(x.replace("_", "").lower() == "pipefail" for x in w[1:])
@@ -525,20 +569,26 @@ def _pipefail(w: List[str]) -> bool:
 
 
 def _exit_is_its(parts: List[tuple[List[str], Optional[str], str, str]], k: int, pipefail: bool) -> bool:
-    """Whether the command's exit code 0 means part k exited 0: every operator after it is `&&`, or a pipe once
+    """Tell whether the command's exit code 0 means part k exited 0.
+
+    Whether the command's exit code 0 means part k exited 0: every operator after it is `&&`, or a pipe once
     pipefail is set. After a `;`, `||` or `&`, or a pipe without pipefail, the code is another part's. Part k itself
     is one that surely runs to its end (_surely, checked before)."""
     return all(after == "&&" or (after == "|" and pipefail) for _, _, _, after in parts[k:-1])
 
 
 def _commit_in(cmd: str, cwd: str) -> Optional[str]:
-    """The folder cmd's `git commit` runs in, or None when it runs none (commit_of)."""
+    """Give the folder a command's commit runs in, or None when it runs none.
+
+    The folder cmd's `git commit` runs in, or None when it runs none (commit_of)."""
     got = commit_of(cmd, cwd)
     return got[0] if got else None
 
 
 def commit_of(cmd: str, cwd: str) -> Optional[tuple[str, List[str]]]:
-    """(the folder cmd's `git commit` runs in, that command's words), or None when it runs none. Read part by part, so
+    """Find the commit a command runs, with the folder it runs in, or None when it runs none.
+
+    (the folder cmd's `git commit` runs in, that command's words), or None when it runs none. Read part by part, so
     a quoted word that only names a commit (a grep, an echo, a message) isn't one, and `bash -c '…'` or `eval '…'` is
     read inside. The folder: its `git -C <dir>`, else after its cds; cwd when a cd went to a variable. The words are
     keygate's, to read the commit's own flags from the same parse."""
@@ -558,7 +608,9 @@ def commit_of(cmd: str, cwd: str) -> Optional[tuple[str, List[str]]]:
 
 
 def _guarded(w: List[str]) -> bool:
-    """A part of a command that's a step these holds guard: `git commit` or `gh pr merge`."""
+    """Tell whether a part of a command is a step these holds guard.
+
+    A part of a command that's a step these holds guard: `git commit` or `gh pr merge`."""
     name = os.path.basename(w[0]) if w else ""
     if name == "git":
         return bool(gitcmd.COMMIT_CMD.match(shlex.join(w)))
@@ -566,7 +618,9 @@ def _guarded(w: List[str]) -> bool:
 
 
 def _ran(cmd: str, at: str, ended: str) -> tuple[List[tuple[List[str], Optional[str], str, str]], str]:
-    """A Bash call's parts (_split) and how it ended. For the call being held ("held"), only the parts before its
+    """Give a shell call's parts and how it ended.
+
+    A Bash call's parts (_split) and how it ended. For the call being held ("held"), only the parts before its
     guarded step, joined to it by `&&`: that step runs only once they exit 0, so they passed; joined by anything else
     (`;`, `||`, `|`), none of them is known to."""
     parts = _split(cmd, at)
@@ -577,8 +631,10 @@ def _ran(cmd: str, at: str, ended: str) -> tuple[List[tuple[List[str], Optional[
 
 
 def _without_held(e: Event, calls: List[Call], results: dict[str, str]) -> List[Call]:
-    """calls without the one being held: Claude Code writes a call to its transcript before its PreToolUse hook runs,
-    so with no result yet it read as a run still going, and held itself every time (2 Dec, the review). Found by the
+    """Leave out the call being held from the calls.
+
+    calls without the one being held: Claude Code writes a call to its transcript before its PreToolUse hook runs,
+    so with no result yet it would read as a run still going, and hold itself every time. Found by the
     event's tool_use_id; with none, the last call when it's that same Bash command with no result written."""
     tid = e.get("tool_use_id")
     if isinstance(tid, str) and tid:
@@ -592,7 +648,9 @@ def _without_held(e: Event, calls: List[Call], results: dict[str, str]) -> List[
 
 
 def _held_call(e: Event) -> List[Judged]:
-    """The Bash call being held, as the last call, its parts before the guarded step read by _ran."""
+    """Give the shell call being held, as the last call.
+
+    The Bash call being held, as the last call, its parts before the guarded step read by _ran."""
     inp = e.get("tool_input") or {}
     cmd = inp.get("command") if isinstance(inp, dict) else None
     if e.get("tool_name") != "Bash" or not isinstance(cmd, str):
@@ -601,7 +659,9 @@ def _held_call(e: Event) -> List[Judged]:
 
 
 def _transcript(e: Event) -> str:
-    """The record of the calls this commit's agent made: the chat's transcript, or for an agent Claude Code started,
+    """Find the record of the calls this commit's agent made.
+
+    The record of the calls this commit's agent made: the chat's transcript, or for an agent Claude Code started,
     its own file beside it (<chat>/subagents/agent-<agent_id>.jsonl, as bgjobs.agent_files reads them)."""
     path = e.get("transcript_path")
     if not isinstance(path, str) or not path:
@@ -611,14 +671,16 @@ def _transcript(e: Event) -> str:
         return path
     if not isinstance(agent, str) or not _AGENT_ID.fullmatch(agent):
         return ""  # an ID that isn't one names no file of its: nothing shows a check ran
-    return os.path.join(bgjobs.subagents(path), f"agent-{agent}.jsonl")
+    return os.path.join(bgjobs.find_subagents_folder(path), f"agent-{agent}.jsonl")
 
 
 def _together(e: Event) -> List[Judged]:
-    """The calls whose checks count for this commit: its agent's own, and for an agent Claude Code started, its chat's
+    """Give the calls whose checks count for this commit, in the order they were made.
+
+    The calls whose checks count for this commit: its agent's own, and for an agent Claude Code started, its chat's
     too, in the order they were made, so a check the chat ran after the agent's last edit counts for the agent's
-    commit, and an edit the chat made after the agent's run restarts it (14 Nov: 61 of 106 commit holds in four days
-    were agents', each running the whole suite its chat had just run). Without a time on every call they can't be put
+    commit, and an edit the chat made after the agent's run restarts it, so an agent never reruns the whole suite its
+    chat just ran. Without a time on every call they can't be put
     in order, so the agent's own are read alone, as before. Codex's: its rollout (_codex), then the call being held."""
     if agentio.agent_of(e) == "codex":
         path = e.get("transcript_path")
@@ -647,7 +709,9 @@ def _together(e: Event) -> List[Judged]:
 
 
 def held(yes: rulebook.Yes, e: Event, cmd: object) -> Optional[rulebook.Said]:
-    """cmd: the Bash command about to run (preflight read it), else None. the agents in READS:
+    """Say why a commit waits, naming each check not passed since the last edit, or None.
+
+    cmd: the Bash command about to run (preflight read it), else None. the agents in READS:
     Cursor's transcripts carry no result, and Grok Build's had none to read, so theirs go on as before."""
     if agentio.agent_of(e) not in READS or not isinstance(cmd, str):
         return None
@@ -659,7 +723,9 @@ def held(yes: rulebook.Yes, e: Event, cmd: object) -> Optional[rulebook.Said]:
 
 
 def _said(which: str, missing: List[tuple[str, str]], then: str) -> str:
-    """Why the step waits: each case's checks named with what to do (_SAID), then the step to take once they pass."""
+    """Say why the step waits, with each case's checks and what to do.
+
+    Why the step waits: each case's checks named with what to do (_SAID), then the step to take once they pass."""
     by = [(how, [c for c, h in missing if h == how]) for how in _SAID]
     parts = [f"{which} " + _SAID[how].format(named=_named(cs)) for how, cs in by if cs]
     return ". ".join(parts) + f". Once each one's last run passes, {then}."
@@ -668,10 +734,12 @@ def _said(which: str, missing: List[tuple[str, str]], then: str) -> str:
 def merge_held(
     yes: rulebook.Yes, e: Event, folder: Optional[str], named: str, default: str, head: str
 ) -> Optional[rulebook.Said]:
-    """At Claude's `gh pr merge` of a PR into the default branch (mergestage.held), run in folder: the person's checks
+    """Say why a merge into the default branch waits for the person's checks, or None.
+
+    At Claude's `gh pr merge` of a PR into the default branch (mergestage.held), run in folder: the person's checks
     before a merge into it (repochoices checks_main) not run since the last change there (not_passed), else None. A
-    merge of the default branch in after them (21 Nov: main moved faster than the whole suite ran, so the merge never
-    went through; Robin: yes) needs only the checks before a commit run since (_brings_default says which merges).
+    merge of the default branch in after them needs only the checks before a commit run since (_brings_default says
+    which merges), so a default branch that moves faster than the whole suite runs never holds the merge for good.
     head is the PR's branch, as GitHub names it (mergestage reads it from the PR): only its copy's edits, and pushes of
     it from another copy, count against the checks. The agents in READS only, as held()."""
     if agentio.agent_of(e) not in READS or not folder:
@@ -688,7 +756,7 @@ def merge_held(
 BRINGS = ("merge", "pull", "rebase", "cherry-pick", "revert", "am")
 
 
-# the git steps that change a checkout's files, or the commit its branch is at, with no edit (3 Dec): after one, the
+# the git steps that change a checkout's files, or the commit its branch is at, with no edit: after one, the
 # checks ran on other code. Each one's forms that leave the files alone are not among them (_moves)
 MOVES = ("reset", "checkout", "switch", "restore", "stash", "apply", "clean", "rm", "mv", "update-ref")
 _STASH_KEEPS = ("list", "show", "drop", "clear", "create", "store")  # `git stash <these>` leave the files alone
@@ -698,20 +766,26 @@ GH_MOVES = (("pr", "checkout"), ("repo", "sync"))  # gh's steps that change the 
 
 
 def _git_step(w: List[str]) -> int:
-    """Where git's step is in a part of a command that's `git <step>`, past git's own options (gitcmd.git_args), else
+    """Find where git's step is in a part of a command, or 0 when it's not git.
+
+    Where git's step is in a part of a command that's `git <step>`, past git's own options (gitcmd.git_args), else
     0."""
     got = gitcmd.git_args(w, "")
     return len(w) - len(got[0]) if got else 0
 
 
 def _verb(w: List[str]) -> int:
-    """Where git's step is in a part of a command that's `git <one of BRINGS>`, else 0."""
+    """Find where git's step is in a part that brings other code in, or 0.
+
+    Where git's step is in a part of a command that's `git <one of BRINGS>`, else 0."""
     i = _git_step(w)
     return i if i and w[i] in BRINGS else 0
 
 
 def _moves(w: List[str]) -> bool:
-    """A part of a command that's `git <one of MOVES>` or `gh <one of GH_MOVES>`, but the forms that leave the files
+    """Tell whether a part of a command changes a checkout's files with no edit.
+
+    A part of a command that's `git <one of MOVES>` or `gh <one of GH_MOVES>`, but the forms that leave the files
     alone: a stash step that keeps them (`git stash list`), a new branch made at HEAD with nothing else named (`git
     checkout -b x`, `git switch -c x`), a restore of the index only (`git restore --staged`), an apply that only reads
     (`git apply --check`) and an rm from the index only (`git rm --cached`)."""
@@ -738,20 +812,26 @@ def _moves(w: List[str]) -> bool:
 
 
 def _git_at(w: List[str], d: str) -> str:
-    """The folder a part of a command that runs in d works in: its `git -C <dir>`s joined on, else d."""
+    """Give the folder a git part of a command works in.
+
+    The folder a part of a command that runs in d works in: its `git -C <dir>`s joined on, else d."""
     got = gitcmd.git_args(w, d)
     return got[1] if got else d
 
 
 def _git_ats(w: List[str], d: str) -> List[str]:
-    """The folders a part of a command that runs in d counts as changing: d and, for `git -C <dir>`, that dir too
+    """List the folders a part of a command counts as changing.
+
+    The folders a part of a command that runs in d counts as changing: d and, for `git -C <dir>`, that dir too
     (_git_at). Both, since a hold may never free a case main held: main placed every step at the shell's folder."""
     at = _git_at(w, d)
     return [d] if at == d else [d, at]
 
 
 def _brings(w: List[str]) -> bool:
-    """A part of a command that's `git <one of BRINGS>`."""
+    """Tell whether a part of a command brings other code in.
+
+    A part of a command that's `git <one of BRINGS>`."""
     return _verb(w) > 0
 
 
@@ -760,7 +840,9 @@ def _named(missing: List[str]) -> str:
 
 
 def _brings_default(w: List[str], default: str) -> bool:
-    """A part of a command that's `git merge` of the remote's copy of the default branch and nothing else
+    """Tell whether a part merges in only the remote's copy of the default branch.
+
+    A part of a command that's `git merge` of the remote's copy of the default branch and nothing else
     (`git merge --no-edit origin/main`): its commits each passed the checks before landing there. A local copy can
     hold commits that never did, a pull can rebase by git's settings, and a second branch named brings others."""
     i = _verb(w)
@@ -771,7 +853,9 @@ def _brings_default(w: List[str], default: str) -> bool:
 def not_passed(
     e: Event, folder: str, key: Literal["checks", "checks_main"], default: str = "", head: str = ""
 ) -> List[tuple[str, str]]:
-    """(check, "none" or how its last run ended, a _SAID key) for each of the person's checks of this key for folder's
+    """List each of the person's checks for a repo whose last run since the last edit didn't pass.
+
+    (check, "none" or how its last run ended, a _SAID key) for each of the person's checks of this key for folder's
     repo (repochoices.KEYS) whose last run in that checkout since this chat's last edit there didn't pass, read from
     its transcript (_together). For checks_main, a merge of default in since isn't that edit when the checks before a
     commit ran after it (merge_held); with none set, it is. For checks_main, every work copy of the repo is one
@@ -790,12 +874,16 @@ def not_passed(
 
 
 def _own(d: str) -> str:
-    """The checkout a folder is in, as for a commit: its own top (repotop: never a folder the person didn't tick)."""
+    """Give the checkout a folder is in, as for a commit.
+
+    The checkout a folder is in, as for a commit: its own top (repotop: never a folder the person didn't tick)."""
     return repotop.toplevel(d) or os.path.realpath(d)
 
 
 def _folders(calls: List[Judged]) -> List[str]:
-    """Every folder the calls name: each edited file's, each shell's, and each folder a command cds to."""
+    """List every folder the calls name.
+
+    Every folder the calls name: each edited file's, each shell's, and each folder a command cds to."""
     out: List[str] = []
     for tool, cmd, at, path, _, _ in calls:
         if tool in EDITS and path:
@@ -808,7 +896,9 @@ def _folders(calls: List[Judged]) -> List[str]:
 
 
 def _shared(folder: str, calls: List[Judged], into: dict[str, str]) -> bool:
-    """For a merge into the default branch, every work copy of a repo is one place (Robin, 22 Nov): fills `into` with
+    """Place every work copy of a repo as one place for a merge into the default branch.
+
+    For a merge into the default branch, every work copy of a repo is one place: fills `into` with
     each folder's place, the repo's shared git folder for one in a ticked repo (gitplace.gitdirs on its top, which
     needs no branch settled), else its own top. False, and the whole check reads each copy as its own (the commit's
     rule), when a ticked repo's copy can't be placed that way: a change there couldn't be told from one elsewhere."""
@@ -827,19 +917,25 @@ def _shared(folder: str, calls: List[Judged], into: dict[str, str]) -> bool:
 
 
 def _moved(parts: List[tuple[List[str], Optional[str], str, str]], here: str, checkout: Callable[[str], str]) -> bool:
-    """A Bash call's parts (_split) hold one that may run (after `||` or sent off with `&` too) and changes the files
+    """Tell whether a shell call changes the checkout's files here with no edit.
+
+    A Bash call's parts (_split) hold one that may run (after `||` or sent off with `&` too) and changes the files
     of the checkout here with no edit (_moves). A part whose folder can't be told counts."""
     return any(_moves(w) and (d is None or here in map(checkout, _git_ats(w, d))) for w, d, _, _ in parts)
 
 
 def _branch_at(d: str) -> str:
-    """The branch checked out in d, read from git's files now; "" when they don't settle one (detached, unread)."""
+    """Read the branch checked out in a folder, empty when it can't be told.
+
+    The branch checked out in d, read from git's files now; "" when they don't settle one (detached, unread)."""
     place = gitplace.find(d, WHY)
-    return place[3] or "" if place else ""
+    return place.branch or "" if place else ""
 
 
 def _sends(w: List[str], at: str, head: str) -> bool:
-    """A `git push` part run in at may send the PR's head branch (gitcmd.pushed reads its refspecs; `HEAD` and no
+    """Tell whether a push part may send the PR's head branch.
+
+    A `git push` part run in at may send the PR's head branch (gitcmd.pushed reads its refspecs; `HEAD` and no
     refspec at all are the branch checked out in at now). A head not known, a refspec the shell makes and a branch
     checked out that git's files don't settle all count."""
     text = shlex.join(w)
@@ -864,7 +960,9 @@ def _pushed_from(
     checkout: Callable[[str], str],
     copy_of: Optional[Callable[[str], str]],
 ) -> bool:
-    """A Bash call's parts hold a `git push` of the PR's head branch (_sends) that may run from a copy of the repo here
+    """Tell whether a shell call may push the PR's branch from another copy of the repo.
+
+    A Bash call's parts hold a `git push` of the PR's head branch (_sends) that may run from a copy of the repo here
     other than the merge's own: it can put code no check ran on onto the PR. A part whose folder can't be told counts.
     Never with no copy_of: each copy is its own place, where a push changes none of its files."""
     if not copy_of:
@@ -884,7 +982,9 @@ def _pushed_from(
 def _edited(
     path: str, own: str, head: str, here: str, checkout: Callable[[str], str], copy_of: Optional[Callable[[str], str]]
 ) -> bool:
-    """An edit of path counts as a change here: one whose file isn't named can't be placed, so it counts; with copy_of,
+    """Tell whether an edit of a path counts as a change here.
+
+    An edit of path counts as a change here: one whose file isn't named can't be placed, so it counts; with copy_of,
     only in the merge's own copy or one with the PR's branch checked out (head), since another copy's code reaches the
     PR only by a push of that branch (_pushed_from). A check run in another copy for its own commit doesn't make it
     the PR's. With head not known (an answer with no branch), which copy holds the PR's branch can't be told: every copy counts."""
@@ -894,6 +994,37 @@ def _edited(
     if checkout(d) != here:
         return False
     return not copy_of or not head or copy_of(d) == own or _branch_at(d) == head
+
+
+def _missing(
+    calls: List[Judged],
+    ran: List[tuple[List[tuple[List[str], Optional[str], str, str]], str]],
+    wanted: List[str],
+    since: int,
+    here: str,
+    checkout: Callable[[str], str],
+) -> List[tuple[str, str]]:
+    """List each wanted check whose last run here after a given call didn't pass, with how it ended.
+
+    How it ended is "none" for no run. ran: each call's parts and how it ended (_ran)."""
+    keys = [(c, tuple(_run(_tokens(c)))) for c in wanted]
+    last: dict[str, str] = {}
+    for i in range(since + 1, len(calls)):
+        tool, cmd, at = calls[i][:3]
+        if tool != "Bash":
+            continue
+        (parts, ended), pipefail = ran[i], False
+        for k, (w, d, before, after) in enumerate(parts):
+            pipefail = pipefail or _pipefail(w)
+            if w[0] == "cd" or not _surely(before, after) or d is None or checkout(d) != here:
+                continue
+            for c, key in keys:
+                if tuple(w) == key:
+                    last[c] = ended if _exit_is_its(parts, k, pipefail) else "hidden"
+        for c, _ in keys:  # a check of several parts, run as written: the command's own exit is its
+            if calls[i][5] != "held" and at and c.strip() == cmd and checkout(at) == here:
+                last[c] = ended
+    return [(c, last.get(c, "none")) for c in wanted if last.get(c) != "passed"]
 
 
 def _not_passed(
@@ -906,7 +1037,9 @@ def _not_passed(
     copy_of: Optional[Callable[[str], str]] = None,
     head: str = "",
 ) -> List[tuple[str, str]]:
-    """not_passed's reading of the calls, with `checkout` saying which place each folder is in. copy_of, given when
+    """List each check not passed since the last change here, read from the calls.
+
+    not_passed's reading of the calls, with `checkout` saying which place each folder is in. copy_of, given when
     every copy of the repo is one place (_shared), names each folder's own work copy: there an edit counts only in the
     merge's own copy or the PR branch's (_edited), and a push of the PR's head branch (head; "" when not known: every push) from any other copy
     counts (_pushed_from). A check run in any copy counts: every copy is one place for the checks."""
@@ -915,7 +1048,7 @@ def _not_passed(
     mine = copy_of(folder) if copy_of else ""
 
     def brought(i: int) -> List[List[str]]:
-        """Call i's parts that surely run here and bring other code in (BRINGS)."""
+        """List call i's parts that surely run here and bring other code in, by a git step in BRINGS."""
         return [
             w
             for w, d, before, after in ran[i][0]
@@ -927,9 +1060,11 @@ def _not_passed(
         ]
 
     def changed(i: int) -> bool:
-        """An edit of a file here (one whose file isn't named can't be placed: it counts as here), or a git step that
-        brings other code into this checkout (BRINGS: a merge of the default branch after the checks ran, the review
-        of #1232), or a git step that changes its files with no edit (moved)."""
+        """Tell whether call i changed the code here.
+
+        An edit of a file here (one whose file isn't named can't be placed: it counts as here), or a git step that
+        brings other code into this checkout (BRINGS: a merge of the default branch after the checks ran), or a git
+        step that changes its files with no edit (moved)."""
         tool, path = calls[i][0], calls[i][3]
         if tool in EDITS:
             return _edited(path, mine, head, here, checkout, copy_of)
@@ -937,35 +1072,14 @@ def _not_passed(
         return moved or _pushed_from(ran[i][0], mine, head, here, checkout, copy_of)
 
     def main_in(i: int) -> bool:
-        """A Bash call whose only changes here are merges of the default branch in."""
+        """Tell whether a shell call's only changes here are merges of the default branch in."""
         here_parts = brought(i)
         return bool(here_parts) and all(_brings_default(w, default) for w in here_parts)
-
-    def missing(wanted: List[str], since: int) -> List[tuple[str, str]]:
-        """Each wanted check whose last run here after call `since` didn't pass, with how it ended ("none": no run)."""
-        keys = [(c, tuple(_run(_tokens(c)))) for c in wanted]
-        last: dict[str, str] = {}
-        for i in range(since + 1, len(calls)):
-            tool, cmd, at = calls[i][:3]
-            if tool != "Bash":
-                continue
-            (parts, ended), pipefail = ran[i], False
-            for k, (w, d, before, after) in enumerate(parts):
-                pipefail = pipefail or _pipefail(w)
-                if w[0] == "cd" or not _surely(before, after) or d is None or checkout(d) != here:
-                    continue
-                for c, key in keys:
-                    if tuple(w) == key:
-                        last[c] = ended if _exit_is_its(parts, k, pipefail) else "hidden"
-            for c, _ in keys:  # a check of several parts, run as written: the command's own exit is its
-                if calls[i][5] != "held" and at and c.strip() == cmd and checkout(at) == here:
-                    last[c] = ended
-        return [(c, last.get(c, "none")) for c in wanted if last.get(c) != "passed"]
 
     # the last change here, looked for from the end
     last_edit = next((i for i in range(len(calls) - 1, -1, -1) if changed(i)), -1)
     if not light or last_edit < 0 or not main_in(last_edit):
-        return missing(checks, last_edit)
+        return _missing(calls, ran, checks, last_edit, here, checkout)
     # merges of the default branch in: the checks stand from before them, once the lighter ones ran after the last
     own = next((i for i in range(last_edit, -1, -1) if changed(i) and not main_in(i)), -1)
-    return missing(checks, own) or missing(light, last_edit)
+    return _missing(calls, ran, checks, own, here, checkout) or _missing(calls, ran, light, last_edit, here, checkout)

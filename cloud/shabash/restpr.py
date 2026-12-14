@@ -1,7 +1,6 @@
 """A PR opened, marked ready or merged through GitHub's REST API with `gh api`, read as the `gh pr` command it is, so
-every hook checks it the way it checks that command (Robin, 6 Dec: "Yes" to letting the REST calls through with the
-same checks). In a Claude cloud session GitHub's GraphQL API is blocked, and `gh pr create`, `gh pr ready` and
-`gh pr merge` use it, so there `gh api` is the agent's only way to open, ready or merge a PR; mergeroutes.py refused
+every hook checks it the way it checks that command: a REST call goes through only with the same checks. In a Claude
+cloud session GitHub's GraphQL API is blocked, and `gh pr create`, `gh pr ready` and `gh pr merge` use it, so there `gh api` is the agent's only way to open, ready or merge a PR; mergeroutes.py refused
 it, which left the agent no route at all.
 
   gh api call                                          read as

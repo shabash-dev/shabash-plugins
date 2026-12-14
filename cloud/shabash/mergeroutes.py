@@ -1,8 +1,9 @@
-"""Every merge goes through `gh pr merge` (Robin, 5 Nov: "we need to make sure you can't 'ignore' shabash"). Shabash
-checks a merge there (mergegate.py: its checks, its review, the person's merge choices), and a merge made
+"""Refuse every route to merging a PR but `gh pr merge`, so no merge goes around Shabash's checks.
+
+Shabash checks a merge there (mergegate.py: its checks, its review, the person's merge choices), and a merge made
 any other way went around all of it. So Claude's other routes to merging a PR, or marking one ready, are refused, each
 naming the `gh` command to run instead, and the REST call that is checked as that command where gh's GraphQL API is
-blocked (a Claude cloud session; Robin, 6 Dec). A `gh api` call that opens, readies or merges a PR with its fields
+blocked (a Claude cloud session). A `gh api` call that opens, readies or merges a PR with its fields
 written out never comes here: every hook reads it as the gh command it is (restpr.py, through agentio.normalize), so
 what is refused below is a call that can't be read that way: a PR's number as a placeholder, a PR opened with a body
 from a file, a call in a loop, an if or a line handed to a shell, curl, GraphQL and the tools of GitHub's MCP server and
@@ -39,8 +40,8 @@ endpoint whose …/pulls/ is in a variable ($URL/merge), curl to a host other th
 curl to GraphQL with a {graphql,x} list or with GitHub's host only in a header, --resolve or --connect-to, other programs
 (wget, xh, python3 -c).
 before_tool.held runs this for every such step where the person added a block for the repo that holds it (blocks.py;
-Robin, 3 Dec: none until added): checks-before-merge for each route above, and for a merge every other block that
-holds a `gh pr merge`, and wherever the person merges one kind of PR themselves (before_tool._routes_held; Robin, 7 Dec). A merge that
+none until added): checks-before-merge for each route above, and for a merge every other block that
+holds a `gh pr merge`, and wherever the person merges one kind of PR themselves (before_tool._routes_held). A merge that
 names another ticked repo is held by that repo's blocks, not the folder's (held's own).
 """
 
@@ -90,9 +91,9 @@ REFUSED = (
     "Shabash checks a merge at `gh pr {verb}` (its checks, its review and the person's merge choices), so this "
     "{route} isn't run. Run `{instead}` instead."
 )
-# the line the person sees, by what the refused call did (the rule audit, 14 Nov: a PR opened this way was called a
-# merge), in their one home, shabash_line, which the cloud hook's are held equal to
-from shabash_line import HELD_MARKED_READY as READY_LINE, HELD_OPENED as OPENED_LINE, HELD_ROUTE as MERGED_LINE
+# the line the person sees, by what the refused call did, so a PR opened this way is never called a merge, in their
+# one home, shabash_line, which the cloud hook's are held equal to
+from chat_lines import HELD_MARKED_READY as READY_LINE, HELD_OPENED as OPENED_LINE, HELD_ROUTE as MERGED_LINE
 
 
 # T3 Code's own tools for a PR, as the hook gets them (Cursor's MCP:<server>:<tool>, or MCP:<tool>, made mcp__ names by
@@ -219,7 +220,7 @@ def _given(cmd: str, names: tuple[str, ...]) -> list[str]:
 
 # the REST call each refusal also names: where gh's GraphQL API is blocked (a Claude cloud session), `gh pr create`,
 # `gh pr ready` and `gh pr merge` can't run, and this call is read as them, with the same checks (restpr.py)
-REST_TOO = {
+REST_TOO: dict[str, str] = {
     line: f" Where gh's GraphQL API is blocked (a Claude cloud session), run `{call}`: Shabash checks it the same way."
     for line, call in (
         (OPENED_LINE, "gh api repos/<owner>/<repo>/pulls -f title=<title> -f head=<branch> -f base=<branch> -f body=<body>"),

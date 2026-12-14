@@ -3,7 +3,7 @@
 Shabash reads the history of, and adds its hooks and commands to, each agent in FILES the person ticks. What differs between
 them is one Profile each: what it's called, where its files are, the program and Mac app that run it, how its
 commands are typed and what its hooks can't do. Each agent's record is its own file (agent_claude.py...), plain data
-this module makes a Profile of. Code asks the profile (`agents.get(a).hooks_file`, `agents.get(a).own_switch`) instead
+this module makes a Profile of. Code asks the profile (`agents.get_profile(a).hooks_file`, `agents.get_profile(a).own_switch`) instead
 of comparing an agent's name, so a new agent is one more file like those, and the code that truly differs (reading its
 chats, writing its hooks file) in its own module.
 
@@ -19,7 +19,7 @@ from kinds import AGENTS
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
 if TYPE_CHECKING:
-    from typing import Mapping
+    from typing import Callable, Literal, Mapping
 
     from kinds import RunsIn
 
@@ -28,12 +28,12 @@ if TYPE_CHECKING:
     from kinds import Agent
 
 
-# A session, an event or a run with no "agent" field is Claude Code's: it was Shabash's only agent until Codex and
-# Cursor (5 Oct), and the writers still leave the field out for it (build.py's sessions, the hooks' event lines), so
-# srv_agents.heard_from tells Claude Code's lines by the field being absent. Stored data, not a guess: of() is its one
+# A session, an event or a run with no "agent" field is Claude Code's: it was Shabash's first agent, and the writers
+# still leave the field out for it (build.py's sessions, the hooks' event lines), so
+# srv_agents.heard_from tells Claude Code's lines by the field being absent. Stored data, not a guess: find_agent() is its one
 # reading.
 STORED = "claude"
-# Nothing stands in for an agent Shabash can't tell (Robin, 20 Oct): a launch of work done in more than one agent opens
+# Nothing stands in for an agent Shabash can't tell: a launch of work done in more than one agent opens
 # each piece in its own (srv_launch.request_agents), and new work with no agent on this Mac, or a Setup with none
 # ticked, names none and says what's missing (srv_launch.none_here, the page's projAgentKey and firstAgent).
 # No "agents" list in shabash.config.json (a config from before Setup asked which agents to read) is Claude Code alone,
@@ -91,6 +91,7 @@ class Profile:
         "app_resumes",
         "reads_claude_skills",
         "held_to_tools",
+        "runs_checkout_guard",
         "repo_files",
         "repo_dirs",
         "looked_for_first",
@@ -113,11 +114,15 @@ class Profile:
         "commands_copied",
         "commands_record",
         "resume_args",
+        "resume_mark",
         "start_session_flag",
         "missing_says",
         "missing_title",
         "missing_command",
         "subagent_lookups",
+        "deny_fields",
+        "has_review_agent",
+        "writes_lists_unasked",
     )
 
     id: str
@@ -164,6 +169,7 @@ class Profile:
     app_resumes: bool
     reads_claude_skills: bool
     held_to_tools: bool
+    runs_checkout_guard: bool
     repo_files: tuple[str, ...]
     repo_dirs: tuple[str, ...]
     looked_for_first: bool
@@ -186,11 +192,17 @@ class Profile:
     commands_copied: bool
     commands_record: str
     resume_args: tuple[str, ...]
+    resume_mark: tuple[str, str] | None
     start_session_flag: str | None
     missing_says: str | None
     missing_title: str | None
     missing_command: str | None
     subagent_lookups: str
+    deny_fields: (
+        tuple[Literal["permissionDecision", "decision"], str, Literal["permissionDecisionReason", "reason"]] | None
+    )
+    has_review_agent: bool
+    writes_lists_unasked: bool
 
     def __init__(self, **fields: object) -> None:
         missing = [f for f in self.__slots__ if f not in fields]
@@ -237,7 +249,7 @@ class Profile:
 #                     this order); the first part of their path is what the name holds: a file, or a skill's folder
 #   old_commands      the files, "{}" a command's name, where an older Shabash put this agent's commands and the agent
 #                     no longer reads (Codex's custom prompts, removed in Codex 0.117): Remove takes out the ones with
-#                     Shabash's mark (hooks._thread_commands_uninstall)
+#                     Shabash's mark (hooks_commands._thread_commands_uninstall)
 #   reads_commands_of the other agents whose commands folder it also reads, typed its own way (Cursor reads
 #                     ~/.agents/skills: cursor.com/docs/context/skills), so a typed one there is Shabash's too
 #   program           the program Setup finds for it (flags.TOOLS)
@@ -258,7 +270,7 @@ class Profile:
 #                     program, and Cursor's editor is found as Cursor (srv_launch.HERE)
 #   procs             its processes' names (live.procs, agentio's twin)
 #   headless          the start of the command that runs it with nobody at the keyboard (runs.py's playbooks)
-#   own_switch        Shabash writes into its own files (Codex's, Cursor's), not Claude Code's (hooks._switched)
+#   own_switch        Shabash writes into its own files (Codex's, Cursor's), not Claude Code's (hooks_state.has_own_switch)
 #   says_waiting      its hooks say when it waits on the person (Cursor's have no such event: cursor.com/docs/agent/hooks)
 #   note_each_prompt  its prompt hook can add the to-do note to every message (Cursor's only at the chat's start)
 #   followups         how many times in one chat a hook's answer can send it on, or None for no limit (Cursor's
@@ -279,7 +291,7 @@ class Profile:
 #   stop_gives_last   its Stop hook is given the turn's last message (last_assistant_message); Cursor's only the
 #                     transcript, which event_log.last_said reads
 #   tells_passed      its hooks say whether a shell step passed or failed, so a check its agent ran has a result
-#                     (threadfiles.checks: where they can't, the check reads No result, never passed)
+#                     (threadview.checks: where they can't, the check reads No result, never passed)
 #   checks_unread     why its own record of a chat can't say whether a check passed, so the person's checks never hold its
 #                     commits and merges (Cursor's, Grok Build's), or None where commitchecks.py reads it
 #   archived_at_end   its transcript is copied into Shabash's archive as its session ends (session_end starts
@@ -292,6 +304,8 @@ class Profile:
 #                     run's prompt points it at the file: runs.agent_prompt)
 #   held_to_tools     a background run's declared tools (allowed_tools) bind it, as --allowedTools; the others' own
 #                     sandbox is the limit (runs.command)
+#   runs_checkout_guard Shabash's before-tool hook runs a Shabash checkout's own shared-checkout guard for it
+#                     (before_tool.shared_checkout_answer): its hooks don't load the repo's .claude/settings.json
 #   repo_files        the files of its own in a repo that a background run's yes covers (runs.COVERED_FILES, every
 #                     agent's in kinds.AGENTS' order; Cursor reads AGENTS.md too, listed once, as Codex's)
 #   repo_dirs         the same for folders (runs.COVERED_DIRS)
@@ -322,13 +336,15 @@ class Profile:
 #                     Shabash's are easy to find and take out (hooks.install and its status)
 #   hook_when         for an agent whose events have names of their own (Cursor's): its event -> (the name Claude Code's
 #                     event goes by, when it fires in Setup's words), for the screens that show each entry before it's
-#                     written (hooks.cursor_entries)
-#   hook_what         what its entry (its event, script) does, where Claude Code's words for it (hooks.WHAT) don't say
-#                     it; hook_note the same for the checklist note (hooks.NOTE), by its event
-#   row_link          its settings carry Shabash's status line and /thread (hooks._row_link_install)
+#                     written (hooks_cursor.cursor_entries)
+#   hook_what         what its entry (its event, script) does, where Claude Code's words for it (hooks_claude.WHAT) don't say
+#                     it; hook_note the same for the checklist note (hooks_claude.NOTE), by its event
+#   row_link          its settings carry Shabash's status line and /thread (hooks_commands.install_row_link)
 #   commands_copied   its thread commands are the app's files copied as they are, not thread_cmd.text's copy
-#   commands_record   the key of its thread commands in the record of what Shabash added (hooks.ADDED)
+#   commands_record   the key of its thread commands in the record of what Shabash added (hooks_state.ADDED)
 #   resume_args       what follows its program to reopen a chat, "{}" the chat's ID (srv_launch.COMMAND)
+#   resume_mark       the session record's field and value that say it reopens in a terminal (its CLI's chats), or
+#                     None where the terminal or app it was seen in says (sessionroute.resume_place)
 #   start_session_flag  the flag that starts a run with a session ID Shabash chose, or None (runs.with_session)
 #   missing_says      what Continue says when its program isn't on this Mac, with missing_title and the command
 #                     (missing_command) that finds it (rule 8; srv_launch.MISSING_AGENT); None where if_missing is
@@ -336,10 +352,19 @@ class Profile:
 #   subagent_lookups  the part of the note on keeping a chat short (prompt_note.lookups_part) that sends broad searches
 #                     and screenshot checks to its own subagents, in its words, or "" where it starts one only when the
 #                     person asks (Codex: developers.openai.com/codex/subagents)
+#   deny_fields       the keys of its own refusal beside Claude Code's (decision key, its word, reason key), or None
+#                     where Claude Code's answer or Cursor's (hook_format) is all it reads (agentio.decide)
+#   has_review_agent  it runs Shabash's reviewer agent, so a repo's review-first block holds it (choices.resolve)
+#   writes_lists_unasked  it writes the task's file under ~/.shabash without asking the person, so a chat without
+#                     Shabash's tools is told to save a task there (chat_tools.without); Codex would ask each time
 # each agent's file, in kinds.AGENTS' order: a new agent is its file here and its id there (test_agents checks they agree).
-# It joins only with Robin's yes (22 Nov), as a new read and write on the person's Mac
+# A new agent is a new read and write on the person's Mac, so it needs the owner's yes (AGENTS.md rule 1)
 FILES = (agent_claude, agent_codex, agent_cursor, agent_grok, agent_copilot, agent_goose, agent_opencode)
 PROFILES: dict[str, Profile] = {str(m.PROFILE["id"]): Profile(**m.PROFILE) for m in FILES}
+# each agent's own reading of whether a shell step passed (its file's read_step_result), by its id
+RAN: dict[str, Callable[[Mapping[str, object]], bool | None]] = {
+    str(m.PROFILE["id"]): m.read_step_result for m in FILES
+}
 
 # what the page is given of each profile (the rest is the engine's and the hooks')
 PAGE_FIELDS = (
@@ -366,17 +391,17 @@ PAGE_FIELDS = (
 )
 
 
-def get(agent: str) -> Profile:
+def get_profile(agent: str) -> Profile:
     """The profile of one of kinds.AGENTS; KeyError for any other word, which is a bug in the caller."""
     return PROFILES[agent]
 
 
-def known(agent: object) -> TypeGuard[Agent]:
+def is_known_agent(agent: object) -> TypeGuard[Agent]:
     """agent is one of kinds.AGENTS (a word from outside: a request, a stored record, a hook's event)."""
     return isinstance(agent, str) and agent in PROFILES
 
 
-def of(rec: Mapping[str, object] | None) -> str:
+def find_agent(rec: Mapping[str, object] | None) -> str:
     """The agent a stored session, event line or run belongs to: its "agent" field, or Claude Code's when it has none
     (STORED), or a word with no profile (a newer build's agent; a damaged file):
     such work opens in Claude Code, as it did before the profiles."""
@@ -384,29 +409,28 @@ def of(rec: Mapping[str, object] | None) -> str:
     return a if isinstance(a, str) and a in PROFILES else STORED
 
 
-def ran(e: Mapping[str, object]) -> bool | None:
+def read_step_result(e: Mapping[str, object]) -> bool | None:
     """Whether the shell step an agent's hook event reports passed, as that agent's own file reads its hooks (each
-    one's ran): True, False, or None where they don't say (Codex's; an interrupt), and then nothing is recorded of it
+    one's read_step_result): True, False, or None where they don't say (Codex's; an interrupt), and then nothing is recorded of it
     (check_runs)."""
-    passed: bool | None = FILES[AGENTS.index(of(e))].ran(e)
-    return passed
+    return RAN[find_agent(e)](e)
 
 
 def says_ran(agent: str) -> bool:
-    """Whether this agent's hooks ever say whether a shell step passed (its ran, its profile's tells_passed): Claude
+    """Whether this agent's hooks ever say whether a shell step passed (its read_step_result, its profile's tells_passed): Claude
     Code's and Cursor's, as tools/hook_probe.py showed (docs/SETTINGS.md §4.9). Nothing is kept of a check's run for one
     that doesn't (Codex, Grok Build)."""
-    return get(agent).tells_passed
+    return get_profile(agent).tells_passed
 
 
-def unsaid(e: Mapping[str, object]) -> str | None:
-    """Why ran says nothing of a step, when the agent can do something about it (one of check_runs.WHY's names:
-    agent_claude.unsaid), else None: in Cursor a step whose end says nothing is a timeout, a denial or an interrupt,
+def find_unsaid_reason(e: Mapping[str, object]) -> str | None:
+    """Why read_step_result says nothing of a step, when the agent can do something about it (one of check_runs.WHY's names:
+    agent_claude.find_unsaid_reason), else None: in Cursor a step whose end says nothing is a timeout, a denial or an interrupt,
     none of which the agent can run differently, and nothing Codex does makes its hooks say."""
-    return agent_claude.unsaid(e) if of(e) == agent_claude.PROFILE["id"] else None
+    return agent_claude.find_unsaid_reason(e) if find_agent(e) == agent_claude.PROFILE["id"] else None
 
 
-def stored(agent: str) -> dict[str, str]:
+def make_agent_field(agent: str) -> dict[str, str]:
     """The "agent" field a record is written with: none for Claude Code's (STORED), so what's read back is the same."""
     return {} if agent == STORED else {"agent": agent}
 
@@ -416,30 +440,30 @@ def own_switch() -> tuple[str, ...]:
     return tuple(a for a in AGENTS if PROFILES[a].own_switch)
 
 
-def short(agent: str | None) -> str:
+def name_agent(agent: str | None) -> str:
     """What a sentence calls it ("Claude", "Codex", "Cursor")."""
-    return get(agent or STORED).short
+    return get_profile(agent or STORED).short
 
 
-def named(rec: Mapping[str, object] | None) -> str | None:
+def name_record_agent(rec: Mapping[str, object] | None) -> str | None:
     """What a sentence calls the agent a stored record names ("Codex", "Copilot"), or None for Claude Code's (no
     field) or a word this build doesn't know."""
     a = (rec or {}).get("agent")
     if not isinstance(a, str) or a == STORED:
         return None
-    return short(a) if known(a) else None
+    return name_agent(a) if is_known_agent(a) else None
 
 
 def server_names() -> tuple[str, ...]:
     """What a sentence calls each agent a server's reader reads (FROM_SERVERS), in its order: "Codex", "Grok Build"."""
-    return tuple(get(a).name for a in FROM_SERVERS)
+    return tuple(get_profile(a).name for a in FROM_SERVERS)
 
 
-def shorts() -> tuple[str, ...]:
+def list_short_names() -> tuple[str, ...]:
     """Every agent's short name, in kinds.AGENTS' order, for words that start with one."""
-    return tuple(short(a) for a in AGENTS)
+    return tuple(name_agent(a) for a in AGENTS)
 
 
-def procs() -> tuple[str, ...]:
+def list_agent_processes() -> tuple[str, ...]:
     """Every agent's processes' names, in kinds.AGENTS' order."""
     return tuple(p for a in AGENTS for p in PROFILES[a].procs)

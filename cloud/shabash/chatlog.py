@@ -1,5 +1,5 @@
 """One log for each chat's issues: what its agent suggested, what the person linked, and each Not this, one line
-each, in ~/.shabash/chats/<repo>/<session id>.jsonl (Robin, 3 Dec: yes to suggested links confirmed by you, rule 1). Only the person can read it, and it's never sent.
+each, in ~/.shabash/chats/<repo>/<session id>.jsonl (trust rule 1: a suggested link holds only once you confirm it). Only the person can read it, and it's never sent.
 
 A chat is one session on one branch, so its issue is the chat's, never each thread's. A line is written when its
 event happens, by the code that sees it: the helper's `name_issue` (an agent's suggestion), the app's Link, Not this
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import TypeGuard
 
-    from records import ChatIssues as Issues, ChatProject as Project, ChatSuggestion as Suggestion
+    from records_chats import ChatIssues as Issues, ChatProject as Project, ChatSuggestion as Suggestion
 
     class Event(threadlog.Line, total=False):
         """One line of a chat's log: threadlog's n, at, by and kind, and the rest by its kind."""

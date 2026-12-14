@@ -5,11 +5,11 @@ everywhere it's used: search for its name to see every effect. The reason is nex
 gives one, it's the truth doc's. The unit is in the name.
 
 Not here:
-  - values Robin changes without a release: Supabase app_settings (trial caps), read by account.status
+  - values changed without a release: Supabase app_settings (trial caps), read by account.read_account_status
   - a person's own settings: ~/.shabash/shabash.config.json (models and effort for their AI, launcher)
   - a team's rules: .shabash/rules.json in their repo (PR size, sign-off areas)
 
-Changing a value is a product change, not a refactor: it needs Robin's yes. Some values are also written into
+Changing a value is a product change, not a refactor: it needs the product owner's yes. Some values are also written into
 the page (web/), the Supabase functions, the Codex setup or the helper's tool description, which can't import this file:
 tests/test_levers.py checks they still agree, and names each place to change with it. A value also written into
 the text Claude is given (a step count, a PR size) changes that text, and what the AI is sent.
@@ -22,25 +22,24 @@ copy of this file (mac/build.sh) and read it on every prompt.
 
 # A row is "working" if its session was heard from this recently.
 ACTIVE_MINUTES = 20
-# A row on the default branch nobody touched in this long has gone quiet (30 Sep: three weeks let 89 pile up). A
+# A row on the default branch nobody touched in this long has gone quiet (three weeks let dozens pile up). A
 # to-do list nobody has touched in this long no longer holds landed work open either.
 ROW_QUIET_DAYS = 7
 # A thread still open on paper but untouched this long is quiet, not a to-do (Forgotten? and loose ends raise what
 # matters).
 THREAD_QUIET_DAYS = 45
-# What needs you counts only work with something on it in this many calendar days, today being the first (Robin,
-# 2 Nov: 56 in the menu bar, 44 of them threads stopped weeks ago at a step of yours; "it honestly should be stuff
-# from just today"). A review asked of you and Claude waiting on you count whatever their age (settle.rank_of).
+# What needs you counts only work with something on it in this many calendar days, today being the first: a longer
+# window filled the menu bar with threads stopped weeks ago at a step of yours. A review asked of you and Claude waiting on you count whatever their age (settle.rank_of).
 NEEDS_YOU_DAYS = 1
 # A branch untouched this long drops out of work in progress: it isn't listed or compared for overlapping files,
 # and uncommitted changes in its checkout count as quiet.
 BRANCH_DAYS = 21
 # chats Shabash has no thread for (from before its hooks) that changed files on the default branch, newest first, shown
-# under Done: enough of a new person's own work to see how Shabash works, never their whole history (Robin, 19 Nov:
-# "people only need to see like the most recent five or ... ten things"); read from the chat's record, no AI
+# under Done: enough of a new person's own work to see how Shabash works, never their whole history; read from the
+# chat's record, no AI
 EARLIER_CHATS_KEPT = 10
 # A permission rule for one exact command is a leftover once that command hasn't run in the repo's chats for this many
-# days (rulesmap.ran_lately; Robin, 3 Nov): `npm test` saved once and run daily stays.
+# days (rulesmap.ran_lately): `npm test` saved once and run daily stays.
 RULES_EXACT_DAYS = 30
 # How long Undo waits for the tidy chat's hook to finish writing what it saw (tidystate.change): a hook holds that lock
 # for as long as it takes to hash the copied files; one held longer is a stopped process, and the person is told
@@ -53,11 +52,11 @@ PUSH_SANDBOX_KEPT_DAYS = 1
 # (checkouts.leftovers); past this many, none are taken for copies and every one counts as work.
 LEFTOVER_FILES_MAX = 50
 # A merge with no checks reported waits this long after the PR last changed (a push): GitHub takes a few seconds to
-# list a PR's checks, and #132 merged 9 seconds after it opened, before any were (mergegate.py, 16 Oct).
+# list a PR's checks, and a merge seconds after the PR opened would come before any were listed (mergegate.py).
 CHECKS_START_SECONDS = 90
 # the PR review reads what the person asked in each chat on the thread (asks.py): each message cut at this many
 # characters, and the transcripts read within this many seconds of the /pr hook's five (the rest are named, not read).
-# The largest transcript on Robin's Mac (268 MB) read in 0.4 s on 26 Oct
+# A 268 MB transcript reads in about 0.4 s within these.
 ASK_CHARS = 4000
 # a repo file Shabash hands the person's agent to write (srv_job.write_by_agent): at most this many characters in all, so
 # the job's words keep it whole inside the launch's prompt (srv_launch.PROMPT_MAX, 12000)
@@ -74,7 +73,7 @@ CLOSED_MID_WORK_ALARM_DAYS = 2
 YOUR_TURN_MINUTES = 12 * 60
 # Committers seen this far back say whether a project is a team's (build.py team_of).
 TEAM_SEEN_DAYS = 90
-# Team's board: PRs merged this recently show in its Merged column; open ones show at any age (work.team_feed).
+# Team's board: PRs merged this recently show in its Merged column; open ones show at any age (team_board.team_feed).
 TEAM_FEED_DAYS = 7
 # A card opened on Team's board lists its newest commits up to this many, then "N more commits on GitHub" (teamgit.card).
 TEAM_CARD_COMMITS_AT_MOST = 4
@@ -89,30 +88,29 @@ PS_AT_MOST_EVERY_SECONDS = 5
 # A list of All work built this recently is shown again rather than rebuilt (a change made in the app always
 # rebuilds it): how soon something done outside the app can be late to show.
 WORK_REUSE_SECONDS = 15
-# How long a build of All work asked for by an agent's event (a hook line, a commit, GitHub due: srv_work.BURST_WHYS),
-# and the menu bar's count with the window closed (srv_work.badge_needs), waits for the rest of its burst, every ask in
-# that time joining it: one build a burst, never later than this. The person's own change builds at once (Robin, 30
-# Nov: "uses all the best practices": lodash's maxWait, VS Code's Throttler)
+# How long a build of All work asked for by an agent's event (a hook line, a commit, GitHub due: srv_work_list.BURST_WHYS),
+# and the menu bar's count with the window closed (srv_live_count.badge_needs), waits for the rest of its burst, every ask in
+# that time joining it: one build a burst, never later than this. The person's own change builds at once (the shape of
+# lodash's maxWait and VS Code's Throttler)
 WORK_BURST_SECONDS = 0.5
 # The Stop hook believes the app's kept GitHub answer about a branch's PR only this old (fix_ask.kept_pr), so a
 # check re-run since can't send Claude back. The app itself reads GitHub only when something happens (ghdue.py).
 GITHUB_FRESH_SECONDS = 90
 # A run, the Stop hook's sends since the person last typed (stop_sends._send_capped), ends at this many whatever its
 # targets: a backstop only, since each target goes at most SENDS_PER_TARGET_MAX times and only to steps open when the
-# person typed. Their next message starts a run again. Robin, 27 Oct: "make sure that loop never happens ever"; 9 Dec:
-# on until the work is as far as their settings take it, with no extra usage (10, not the 20 first said: a send can
-# re-read a chat of hundreds of thousands of tokens)
+# person typed. Their next message starts a run again. The agent never loops for ever, and goes on until the work is
+# as far as their settings take it without extra usage: 10, since a send can re-read a chat of hundreds of thousands
+# of tokens
 STOP_SENDS_IN_A_ROW_MAX = 10
 # A run sends the agent on for one target (a step, a fix, the merge) at most this many times: one not settled after
-# that is stuck, and the row says so (Robin, 9 Dec)
+# that is stuck, and the row says so
 SENDS_PER_TARGET_MAX = 2
 # Keep going hands the next piece to a fresh subagent once the chat's context is past this many tokens: every step
-# re-reads the whole chat, and on 30 Nov to 1 Dec the heaviest chats re-read a median 350k to 450k tokens a step, most
-# of the week's usage (Robin, 1 Dec: "help them optimize stuff so all context shouldn't be reread all the time").
+# re-reads the whole chat, and the heaviest chats re-read a median 350k to 450k tokens a step, most of a week's usage.
 # Anthropic's own guide hands long work to fresh subagents with a written handoff; below this a subagent's own start
 # costs about what it saves (stop_sends.fresh_agent)
 FRESH_AGENT_TOKENS = 150_000
-# keep going's status (status_note.py; Robin, 3 Dec): the person's first message shown as the chat's goal, cut to this
+# keep going's status (status_note.py): the person's first message shown as the chat's goal, cut to this
 # many characters, and how many of the last ticked steps or merged PRs it names as done. Small: the agent re-reads the
 # status at every step after it lands
 STATUS_GOAL_CHARS = 150
@@ -123,12 +121,12 @@ STATUS_ITEM_CHARS = 80
 STATUS_LIST_MAX = 3
 # A chat's branch merges into the default branch while behind it if the default branch moved past their merge base
 # no longer ago than this: main's newer commits passed their own checks, and GitHub still refuses a merge that
-# conflicts. Robin, 21 Nov: yes, after main took 12-19 commits during each hour-long full test run and held #1439
-# five times (sessiongate.held). (hours)
+# conflicts. Main takes 12-19 commits during an hour-long full test run, so an up-to-date rule alone would hold a
+# merge again and again (chatmerge_gate.held). (hours)
 MERGE_BEHIND_DEFAULT_HOURS_MAX = 3
 # The window coming to the front reads the history again when its last read is at least this many minutes old, so
 # what you come back to is current without pressing Refresh, the way Mail does; a quicker switch between apps reads
-# nothing (privacy.js readOnLook; the page repeats it: tests/test_levers.py). Robin, 6 Nov. (minutes)
+# nothing (privacy.js readOnLook; the page repeats it: tests/test_levers.py). (minutes)
 HISTORY_READ_ON_LOOK_AFTER_MINUTES = 5
 # A look (the window to the front, the page visible again) skips a repo whose GitHub side was read less than
 # ghdue.look_gap(repos) seconds ago: a limit on looks, never a cadence (it only removes a read a look would make;
@@ -139,8 +137,8 @@ HISTORY_READ_ON_LOOK_AFTER_MINUTES = 5
 #     at most half of GitHub's 5,000 GraphQL points an hour per gh sign-in (gh pr list is GraphQL too), leaving the
 #     rest for pushes, turns, the CI watch, Refresh and the person's own gh. REST (core) is barely touched: 0 to 2
 #     calls a read, of its own 5,000.
-# A read of one repo (github.remote) is 8 gh calls: open PRs, merged PRs, the search about you shared across repos,
-# up to 4 searches of its own, your PRs' head commits. Measured 26 Oct on rockinbinbin/shabash (3 open PRs, 100
+# A read of one repo (ghprs.remote) is 8 gh calls: open PRs, merged PRs, the search about you shared across repos,
+# up to 4 searches of its own, your PRs' head commits. Measured on Shabash's own repo (3 open PRs, 100
 # merged listed), `gh api rate_limit` before and after one read, six reads: graphql used 2, 6, 8, 10, 17 and 30
 # points, core 0 to 2; other sessions on the same sign-in were using GitHub meanwhile, so the spread is theirs too
 # and the measurement can't give one number. The bound is GitHub's documented cost instead (the requests each
@@ -153,7 +151,7 @@ GITHUB_LOOK_AT_MOST_EVERY_SECONDS = 90
 GITHUB_OPEN_PRS_MAX = 200  # a repo's open PRs read at most: the open list above, two pages of 100
 GITHUB_POINTS_PER_REPO_READ_AT_MOST = 25
 GITHUB_LOOK_POINTS_PER_HOUR_AT_MOST = 2500
-# After Claude's push, while your PRs' checks there still run, the repo is read again this often (github.watch_ci): a
+# After Claude's push, while your PRs' checks there still run, the repo is read again this often (ghwatch.watch_ci): a
 # wait the push started, which ends when every check is final, or after CI_WATCH_MOST_MINUTES. 90 s: main's cadence,
 # so a watched repo costs at most 40 reads (1,000 GraphQL points at GITHUB_POINTS_PER_REPO_READ_AT_MOST) an hour,
 # as main's did.
@@ -183,8 +181,8 @@ REPLIES_KEPT = 4
 
 # On a chat's first message, the repo's open threads Claude is shown (the most recently active this many), and how
 # many it may offer the person. Claude judges which, if any, the message carries on; a guess would file new work under
-# an old thread, so the person picks (truth doc: "A new chat joins an open thread only if you pick it"). 15: on 93 of
-# Robin's chats (5 Oct), all 23 that carried on an earlier thread carried on one of the 15 most recently active.
+# an old thread, so the person picks (truth doc: "A new chat joins an open thread only if you pick it"). 15: in a
+# sample of 93 chats, all 23 that carried on an earlier thread carried on one of the 15 most recently active.
 OFFER_LISTED_TASKS = 15
 OFFER_AT_MOST = 3
 # finished threads a new chat can carry on (a new thread linked back), changed within this many days, at most so many
@@ -202,11 +200,11 @@ COMPACT_NOTE_CHARS = 9000
 # A chat's note on a prompt goes in full only when it changed (standing_rules.note_as_said). Each prompt is looked for
 # in this much of the transcript's end, at its turn's first tool step, to tell whether a rewind cut out what came before
 # it, and the last full note under its prompt before the short line goes: from a prompt to its first tool step is about
-# 20 KB in the middle of Robin's chats and 1.4 MB at most (1 Dec). Not found within it counts as cut, or as not there,
+# 20 KB in the middle of measured chats and 1.4 MB at most. Not found within it counts as cut, or as not there,
 # so the note goes in full again.
 NOTE_CHECK_BYTES_MAX = 4 * 1024 * 1024
 # The line the person sees in Claude Code's chat when Shabash steps in (shabash_line.py) is cut to this many characters:
-# one terminal row at a usual width, since a second row breaks Claude Code's indent (Robin's test, 20 Oct).
+# one terminal row at a usual width, since a second row breaks Claude Code's indent.
 SHABASH_LINE_CHARS = 110
 
 # ---------- To-do lists ----------
@@ -214,22 +212,28 @@ SHABASH_LINE_CHARS = 110
 # A thread's list: Claude keeps this many steps, the git step last (the jobs and notes Claude is given say so, and a
 # list Shabash's AI drafts is cut to the most).
 STEPS_MIN, STEPS_MAX = 3, 7
-# A step is one short line, its outcome in about ten words, verb first (Robin, 4 Dec); its detail goes in the thread's spec (Robin, 1 Nov): the
+# A step is one short line, its outcome in about ten words, verb first; its detail goes in the thread's spec: the
 # notes that ask for a list say so.
 STEP_WORDS_MAX = 12
 # A typed thread's asks (threadrecord.missing; docs/THREAD-RECORD.md step 3): a save_task that would leave more asks open
 # than this, or an ask of more words, is refused, so a thread stays one piece of work and an ask one short line
 ASKS_MAX = 12
 ASK_WORDS_MAX = 10
-# How each line a teammate scans in the Work tab is written (standards/docs.md's copy brief says these, Robin, 3 Dec):
+# How each line a teammate scans in the Work tab is written (standards/docs.md's copy brief says these):
 # a check's text, what to try, verb first, is refused past CHECK_WORDS_MAX (threadrecord.missing); the others
 # are told only, since a name or a reason over by a word is still readable
 CHECK_WORDS_MAX = 10
 NAME_WORDS_MAX = 10  # a thread's name
+# a box of a task's picture (its start, before and after, what its plan decides, each outcome, where a risk leads) is
+# refused past this, so the drawer draws each as one short label
+PICTURE_WORDS_MAX = 6
 WHY_WORDS_MAX = 12  # a step's why line
+# an ask's own plan in save_plan (how, the way picked, the one turned down): each one line its step opens to on the
+# Work tab, refused past this (threadrecord._step_plan)
+STEP_PLAN_WORDS_MAX = 14
 COMMIT_WORDS_MAX = 10  # a commit's subject
-# a commit of at most this many files has its lines added and removed counted when it's stamped (rewrites.counted;
-# Robin, 4 Dec); git takes about 0.08 ms a file, so 200 keeps the commit hook inside its budget (ENGINEERING.md §5)
+# a commit of at most this many files has its lines added and removed counted when it's stamped (rewrites.counted);
+# git takes about 0.08 ms a file, so 200 keeps the commit hook inside its budget (ENGINEERING.md §5)
 # where 500 held it past (tests/test_speed_budgets). A step with a commit of more shows no lines
 LINES_COUNTED_FILES_AT_MOST = 200
 PR_TITLE_WORDS_MAX = 10  # a PR's title
@@ -237,31 +241,29 @@ PR_TITLE_WORDS_MAX = 10  # a PR's title
 # as two digits
 ASKS_EVER_MAX = 99
 # every word Shabash's hooks and helper send an agent over a recorded thread of three asks, from its first prompt to
-# its last Stop (the step plan's section 4; tests/test_words_sent.py): an old thread's were about 1,500. 600, not the
-# first 500, since main's note to delete a merged branch (gitwho.DELETE_MERGED, Robin, 28 Nov) joined the merge moment;
-# 650 since save_plan's answer asks Claude Code to start the plan reader (planread.ASK, 25 words; step 5, P4), which
-# took a whole thread with its PR, its merge and the PR review on to 614; 720 since the line on keeping the chat short
-# (prompt_note.lookups_part, rule R-lean-chat, 2 Dec: 36 words, said once a chat on its first prompt) joined every
-# chat's first thread: a whole three-ask change 660 and a fix of one ask 356, which must stay under half; 810 since
-# each block the person adds is told once a chat before it refuses a step (rulebook.HOLDS, 8 Dec): 791 with every block
-# on, and no more than before with none
+# its last Stop (the step plan's section 4; tests/test_words_sent.py): an old thread's were about 1,500. What fills
+# the 810: main's note to delete a merged branch at the merge moment (gitwho.DELETE_MERGED); save_plan's ask to start
+# the plan reader (planread.ASK, 25 words); the line on keeping the chat short (prompt_note.lookups_part, rule
+# R-lean-chat, 36 words once a chat on its first prompt), where a fix of one ask must stay under half a whole
+# three-ask change; and each block the person adds, told once a chat before it refuses a step (rulebook.HOLDS): 791
+# with every block on, and no more than before with none
 THREAD_WORDS_MAX = 810
-# the most characters a list's Owner, Company or Short line holds (checklist.OWNER, COMPANY and SHORT read no more,
+# the most characters a list's Owner, Company or Short line holds (checklist_text.OWNER, COMPANY and SHORT read no more,
 # each by its own pattern), so a name an agent sends longer is refused, not cut (threadrecord.missing)
 HEADER_CHARS = 60
-# how much of a thread's doc (its spec and plan, checklist.read_doc) the drawer reads: a big change's plan is a few
+# how much of a thread's doc (its spec and plan, threaddocs.read_doc) the drawer reads: a big change's plan is a few
 # pages, and a runaway one shouldn't stall the drawer (in bytes)
 DOC_READ_MAX = 64_000
 
 # ---------- Git ----------
 
-# The longest branch name Shabash gives a thread, from its short name: readable in previews and lists (Robin, 20 Oct).
+# The longest branch name Shabash gives a thread, from its short name: readable in previews and lists.
 BRANCH_NAME_MAX = 40
 # Changed lines a PR aims to stay under; bigger work splits into follow-ups (small PRs get better reviews). A team's
 # rules.json "work.pr_lines" wins, never below the floor.
 PR_LINES, PR_LINES_FLOOR = 400, 50
-# Changed lines a change thread's branch reaches before it must save its plan (Robin, 2 Dec: hold for a plan only on
-# bigger change threads). The eval of 1 Dec (tools/design_eval/results/2026-12-01-thread-record.md) found a plan cost
+# Changed lines a change thread's branch reaches before it must save its plan: only bigger change threads are held
+# for one. The thread-record eval (tools/design_eval/results/) found a plan cost
 # without gain on changes of 20 to 96 lines, where no plan at all passed as many hidden tests in half the minutes;
 # 150 is past all of them and well under one PR's 400, so the plan comes while most of a big change is still ahead.
 # Counted as the size hold counts a branch (gates.lines_into), at an edit (before_tool._plan_first).
@@ -269,8 +271,7 @@ PLAN_LINES = 150
 # The most standards a plan names, best first: save_plan answers with each one's whole text, and six of them (about
 # 1,500 tokens) are the few a change is built to, not a second copy of the guide.
 PLAN_STANDARDS_MAX = 6
-# The size is a soft rule (Robin, 14 Nov: "a soft rule. it doesn't have to be exact"; 24 Nov: "not hard stop from
-# merging"): a PR of any size opens on Claude's own reason, an `Over the size: <why>` line in its description at least
+# The size is a soft rule, never exact and never a stop on merging: a PR of any size opens on Claude's own reason, an `Over the size: <why>` line in its description at least
 # SIZE_REASON_CHARS long (sizegate.passes), and its merge is never held for its size. The prompt note warns from
 # SIZE_NEAR_BUDGET_MIN of the size, so the split is planned before the branch is over (work_level.over_budget).
 SIZE_REASON_CHARS, SIZE_NEAR_BUDGET_MIN = 20, 0.75
@@ -292,25 +293,25 @@ WATCH_FOLDERS_MAX = 256
 # ---------- Continue ----------
 
 # What a fresh chat's brief carries of your answers to Claude: your short replies to its questions and your picks in
-# its question boxes, the latest this many. Four left out a question box's second answer (5 Oct).
+# its question boxes, the latest this many. Four would leave out a question box's second answer.
 BRIEF_ANSWERS_MAX = 6
 # The uncommitted files a brief names in the work's checkout; past this, a count of the rest.
 BRIEF_DIRTY_FILES_MAX = 15
 # The start of the plan you last approved in plan mode, in characters: its goal and approach, with the rest in its file.
 BRIEF_PLAN_CHARS = 3000
 # A thread's record (brief.lean_record): every prompt and reply about it, without tool output, newest kept whole. Past
-# this many characters the oldest replies shrink to their last point. On Robin's 247 threads (5 Oct) the median record
+# this many characters the oldest replies shrink to their last point. On a sample of 247 threads the median record
 # was 6.8k characters, against a median of 10.7 MB of transcripts; a thread that was one long chat reaches the cut
 # (the refactor's 15 MB chat held about 100k characters of prompts and replies), and keeps its newest turns whole.
 BRIEF_RECORD_CHARS = 80000
 # Open session reopens a thread's last chat whole when it was only about that thread and reloading it costs at most
 # this many tokens (pickup.loaded_tokens: its messages since the last compaction). Past it, a new chat starts from the
 # spec, the plan and the thread's record instead: Claude Code compacts near 160k of its 200k, and a chat this size
-# leaves room for the work it reopens for (Robin, 25 Oct: one button that works out what to open).
+# leaves room for the work it reopens for. One button works out which to open.
 OPEN_WHOLE_MAX_TOKENS = 60000
-# Refusals a brief carries (brief.refused): tool calls you said no to, or Claude Code's auto mode blocked, in the work's
-# chats, the latest this many. A fresh chat that isn't told tries them again (6 Oct: a production deploy auto mode had
-# blocked, and a commit Robin had refused).
+# Refusals a brief carries (brief.list_refused): tool calls you said no to, or Claude Code's auto mode blocked, in the work's
+# chats, the latest this many. A fresh chat that isn't told tries them again, a blocked production deploy or a
+# refused commit among them.
 BRIEF_REFUSED_MAX = 6
 
 # ---------- Fetches ----------
@@ -331,7 +332,7 @@ SENT_KEPT = 100
 READS_BATCH_SECONDS = 60
 # What Shabash read is kept this long, as Apple's App Privacy Report keeps an app's accesses for 7 days.
 READS_KEPT_DAYS = 7
-# All work's cheap check while its window is open (web/app/work.js watchWork, every this many seconds): it looks at
+# All work's cheap check while its window is open (web/app/work-read.js watchWork, every this many seconds): it looks at
 # each ticked repo's git files by their times, the privacy report's standing "Watching N repos" line
 WORK_CHECK_SECONDS = 5
 # Past this size, or once its oldest line is a day past READS_KEPT_DAYS, reads.jsonl is compacted (by the engine,
@@ -343,7 +344,7 @@ READS_COMPACT_TO_MAX = 1_000_000
 
 # ---------- App updates (account.latest_build, mac/ShabashApp.swift) ----------
 
-# The app asks for an update each time it comes forward (never on a timer: Robin, 26 Oct). An answer that offered
+# The app asks for an update each time it comes forward, never on a timer. An answer that offered
 # nothing new is kept this long, so someone switching back to Shabash all day asks Shabash's server about once an hour
 # of use instead of every switch, and a new build is still noticed within the hour. Check for Updates and Start always
 # ask. An answer that offers a build is used again only once the app has it or said Later to it (its download link lasts
@@ -368,20 +369,20 @@ REPORTS_LOG_KEPT = 50
 # events: time passing never sends; a launch always tries.
 REPORTS_RETRY_AT_MOST_EVERY_SECONDS = 3600  # not a shortcut: a limit on the next event trying again; nothing waits
 # /thread's openings kept in ~/.shabash/opened.jsonl: which row each one opened, or which way it went without one, so a
-# /thread that found nothing is on record rather than waiting to be seen again (13 Oct)
+# /thread that found nothing is on record rather than waiting to be seen again
 OPENED_KEPT = 200
 # Jumps in the finished count kept in ~/.shabash/finished-jumps.jsonl: each row counted and why, and the decisions the
-# page held, so a banner that read 55 and then 14 is on record rather than waiting to be seen again (25 Oct)
+# page held, so a banner that read 55 and then 14 is on record rather than waiting to be seen again
 FINISHED_JUMPS_KEPT = 100
 # Rows named in one jump's line: past any real list, so a runaway page can't write an enormous line
 FINISHED_JUMP_ROWS_MAX = 2000
 # Builds of Threads kept in ~/.shabash/build-times.jsonl: each one's time by step and its slowest repos, so a change to
-# how the list builds is measured in the app (13 Nov: numbers from a copy run without the app's watcher misled), and
+# how the list builds is measured in the app (numbers from a copy run without the app's watcher mislead), and
 # how many of its slowest repos each line names
 BUILD_TIMES_KEPT = 200
 BUILD_TIMES_SLOWEST_MAX = 5
 # Characters of git or gh's answer a failed read says (review.gh_said), the rest in errors.log: gh's
-# whole answer filled the snackbar (15 Oct)
+# whole answer would fill the snackbar
 GH_SAID_MAX = 140
 # Crash reports a problem report can carry, and how long its text can be: the server's limits (schema.json).
 REPORTS_ATTACH_MAX = 5
@@ -390,13 +391,13 @@ REPORTS_TEXT_CHARS = 4000
 # ---------- Setup ----------
 
 # A folder Claude Code ran in that no project is filed under (a planning repo whose sessions work in other repos, a
-# folder of several repos) is listed on Setup's folders step once this many sessions started in it: a pilot's wasn't
-# listed though most of his sessions started there (7 Oct),
+# folder of several repos) is listed on Setup's folders step once this many sessions started in it, so one where most
+# of someone's sessions start is listed,
 # while a folder used once is usually a slip, not where someone works.
 SETUP_STARTED_SESSIONS_MIN = 3
 
-# A folder that's gone is offered as renamed to another (scan.suggest_renames) on evidence it's the same work, never on
-# dates (7 Oct): this many commits its chats made found in the other's history, or this share of the files its chats
+# A folder that's gone is offered as renamed to another (projects_file.suggest_renames) on evidence it's the same work, never on
+# dates: this many commits its chats made found in the other's history, or this share of the files its chats
 # changed found there at the same paths, in percent (3 files at least).
 RENAME_COMMITS_MIN = 2
 RENAME_FILES_PERCENT_MIN = 50
@@ -436,31 +437,35 @@ LINEAR_DAYS = 120
 # or parent issue).
 TRACKER_PROJECT_PAGES_AT_MOST = 8
 
-# ---------- Checklists (checklist.py) ----------
+# ---------- Checklists (listindex.py, listread.py, listwrite.py) ----------
 
 # How long a writer of a company's checklist index waits for another to let go of its lock. A writer holds it for a
 # few milliseconds; past the wait the write is refused, with the error said, and never made without the lock, which
-# could undo another writer's (until 10 Dec it went on without it: the 5 Oct review's fear of an agent holding the lock
-# stopping every list; but a refused write is said, and one made over another's was lost without a word).
+# could undo another writer's: a refused write is said, where one made over another's would be lost without a
+# word.
 INDEX_LOCK_WAIT_SECONDS = 2
 # How long a writer of a thread's log (threadlog.append, and a chat's log through it) waits for the writers ahead
 # of it to let go of its lock before its line is left out, said in errors.log. A writer holds it while it reads the
 # log and writes its line, about 13 ms on a 2,000-line log, so a writer waits out every hold queued ahead of it:
-# 102 ms behind 8 writers, 217 ms behind 16 (9 Dec; at 20 ms, 8 writers lost 123 of 160 lines). A second is git's
+# 102 ms behind 8 writers, 217 ms behind 16 (at 20 ms, 8 writers lost 123 of 160 lines). A second is git's
 # own wait for its packed-refs lock (core.packedRefsTimeout) and five times the longest queue measured; a hold grows
 # with the log's length, so a log past about 4,000 lines with 16 writers at once comes within half of it. It leaves
 # a hook (given 5 s by its agent) its time when a holder has stopped: that costs each hook one wait, never one per
 # line (base.lock_within). A tidy's lock is waited for as long (tidystate.change), where a hook holds it while it
 # hashes the copied files, so its mark is kept rather than dropped too.
 THREAD_LOG_WAIT_SECONDS = 1.0
+# How long a run's start waits for another start's hold on runs_opened.json's lock (runs._mark_opened) before it is
+# refused with the error said: a hold reads the small file and writes it back, a few milliseconds, so a second is
+# git's own wait for its packed-refs lock and far past any queue of presses.
+RUNS_OPENED_WAIT_SECONDS = 1.0
 # The most bytes a chat's log of what it was told (fixcheck.change) grows to before it's cut to one line of the marks
-# it holds (base.cut): each hook reads it whole, and a line holds all the chat's marks of one kind, a few KB at most.
+# it holds (base.trim_log): each hook reads it whole, and a line holds all the chat's marks of one kind, a few KB at most.
 MARKS_LOG_BYTES_MAX = 64 * 1024
 # The most of a branch's own commits (those its default branch doesn't have) the prompt hook reads when it asks whether
 # the branch is another thread's work before linking it to the chat's task: a task's branch has a handful, and the
 # answer comes from the newest, so this only bounds the hook's time on a branch with an unrelated history.
 BRANCH_COMMITS_READ_MAX = 200
-# how alike a step's words must be to count as the same step reworded (checklist._alike): the share of the shorter
+# how alike a step's words must be to count as the same step reworded (oldthreads._alike): the share of the shorter
 # wording's word stems the other has, in percent. Lower keeps more steps as reworded: a false "dropped" holds finished
 # work open
 STEP_ALIKE_PERCENT_MIN = 50
@@ -474,22 +479,19 @@ FIX_PROMPT_READ_CHARS = 600
 # ---------- a thread's checks ----------
 # how much of a check's words (and of a failed one's problem) is said outside its list: in what Claude is told
 # (thread_cmd.note, checks_note) and a row's reason (settle). The check itself is read whole, however
-# long (checklist.TEST_LINE), and Claude reads the rest on its line
+# long (checklist_text.TEST_LINE), and Claude reads the rest on its line
 CHECK_SAID_MAX = 300
-# what checklist.read_file keeps of a thread's Proof line (a row shows it) and Hand-off line (the Stop hook only checks
-# there is one: stop_sends.left_open): each read whole, however long, and cut to these, the lengths past which a
-# line wasn't read at all before 25 Oct
+# what listread.read_file keeps of a thread's Proof line (a row shows it) and Hand-off line (the Stop hook only checks
+# there is one: stop_sends.left_open): each read whole, however long, then cut to these, so a long line is still
+# read
 PROOF_SHOWN_MAX, HANDOFF_SHOWN_MAX = 300, 500
-# how many done steps the drawer's Work tab shows in the list's order (web/app/work.js DONE_SHOWN): more fold under
-# Completed, as Things and Todoist fold completed items (Robin, 7 Nov, the agreed fourth pass); in steps
-WORK_TAB_DONE_SHOWN_AT_MOST = 5
 # ---------- Retro (weekmake.py) ----------
 # How many features Retro's Include lists before the rest fold under one line (web/app/retro.js RETRO_TOP): the
-# ones you'd say out loud (Robin, 16 Nov, picking A, at ten; 4 Dec, picking B, at five); in features
+# ones you'd say out loud; in features
 RETRO_FEATURES_SHOWN_AT_MOST = 5
 # A retro covers everything since the last one; the first, made with none before it, looks back this many days.
 RETRO_FIRST_DAYS = 14
-# The most retros made in a day, per person and per team; a deleted one still counts (Robin, 4 Nov). The database
+# The most retros made in a day, per person and per team; a deleted one still counts. The database
 # holds teams and Shabash's AI to the same number (058_retros_by_id.sql, private.retros_a_day).
 RETROS_A_DAY_AT_MOST = 2
 # The team's retro names at most this many changes (the team_week template says the same number to Claude).
@@ -500,29 +502,29 @@ RETRO_TEAM_COMMITS_AT_MOST = 200
 # The most pages of 100 commits the team's retro reads from GitHub per repo while looking for those: a busy week of
 # merge-commit PRs lists every PR branch's commits too, which the walk passes over (the card says when this cut it).
 RETRO_TEAM_COMMIT_PAGES_AT_MOST = 10
-# The most calls a paged GitHub list is followed for in one read (github._paged: pages of 100, every list still going
+# The most calls a paged GitHub list is followed for in one read (ghcalls.paged: pages of 100, every list still going
 # in one call): a PR's commits (GitHub lists at most 250, so three read them all) and a chat branch's merged PRs a
 # side; a list that runs past it is read on next time.
 GITHUB_LIST_CALLS_AT_MOST = 3
 # The biggest changes the team's card lists before Copy full list, as for your own retro (week.js weekFocus).
 WEEK_CARD_CHANGES_AT_MOST = 5
 
-# ---------- the line typed into Claude Code (srv_terminal.job_line) ----------
+# ---------- the line typed into Claude Code (srv_chat_typing.job_line) ----------
 # A job too long for the box goes in a file; the typed line leads with its first sentence when it's at most this long,
 # so it fits a narrow window, else it says only where the file is.
 JOB_LINE_LEAD_MAX = 240
 
 # ---------- a shared chat's part (build._session) ----------
-# each part keeps the first line of each of its prompts, which Continue's brief reads (brief.only_part); the drawer no
-# longer lists a thread's chats (Robin, 5 Nov: a thread has one chat)
+# each part keeps the first line of each of its prompts, which Continue's brief reads (brief.only_part); the drawer
+# doesn't list a thread's chats, since a thread has one chat
 PART_LINES_MAX = 40  # prompts kept per part; a longer part says how many more
 PART_LINE_CHARS = 160  # of each prompt's first line
 
-# ---------- a thread's short name (checklist.short_of; Robin, 16 Oct) ----------
+# ---------- a thread's short name (checklist_text.short_of) ----------
 # Rows, the Map's pills and the status line show a name of a few words; the full sentence stays in the drawer. Claude
 # writes one with the task (a `short:` line) of at most this many words; without one, they show the full name.
 SHORT_NAME_WORDS = 5
-# docs a person adds for Claude to cite (citeddocs.py; Robin, 12 Nov): the longest name a doc or one of its sections takes
+# docs a person adds for Claude to cite (citeddocs.py): the longest name a doc or one of its sections takes
 DOC_NAME_MAX = 60
 TEAM_DOCS_MAX = (
     20  # docs folders a team's repo can offer its people (.shabash/rules.json's "docs"); the rest aren't offered
@@ -533,18 +535,18 @@ SHORT_NAME_CHARS = 40
 # prompt (row_link.move).
 STATUS_STEP_CHARS = 40
 
-# ---------- an update's release notes (changelog.py, tools/release_notes.py; Robin, 20 Oct) ----------
+# ---------- an update's release notes (changelog.py, tools/release_notes.py) ----------
 # What's new shows each update as a few one-line bullets a pilot can try, not everything that merged: past this many,
-# the release-notes skill keeps the ones a pilot would notice most and lists the rest to Robin.
+# the release-notes skill keeps the ones a pilot would notice most and lists the rest for the release's approver.
 RELEASE_NOTES_MAX = 5
 RELEASE_NOTE_CHARS = 120  # one line each: what changed, then how to try it
 
-# ---------- Close all sessions for the night (nightclose.py; Robin, 2 Nov) ----------
+# ---------- Close all sessions for the night (nightclose.py) ----------
 # A chat Close all is closing waits for its turn to end, its message's reply to end, then closes. Past this it's left
 # open and the record says so: a chat that's still going after two hours is doing something you'd want to see.
 NIGHT_GIVE_UP_SECONDS = 2 * 3600
 
-# ---------- Closing a finished chat's window (srv_terminal._end_claude) ----------
+# ---------- Closing a finished chat's window (srv_close._end_claude) ----------
 # Limits beside the exits each close waits for (waits.exited), heard as each process ends: Claude after its SIGTERM,
 # then what it started (and, in Terminal and Ghostty, the shells after their SIGHUP). Past the first the window stays
 # ("claude-still-running"); past the second, with more than shells left, it stays too ("other-things-running").
@@ -557,13 +559,13 @@ CLOSE_SHELLS_LEFT_SECONDS = 3.0
 # or refresh. The fixed waits it replaced (5, 20 and 60 s) were three and came to 85 s
 RELAY_STATED_WAIT_MOST_SECONDS, RELAY_STATED_TRIES_AT_MOST = 90, 3
 
-# A chat's agent stops suggesting its issue once the person turns down too many (Robin, 3 Dec: suggested links,
-# confirmed by you): after at least this many suggestions across their chats, past this share turned down (Not this, or
+# A chat's agent stops suggesting its issue once the person turns down too many (links are suggested, then confirmed
+# by you): after at least this many suggestions across their chats, past this share turned down (Not this, or
 # a Change after linking one). Exact keys and Link issue still work.
 ISSUE_SUGGESTIONS_MIN = 8
 ISSUE_TURNED_DOWN_AT_MOST = 0.25  # a share of them
 
-# ---------- A key given as a plain word in an MCP entry (toolkit._named; 10 Dec) ----------
+# ---------- A key given as a plain word in an MCP entry (toolkit._named) ----------
 # `npx <key>` has a package's shape, so a word is shown only when no run of its letters and digits this long mixes
 # lowercase, capitals and digits (two of the three): npm names are lowercase only, and real keys' bodies (sk-, ghp_,
 # xoxb-, AKIA, glpat-, hex and base64 tokens) are runs of 20 or more that mix them.

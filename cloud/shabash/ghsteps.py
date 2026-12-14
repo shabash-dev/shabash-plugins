@@ -1,6 +1,6 @@
 """The `gh pr merge` and `gh pr ready` steps a command line runs, and the folder each runs in, however the line is
 written: behind another program (env, timeout, xargs), inside `bash -c`, `eval`, $(...), an if, a loop or a function, or
-in text the line gives a shell (Robin, 8 Dec: yes to checking a merge however it's written). shellread reads the line; this follows it.
+in text the line gives a shell: a merge is checked however it's written. shellread reads the line; this follows it.
 
 Two rules stand in for a list of cases. A program is taken to run the command in its words, unless it's one that only
 reads or prints them (READS). And text written in the line (a heredoc, an echo) is followed where it goes, through pipes,
@@ -74,8 +74,8 @@ def spellings(text: str, command: str, names: Sequence[str], form: str = "{}") -
     """text, words from command that name a repo, then form with each of names (the ticked repos' names) in it that
     text may read as with a value command itself writes into a variable ($R, ${R}) in that variable's place: in
     `R=o/r; gh pr merge 1 -R $R`, -R's $R also reads o/r, as do a for loop's values and an echo piped to `read`
-    (_Flows). So a repo a line names through a variable may be the one it merges in, as with a GH_REPO set before it
-    (Robin, 8 Dec). A value only the shell knows ($(...), what `read` gets from outside) isn't written in: text, as
+    (_Flows). So a repo a line names through a variable may be the one it merges in, as with a GH_REPO set before
+    it. A value only the shell knows ($(...), what `read` gets from outside) isn't written in: text, as
     it's written, stands for it. Each name is looked for in text read as a pattern, each variable in it any one of its
     values (_reads), never in each way text reads, so the cost grows with the values and not with their product, and
     no line has too many ways to tell. Only text is read, never the whole line again, so a long line costs one

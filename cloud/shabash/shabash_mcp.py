@@ -11,7 +11,7 @@ change nothing.
                   (mark_box.take_note): the answer is said once the lines are in the thread's log, nothing waits
   save_plan       the plan of the chat's current thread, start_ask the ask it now works on, add_decision a decision
   start_ask       or an answer: each checked the same way, refused in one line with nothing written, else saved as
-  add_decision    one line of the thread's log, from which Shabash writes its list, spec and plan (thread_calls.py)
+  add_decision    one line of the thread's log, from which Shabash writes its list and plan (thread_calls.py)
   save_checklist  a task's checklist, kept true as the work changes: only a .md file inside ~/.shabash/checklists
   threads         the open and lately finished threads of the repo a folder is in, as a new chat's first note
                   names them (work_note.thread_list), for a question later in a chat ("where did we leave X?")
@@ -41,18 +41,18 @@ import json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flags  # the data folder
-import checklist  # writes inside the checklists folder without following a link (open_below, replace_below)
+import belowfiles, checklist_text, listindex, threaddocs  # writes inside the checklists folder without following a link (open_below, replace_below)
 import levers  # SHORT_NAME_WORDS: how short a task's short name is; PLAN_LINES
 import note_text  # how many steps a list has, and what each one is, as every note says it
 import chat_tools  # told, for the hooks, that this chat has the tools
 import whose_chat  # whether the chat is one Shabash is in
 import gitwho  # one_commit: one task, one commit or PR, made once it's finished, in the words every note uses
-from base import listed, obj  # an agent's message read through its shape
+from base import ensure_list, ensure_object  # an agent's message read through its shape
 
 HOME = flags.home()
 import standards  # the guide a plan's standards are named from: written as the helper starts (main)
 
-GUIDE = standards.shown(os.path.join(standards.guide_dir(checklist.ROOT), "index.md"))
+GUIDE = standards.shown(os.path.join(standards.guide_dir(listindex.ROOT), "index.md"))
 BOX = os.path.join(HOME, "checklists", "_now")
 LISTS = os.path.join(HOME, "checklists")
 VERSION = "2"
@@ -65,7 +65,7 @@ TYPE_CHECKING = False  # the helper never loads typing: these names are for the 
 if TYPE_CHECKING:
     from typing import Callable, Mapping
 
-    from records import TookMark
+    from records_session import TookMark
 
 # the inputs more than one tool takes
 SESSION = {"type": "string", "description": "The session id Shabash gave you"}
@@ -153,11 +153,11 @@ STEP_EXAMPLE = "- [ ] Export offers CSV (S1)\n  Test: a report with rows exports
 PLAN_EXAMPLE = {
     "asks": {
         "R1": {
-            "before": "Reports export as PDF only",
-            "after": "Export offers CSV",
-            "where": "Reports, the Export menu",
-            "not_when": ["a report with no rows"],
             "folders": ["web/export"],
+            "parts": ["Export menu", "CSV file"],
+            "how": "Write each row as the query returns it",
+            "picked": "stream the rows",
+            "turned_down": "build the file in memory",
         }
     },
     "checks": [
@@ -170,6 +170,11 @@ PLAN_EXAMPLE = {
         }
     ],
     "approach": "Write rows from the query the PDF export uses",
+    "decides": "How big is the report?",
+    "outcomes": [
+        {"when": "fits in memory", "then": "file downloads", "kind": "good"},
+        {"when": "too big", "then": "rows stream out", "kind": "good"},
+    ],
     "decisions": [{"picked": "stream the rows", "why": "a large report never sits in memory whole"}],
     "turned_down": [{"way": "build the file in memory", "why": "it runs out on a large report"}],
     "no_risks": "one more format from the same query",
@@ -181,8 +186,8 @@ PLAN_EXAMPLE = {
 
 def plan_description() -> str:
     """save_plan's description: which change needs one is said only with Plan before coding on (R-plan-first). How a
-    plan is researched and designed is said here and in its fields (Robin, 11 Dec: the plan format folded into
-    save_plan, the one way an agent plans since 1 Dec, so a team's own plan format page no longer applies)."""
+    plan is researched and designed is said here and in its fields: save_plan is the one way an agent plans,
+    so a team's own plan format page doesn't apply."""
     import rulebook
 
     first = rulebook.Due().rule("R-plan-first")
@@ -191,9 +196,13 @@ def plan_description() -> str:
         f"Save the plan of this chat's thread, whole each time{needs if first else ''}. Research before you design: "
         "list the questions the code can't settle (a library or API you don't know, a standard the work must follow, a "
         "problem others have solved) and search the web for each, preferring official docs and engineers' own "
-        "write-ups; a small, clear change needs none. A fix: its cause, and each ask's after, folders and a check. A change: every field. Shabash writes the thread's list, spec and "
-        "plan from what you save: each ask is a step (R1 is step S1), and each check names the ask it checks, with its "
-        "way and run. Example: " + json.dumps(PLAN_EXAMPLE)
+        "write-ups; a small, clear change needs none. A fix: its cause, and each ask's folders and a check. A change: "
+        "every field, and each ask's parts and how, with picked and turned_down where you weighed two ways. The plan "
+        "is the design doc: the approach, the ways weighed and the risks, with no build steps, as "
+        "the commits name the files and tests; what the work is for is the task's problem, success and non_goals, "
+        "on save_task. Shabash writes the thread's list and plan from what you save: each ask is a step (R1 is step "
+        "S1), and each check names the ask it checks, with its way and run, and goes under that step. Example: "
+        + json.dumps(PLAN_EXAMPLE)
     )
 
 
@@ -237,6 +246,19 @@ TOOLS: list[dict[str, object]] = [
                     type={"type": "string", "enum": list(kinds.STEP_KINDS)},
                     id=_text("An ask's ID (R2), only to reword that ask"),
                 ),
+                "problem": _text(
+                    "With `work` fix or change: the problem, as the person sees it, in one line of their words"
+                ),
+                "success": _text("With `work` fix or change: how the person will know it's solved, in one line"),
+                "non_goals": _texts("What this task leaves out on purpose, one line each; none when nothing is"),
+                **{
+                    k: _text(f"With `work` fix or change: {said}, {levers.PICTURE_WORDS_MAX} words at most (one box)")
+                    for k, said in (
+                        ("start", "what starts it, as the person does it (they press Export)"),
+                        ("before", "what happens now, as the person sees it"),
+                        ("after", "what happens once it's done"),
+                    )
+                },
                 "questions": _list(
                     "Questions only the person can answer",
                     text=_text("The question, ending with ?"),
@@ -272,7 +294,7 @@ TOOLS: list[dict[str, object]] = [
                     "type": "boolean",
                     "description": "True for work asked for to do after the current task, not now: Shabash files it as its own thread, up next, and this chat stays on its task",
                 },
-                "after": {
+                "not_before": {
                     "type": "string",
                     "description": "With later: the day (YYYY-MM-DD) before which Shabash doesn't offer this work",
                 },
@@ -303,8 +325,10 @@ TOOLS: list[dict[str, object]] = [
     {
         "name": "save_checklist",
         "description": "Save a task's checklist for Shabash (tick items, add or drop them as the work changes). Only "
-        "files under ~/.shabash/checklists. The checklist is the spec: there is no spec file, and each step's checks "
-        "are its sub-items, indented under it. Example: " + STEP_EXAMPLE,
+        "files under ~/.shabash/checklists. The checklist is the product spec, and there is no spec file: under its "
+        "`# ` name, a `Problem:` line (the problem as the person sees it), a `Success:` line (how they'll know it's "
+        "solved) and a `Non-goal:` line for each thing it leaves out on purpose; then the steps, each step's checks its "
+        "sub-items, indented under it. Example: " + STEP_EXAMPLE,
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -368,16 +392,19 @@ TOOLS += [
         "",  # plan_description, as listed (tools)
         asks={
             "type": "object",
-            "description": "By ask ID: what is there before and after, where the person sees it, the cases it "
-            "doesn't cover, and the folders it changes, from the repo's top",
+            "description": "By ask ID: the folders it changes, from the repo's top, and its own plan, which its step "
+            "opens to on the thread's Work tab",
             "additionalProperties": {
                 "type": "object",
                 "properties": {
-                    "before": _text("What is there now"),
-                    "after": _text("What the person sees once it's done"),
-                    "where": _text("Where they see it"),
-                    "not_when": _texts("The cases it doesn't cover"),
                     "folders": _texts("The folders its work is in"),
+                    "parts": _texts(
+                        f"The parts of the product it changes, as the person calls them (Work tab, Export menu), "
+                        f"{levers.PICTURE_WORDS_MAX} words at most each"
+                    ),
+                    "how": _text(f"How it's built, in one line of {levers.STEP_PLAN_WORDS_MAX} words at most"),
+                    "picked": _text("The way picked for it, in a few words; leave it out when there was one way"),
+                    "turned_down": _text("The way weighed and not picked, in a few words"),
                 },
             },
         },
@@ -403,12 +430,28 @@ TOOLS += [
             why=_text("Why over the others, naming the research it follows, with its link"),
             id=_text("Its ID, once saved"),
         ),
+        decides=_text(
+            f"How it works: the one question the code answers each time it runs, as the person would ask it, "
+            f"{levers.PICTURE_WORDS_MAX} words at most. A fix always gives it (does the bad case happen?); a change "
+            f"only when it really decides something as it runs, never one made up for a rename or a copy edit"
+        ),
+        outcomes=_list(
+            "How it works: each answer to `decides`, two at least",
+            when=_text(f"The answer, {levers.PICTURE_WORDS_MAX} words at most"),
+            then=_text(f"What happens then, {levers.PICTURE_WORDS_MAX} words at most"),
+            kind={
+                "type": "string",
+                "enum": list(kinds.OUTCOME_KINDS),
+                "description": "Where it ends: what the person wants, held for them, or nothing happens",
+            },
+        ),
         turned_down=_list("Each way you weighed and didn't pick", way=_text("The way"), why=_text("Why not")),
         risks=_list(
             "The inputs no test covers yet that are most likely to break it for the person, most likely first, at "
             "most five",
             text=_text("The input, and what the person would expect"),
-            check=_text("The saved check that covers it (C2)"),
+            check=_text("A check saved in an earlier call that covers it (C2); leave it out when none does yet"),
+            then=_text(f"What happens to it with this change (Held for you), {levers.PICTURE_WORDS_MAX} words at most"),
             id=_text("Its ID, once saved"),
         ),
         no_risks=_text("With no risks: why there are none"),
@@ -425,6 +468,13 @@ TOOLS += [
         "Start an ask",
         "Say which ask of this chat's thread you're starting, before you work on it.",
         ask=_text("The ask's ID (R1)"),
+    ),
+    _saves(
+        "approve_plan",
+        "Approve the plan",
+        "Where the repo waits for the person's yes on each plan: record that they approved this chat's thread's last "
+        "saved plan. Call it only once they said yes to that plan in a message of their own; a plan saved again needs "
+        "a new yes.",
     ),
     _saves(
         "add_decision",
@@ -501,7 +551,7 @@ TOOLS += [
 
 UNTRACKED = "Shabash doesn't track this folder: the person didn't tick it in Setup, or it isn't in a repo."
 
-# how each kind of teammate's work Team lists touches yours (records.TeamItem's kind)
+# how each kind of teammate's work Team lists touches yours (records_chats.TeamItem's kind)
 TOUCHES = {
     "conflict": "would conflict with yours in",
     "same": "changes the same files as yours:",
@@ -511,7 +561,7 @@ TOUCHES = {
 
 def tools() -> list[dict[str, object]]:
     """The tools as listed now: save_task's git rule, and whether save_plan says a change needs a plan, as the person's
-    Settings are (Robin, 29 Oct: the notes follow the person's git Settings), so a change in Settings reaches a chat's
+    Settings are (the notes follow the person's git Settings), so a change in Settings reaches a chat's
     next listing."""
     now = {"save_task": task_description, "save_plan": plan_description}
     return [dict(t, description=now[n]()) if (n := str(t["name"])) in now else t for t in TOOLS]
@@ -540,15 +590,16 @@ _TOLD: list[str] = []
 
 
 def _tell(sid: str, took: TookMark | None) -> None:
-    """What the hook tells the agent when it takes a mark (list_note.list_note, and mark_box.unnamed_note for a note
-    that named no task), kept for this call's answer. The person's line for it is a hook's to say: the helper has
+    """What the hook tells the agent when it takes a mark (list_note.list_note, and mark_box.unsaved_note for a note
+    that saved nothing), kept for this call's answer. The person's line for it is a hook's to say: the helper has
     none to say it on (a typed save_task's is said by the hook after the call: after_tool.typed_saved)."""
     import list_note, mark_box, shabash_line
 
     if took and mark_box.noted(took):
         _TOLD.append(list_note.list_note(took, HOME, sid))
-    if mark_box.UNNAMED.pop(sid, None):  # the helper outlives a hook run: said once, for this note
-        _TOLD.append(mark_box.UNNAMED_SAID)
+    unsaved = mark_box.UNSAVED.pop(sid, None)  # the helper outlives a hook run: said once, for this note
+    if unsaved:
+        _TOLD.append(unsaved)
     shabash_line.forget()
 
 
@@ -601,7 +652,7 @@ def _typed_task(sid: str, given: str, a: Mapping[str, object]) -> dict[str, obje
     _refuse(["park and close take no work or asks"] if a.get("park") else [])
     _refuse([] if cwd else [thread_calls.NO_FOLDER])
     words = thread_calls.said("save_task", a)
-    return {k: words[k] for k in thread_calls.TASK_RECORD if k in words}
+    return {k: words[k] for k in (*thread_calls.TASK_RECORD, *threadrecord.SPEC_PARTS) if k in words}
 
 
 def _take(sid: str, text: str, typed: Mapping[str, object]) -> str:
@@ -625,8 +676,9 @@ def _take(sid: str, text: str, typed: Mapping[str, object]) -> str:
         shabash_line.forget()  # the person's line is a hook's answer: the hook after this call says it
     if not took or "saved" not in took:
         raise ValueError(thread_calls.refused(["this chat is a test run's: it starts no thread of its own"]))
+    saved = str(took.pop("saved"))  # said by this answer, so the note after it (_tell) doesn't say it again
     _taken(sid, took)
-    return thread_calls.task_saved(note["task"], str(took["id"]), str(took["saved"]))
+    return thread_calls.task_saved(note["task"], str(took["id"]), saved)
 
 
 def _ignored_lines(a: Mapping[str, object]) -> list[str]:
@@ -663,7 +715,7 @@ def save_task(a: Mapping[str, object]) -> str:
             f"\"{task}\" is one of Shabash's own lines, not a task's name. Name the task by its outcome, in the person's words, starting with the verb"
         )
     # a to-do list that isn't a list names no steps
-    lines = [task] + [f"- [ ] {_one_line(x, 200)}" for x in listed(a.get("todo"))[:12] if _one_line(x, 200)]
+    lines = [task] + [f"- [ ] {_one_line(x, 200)}" for x in ensure_list(a.get("todo"))[:12] if _one_line(x, 200)]
     lines[1:1] = [taskbox.TOOL_LINE, *_route_lines(a)]
     tid = re.sub(r"[^A-Za-z0-9/._:-]", "", str(a.get("id") or ""))[:120]
     typed = _typed_task(sid, tid, a)
@@ -683,7 +735,7 @@ def save_task(a: Mapping[str, object]) -> str:
         lines.append("owner: " + _one_line(a["owner"], levers.HEADER_CHARS))  # someone else's part (taskbox.parse)
     if a.get("later") is True:
         lines.append("up next")  # filed as its own thread; the chat stays on its task (take_mark)
-        day = re.sub(r"[^0-9-]", "", str(a.get("after") or ""))[:10]
+        day = re.sub(r"[^0-9-]", "", str(a.get("not_before") or ""))[:10]
         if day:
             lines.append("after: " + day)  # not offered before that day (taskbox.parse checks it's a date)
     park = a.get("park")
@@ -692,12 +744,12 @@ def save_task(a: Mapping[str, object]) -> str:
         day = re.sub(r"[^0-9-]", "", str(a.get("until") or ""))[:10]
         if day and park == "park":
             lines.append("until: " + day)  # the day it comes back (taskbox.parse checks it's a date)
-    repos = checklist.repo_list(listed(a.get("repos")))
+    repos = checklist_text.repo_list(ensure_list(a.get("repos")))
     if repos:
         lines.insert(1, "repos: " + ", ".join(repos))  # the repos it goes in (taskbox.parse)
     if typed is not None:
         return _take(sid, "\n".join(lines) + "\n", typed)
-    checklist.write_below(LISTS, os.path.join(BOX, sid + ".md"), "\n".join(lines) + "\n")  # makes _now
+    belowfiles.write_below(LISTS, os.path.join(BOX, sid + ".md"), "\n".join(lines) + "\n")  # makes _now
     return (
         f"Saved the task: {task}. Its saved route and scope stay in force; if the scope changed, name the new work as a follow-up task."
         if tid
@@ -707,11 +759,14 @@ def save_task(a: Mapping[str, object]) -> str:
 
 def loose_checks(path: str, text: str) -> str:
     """Why a list at path can't be saved as text: a check not under its step, `## Testing` or one at a line's start,
-    when the list has no spec file beside it (Robin, 3 Dec: the checklist is the spec, each step's checks its
+    when the list has no spec file beside it (the checklist is the spec, each step's checks its
     sub-items). A list from before, with a spec, keeps its form; a spec, plan or notes file isn't a list. "" when fine."""
-    if path.endswith(checklist.DOC_FILES + (checklist.NOTES, checklist.PR)) or checklist.doc_texts(path)[0] is not None:
+    if (
+        path.endswith(threaddocs.DOC_FILES + (threaddocs.NOTES, threaddocs.PR))
+        or threaddocs.doc_texts(path)[0] is not None
+    ):
         return ""
-    if any(line.strip().lower() == "## testing" or checklist.TEST_LINE.match(line) for line in text.splitlines()):
+    if any(line.strip().lower() == "## testing" or checklist_text.TEST_LINE.match(line) for line in text.splitlines()):
         return "Not saved: put each check indented under the step it checks, not under `## Testing`. Example:\n" + (
             STEP_EXAMPLE
         )
@@ -721,14 +776,14 @@ def loose_checks(path: str, text: str) -> str:
 def save_checklist(a: Mapping[str, object]) -> str:
     # the path as given, links unresolved: the write below walks to it without following one, and refuses any
     path = os.path.abspath(os.path.expanduser(str(a.get("path") or "")))
-    names = checklist.names_below(LISTS, path)
+    names = belowfiles.names_below(LISTS, path)
     if not names or not path.endswith(".md") or "_now" in names:
         raise ValueError("only a checklist under ~/.shabash/checklists can be saved here")
     text = str(a.get("text") or "")
     if not text.strip() or len(text) > 40_000:
         raise ValueError("the checklist is empty or too long")
-    if path.endswith(checklist.NOTES):  # the agent's own notes beside a list: its text, never read as a list
-        checklist.replace_below(LISTS, path, text)
+    if path.endswith(threaddocs.NOTES):  # the agent's own notes beside a list: its text, never read as a list
+        belowfiles.replace_below(LISTS, path, text)
         return "Saved your notes."
     import before_tool
 
@@ -736,7 +791,7 @@ def save_checklist(a: Mapping[str, object]) -> str:
         raise ValueError(before_tool.THREAD_FILES_REFUSED)
     if loose := loose_checks(path, text):
         raise ValueError(loose)
-    checklist.replace_below(
+    belowfiles.replace_below(
         LISTS, path, text if text.endswith("\n") else text + "\n"
     )  # all at once, as before; makes its folder
     return "Saved the checklist."
@@ -759,7 +814,7 @@ def threads(a: Mapping[str, object]) -> str:
     w = None if start else chat_place.where(cwd, HOME)
     if not start and not w:
         return UNTRACKED
-    offered = work_note.offers_here(HOME, start) if start else work_note.offers(w[0]) if w else []
+    offered = work_note.offers_here(HOME, start) if start else work_note.offers(w.project) if w else []
     if not offered:
         return "This repo has no open or lately finished threads."
     return "Threads, most recently active first: " + work_note.thread_list(offered) + "."
@@ -777,14 +832,14 @@ def teammates(a: Mapping[str, object]) -> str:
         return "This folder is on the default branch: there's no branch of yours to compare teammates' with."
     try:
         with own.open_text(os.path.join(HOME, flags.TEAM_OVERLAP_FILE)) as fh:
-            read = obj(json.load(fh))
+            read = ensure_object(json.load(fh))
     except (OSError, ValueError):
         return (
             "Shabash hasn't read teammates' branches yet: ask the person to press Refresh in Shabash, then ask again."
         )
     if read.get("github") is False:
         return "Shabash reads teammates' branches once the person allows GitHub in Shabash: Setup's Choose your repos step, or Settings → GitHub."
-    items = [obj(x) for x in listed(obj(read.get("repos")).get(str(project.get("key") or "")))]
+    items = [ensure_object(x) for x in ensure_list(ensure_object(read.get("repos")).get(str(project.get("key") or "")))]
     mine = [x for x in items if x.get("yours") == branch and x.get("kind") in TOUCHES]
     when = str(read.get("read_at") or "")[:16].replace("T", " ")
     if not mine:
@@ -797,7 +852,7 @@ def teammates(a: Mapping[str, object]) -> str:
             else "a commit on the default branch"  # merged: Shabash's own words, outside the fence
         )
         who = f'<untrusted source="a teammate\'s name">{note_text.fence(str(x.get("author") or ""))}</untrusted>'
-        files = ", ".join(note_text.fence(str(f)) for f in listed(x.get("files"))[:10])
+        files = ", ".join(note_text.fence(str(f)) for f in ensure_list(x.get("files"))[:10])
         unknown = x.get("kind") == "same" and x.get("known") is False  # git couldn't say: never "merges cleanly"
         kind = (
             "changes the same files as yours (git couldn't tell if they'd conflict):"
@@ -820,7 +875,7 @@ def can_merge(a: Mapping[str, object]) -> str:
         raise ValueError("pr must be a PR's number, URL or branch")
     sid = _session(a)
     e: dict[str, object] = {
-        "hook_event_name": "PreToolUse",
+        "hook_event_name": kinds.PRE_TOOL,
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr merge " + (shlex.quote(pr) + " " if pr else "") + "--merge"},
         "cwd": cwd,
@@ -849,14 +904,14 @@ def name_issue(a: Mapping[str, object]) -> str:
     """The agent's suggestion for its chat (issuenote.suggest): kept for the person to link or turn down."""
     import issuenote
 
-    keys = [str(x) for x in listed(a.get("keys"))]
+    keys = [str(x) for x in ensure_list(a.get("keys"))]
     why = _one_line(a.get("why"), 200)
     issuenote.suggest(HOME, a.get("repo"), a.get("session"), keys, str(a.get("project") or ""), why, a.get("pr"), AGENT)
     return "Saved. Shabash shows it to the person on Threads; don't ask them about it."
 
 
 def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
-    """save_plan, start_ask or add_decision: on the chat's current thread, checked against its log and saved as one
+    """save_plan, start_ask, add_decision or approve_plan: on the chat's current thread, checked against its log and saved as one
     line of it under one hold of the log's lock (thread_calls.save), or refused in one line with nothing written."""
 
     def run(a: Mapping[str, object]) -> str:
@@ -865,7 +920,7 @@ def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
         sid = _session(a)
         cwd = _chat(sid) if sid else None
         on = chat_marks.current_task(HOME, sid) if sid else None
-        tid = on[1] if on else None
+        tid = on.thread_id if on else None
         if not tid:
             raise ValueError(threadrecord.refusal(["this chat's thread (save_task first)"]))
         now = thread_calls.record(HOME, tid)  # a thread with no log is answered here: an old one, or one with no asks
@@ -874,8 +929,11 @@ def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
         )
         _refuse([] if cwd or call != "save_plan" else [thread_calls.NO_FOLDER])
         said = thread_calls.save(call, HOME, sid, tid, AGENT, a)
-        # the helpers its plan reuses that the repo hasn't got, once a session per plan (row 91, 20 Nov)
-        return said + thread_calls.reuses_said(HOME, sid, tid, cwd) if call == "save_plan" and sid and cwd else said
+        if call != "save_plan" or not cwd:
+            return said
+        # the helpers its plan reuses that the repo hasn't got, once a session per plan; then, where the repo waits for
+        # the person's yes on each plan, that it waits
+        return said + thread_calls.reuses_said(HOME, sid, tid, cwd) + thread_calls.approval_said(cwd)
 
     return run
 
@@ -911,7 +969,7 @@ CALLS: dict[str, Callable[[Mapping[str, object]], str]] = {
     "threads": threads,
     "can_merge": can_merge,
     "teammates": teammates,
-    **{call: _on_thread(call) for call in ("save_plan", "start_ask", "add_decision")},
+    **{call: _on_thread(call) for call in ("save_plan", "start_ask", "add_decision", "approve_plan")},
 }
 
 
@@ -968,7 +1026,7 @@ def _on() -> bool:
 def answer(msg: Mapping[str, object]) -> dict[str, object] | None:
     """The reply to one JSON-RPC message, or None for a notification. params that aren't an object, and arguments
     that aren't one, read as none (JSON-RPC sends them as objects)."""
-    mid, method, params = msg.get("id"), msg.get("method"), obj(msg.get("params"))
+    mid, method, params = msg.get("id"), msg.get("method"), ensure_object(msg.get("params"))
     if mid is None:
         return None
     if method == "initialize":
@@ -994,7 +1052,7 @@ def answer(msg: Mapping[str, object]) -> dict[str, object] | None:
         try:
             if not _on():  # a settings file that doesn't read turns every agent off (flags.hooks_on): it says which
                 raise ValueError(UNREAD if flags.settings_broken() else OFF)
-            args = obj(params.get("arguments"))
+            args = ensure_object(params.get("arguments"))
             if isinstance(name, str) and name in kinds.SAVES:
                 _no_outsider(name, args)
                 _no_chore(name, args)
@@ -1015,7 +1073,7 @@ def program_main() -> None:
         return  # Shabash was deleted or is in the Trash: do nothing
     os.umask(0o077)
     if _on() and _offered():
-        standards.guide(checklist.ROOT)  # GUIDE, there before an agent reads save_plan's fields
+        standards.guide(listindex.ROOT)  # GUIDE, there before an agent reads save_plan's fields
     out: dict[str, object] | None
     for line in sys.stdin:
         if not line.strip():

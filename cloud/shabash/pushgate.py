@@ -1,7 +1,7 @@
 """A push is a merge when it lands work on a branch the person merges into themselves, so who merges holds there too
-(Robin, 7 Dec; mergestage.py holds the same two choices at `gh pr merge`). For the default branch that's whoever
-blocks.agent_merges says, as for a PR into it and on Repos → Workflow: the person where they picked You, and where
-who-does-git is added with a value that leaves it to them (Robin, 8 Dec: yes). For a chat's branch it's refused only
+(mergestage.py holds the same two choices at `gh pr merge`, and the two must agree). For the default branch that's
+whoever blocks.agent_merges says, as for a PR into it and on Workflow: the person where they picked You, and where
+who-does-git is added with a value that leaves it to them. For a chat's branch it's refused only
 where they picked You:
 
   a push that lands on                        from                                       the person's choice
@@ -25,7 +25,12 @@ One that can't be asked, or not in the hook's time, is refused, saying so.
 Goes on: every other push, an agent's own branch above all; one to a branch its remote doesn't have yet (a new repo's
 first push: nothing is there to merge into); one to another repo (a fork's own copy, a host that deploys from a push);
 a dry run, a delete, tags alone; Back up's one push after the person's own yes (whogate.answered), never a forced one;
-and any push in a repo whose default branch Shabash can't tell, for the first row.
+and any push in a repo whose default branch nothing says, its remote unable to answer.
+
+The default branch is every one git's copy of the remote's HEAD or the last build names (chat_place.default_now): each
+lags in its own way. Where neither names one (a remote added and never fetched, before a build reads it), the remote is
+asked, the same way as for a branch: `git ls-remote --symref <address> HEAD`, only where the person merges into the
+default branch. One that can't answer names none.
 
 Not read: another host that stands for the project's (ghrepo.same_address), a refspec the shell makes ($BRANCH, $(...)), a push inside a script, GitHub's API writing a branch itself
 (gh api …/git/refs/heads/main). And a thread merged into its chat's branch on this Mac, then pushed as that branch, is
@@ -45,7 +50,7 @@ if TYPE_CHECKING:
     from typing import Callable
 
     from rulebook import Said
-    from session_types import Event, Place
+    from session_types import Event, ChatPlace
 
 
 class Push(NamedTuple):
@@ -85,6 +90,7 @@ class Asked:
         # before it on the line took (mergegate.hold) comes off. began: when before_tool.held started
         self.until = min(time.monotonic() + ASK_SECONDS, began + mergegate.GH_SECONDS)
         self.tips: dict[tuple[str, str, str], str | None] = {}
+        self.defaults: dict[tuple[str, str], set[str]] = {}
         self.why = ""  # why the last question got no answer, and what that leaves
 
     def tip(self, where: str, to: Goes, branch: str) -> str | None:
@@ -94,38 +100,71 @@ class Asked:
             self.tips[key] = self._ask(where, to.urls, f"refs/heads/{branch}")
         return self.tips[key]
 
-    def _ask(self, where: str, urls: list[str], ref: str) -> str | None:
-        import subprocess
+    def default(self, where: str, to: Goes) -> set[str]:
+        """Name the branches a push's remote calls its default, asking it once a command.
 
-        import flags, ghrepo, mergegate, reads
+        None where it can't be asked or doesn't answer."""
+        key = (where, "\n".join(to.urls))
+        if key not in self.defaults:
+            said = [self._run(where, "--symref", "--", url, "HEAD") for url in self._askable(to.urls)]
+            self.defaults[key] = {
+                m.removeprefix("refs/heads/")
+                for out in said
+                for m in re.findall(r"^ref: (refs/heads/\S+)\tHEAD$", out or "", re.M)
+            }
+        return self.defaults[key]
+
+    def _askable(self, urls: list[str]) -> list[str]:
+        """List the addresses that may be asked, none on GitHub once the person turned it off in Settings.
+
+        Sets why when that leaves none."""
+        import ghrepo, mergegate
 
         if any(ghrepo.parse_github(u) for u in urls) and not mergegate.asks_github(self.home):
             self.why = "GitHub is off in Settings → Connections, so it wasn't asked. The person makes this push."
+            return []
+        return urls
+
+    def _ask(self, where: str, urls: list[str], ref: str) -> str | None:
+        askable = self._askable(urls)
+        if not askable:
             return None
-        later = "If the branch isn't there yet, this first push is allowed once it answers."
         tip = ""
-        for url in urls:
-            try:
-                r = reads.run_process(
-                    # credential.interactive: a credential helper opens no window either
-                    [flags.program("git"), "-C", where, "-c", "credential.interactive=false", "ls-remote", "--heads"]
-                    + ["--", url, ref],
-                    "chat-tracking",
-                    capture_output=True,
-                    text=True,
-                    timeout=max(0.0, self.until - time.monotonic()),
-                    env={**os.environ, **NO_PROMPT},
-                    stdin=subprocess.DEVNULL,
-                    start_new_session=True,  # no terminal for ssh to ask at
-                )
-            except subprocess.TimeoutExpired:
-                self.why = f"it didn't answer in time. {later}"
+        for url in askable:
+            out = self._run(where, "--heads", "--", url, ref)
+            if out is None:
+                self.why += " If the branch isn't there yet, this first push is allowed once it answers."
                 return None
-            if r.returncode:
-                self.why = f"git couldn't reach it without asking for anything. {later}"
-                return None
-            tip = tip or next((x.split()[0] for x in r.stdout.splitlines() if x.split()[1:] == [ref]), "")
+            tip = tip or next((x.split()[0] for x in out.splitlines() if x.split()[1:] == [ref]), "")
         return tip
+
+    def _run(self, where: str, *args: str) -> str | None:
+        """Give what the remote says to an ls-remote with args in the time left, or None where it can't answer.
+
+        Sets why then."""
+        import subprocess
+
+        import flags, reads
+
+        try:
+            r = reads.run_process(
+                # credential.interactive: a credential helper opens no window either
+                [flags.program("git"), "-C", where, "-c", "credential.interactive=false", "ls-remote", *args],
+                "chat-tracking",
+                capture_output=True,
+                text=True,
+                timeout=max(0.0, self.until - time.monotonic()),
+                env={**os.environ, **NO_PROMPT},
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,  # no terminal for ssh to ask at
+            )
+        except subprocess.TimeoutExpired:
+            self.why = "it didn't answer in time."
+            return None
+        if r.returncode:
+            self.why = "git couldn't reach it without asking for anything."
+            return None
+        return r.stdout
 
 
 def held(e: Event, home: str, began: float) -> Said | None:
@@ -236,7 +275,7 @@ def _merges(args: list[str], words: list[str], where: str, on: str, home: str, a
     push, w = _read(args), chat_place.repo_at(where, home)
     if not push or not w:
         return None
-    choices = repotop.choices(w[1] or "")
+    choices = repotop.choices(w.folder or "")
     main_yours, feature_yours = not blocks.agent_merges(choices, into_main=True), choices["merge_feature"] == "you"
     if not (main_yours or feature_yours):
         return None
@@ -253,12 +292,14 @@ def _merges(args: list[str], words: list[str], where: str, on: str, home: str, a
     to = _own_remote(remote or "origin", w, where, historygate.options_given(words))
     if not to:
         return None  # another repo's copy: its branches aren't the ones the person merges into
-    default = chat_place.default_of(w[0])
-    for src, dst in _lands(push, to, where, on, default if main_yours else None, setting, asked):
-        if dst == default:
+    defaults = chat_place.default_now(w.project, to.copies, lambda *a: _git(where, *a))
+    if main_yours and not defaults:  # a remote added and never fetched, before a build reads it
+        defaults = asked.default(where, to)
+    for src, dst in _lands(push, to, where, on, defaults if main_yours else set(), setting, asked):
+        if dst in defaults:
             theirs = main_yours
         else:
-            theirs = feature_yours and src != dst and _threads_into(str(w[0].get("key") or ""), src, dst)
+            theirs = feature_yours and src != dst and _threads_into(str(w.project.get("key") or ""), src, dst)
         if not theirs:
             continue
         if _copies(where, to, dst):
@@ -274,13 +315,13 @@ def _merges(args: list[str], words: list[str], where: str, on: str, home: str, a
 
 def _threads_into(company: str, src: str, dst: str) -> bool:
     """Whether src is the branch of a thread whose PR goes into dst, its chat's branch, both by the links Shabash keeps."""
-    import checklist
+    import chatbranches, listindex
 
-    chat = checklist.chat_of_thread(company, checklist.thread_of_branch(company, src))
+    chat = chatbranches.chat_of_thread(company, listindex.thread_of_branch(company, src))
     return bool(chat and chat[1]["branch"] == dst)
 
 
-def _own_remote(named: str, w: Place, where: str, options: list[str]) -> Goes | None:
+def _own_remote(named: str, w: ChatPlace, where: str, options: list[str]) -> Goes | None:
     """Where a push to named, a remote's name or an address, goes when one of the addresses it pushes to is the repo whose
     PRs the person merges (the project's GitHub repo, as the engine found it; origin where it's not on GitHub), else None.
     options: the command's own -c settings. Git works each address out, with nothing asked online: the typed one is a
@@ -295,7 +336,7 @@ def _own_remote(named: str, w: Place, where: str, options: list[str]) -> Goes | 
         (pushed if way == "push" else fetched).setdefault(name, []).append(url)
     typed = pushed.pop(TYPED, [])
     fetched.pop(TYPED, None)
-    repo, origin = (w[0].get("git") or {}).get("github"), pushed.get("origin", [])
+    repo, origin = (w.project.get("git") or {}).get("github"), pushed.get("origin", [])
     origin_on_github = any(
         ghrepo.same(repo, ghrepo.parse_github(u)) for u in origin
     )  # origin's own says which of its is the repo
@@ -324,12 +365,13 @@ def _lands(
     to: Goes,
     where: str,
     on: str,
-    default: str | None,
+    defaults: set[str],
     setting: Callable[[str], str | None],
     asked: Asked,
 ) -> list[tuple[str, str]]:
     """(the branch sent, the branch it lands on) for each branch a push sends, as git works it out; of every branch
-    (--all, matching), only default, when it may have something to send (_may_send); None: none of them matters."""
+    (--all, matching), only the default one (defaults: its names, chat_place.default_now; empty: none of them
+    matters), when it may have something to send (_may_send)."""
     how = setting("push.default") or "simple"
     tracks = how in ("upstream", "tracking")
     configured = (_git(where, "config", "--get-all", f"remote.{to.named}.push") or "").splitlines()
@@ -350,8 +392,8 @@ def _lands(
             dst = tracks and setting(f"branch.{src}.merge") or src
         if src and dst:  # ":old" deletes it
             out.append((src, _branch(dst)))
-    if every and default and _may_send(where, to, default, on, asked):
-        out.append((default, default))
+    if every:
+        out += [(d, d) for d in sorted(defaults) if _may_send(where, to, d, on, asked)]
     return out
 
 

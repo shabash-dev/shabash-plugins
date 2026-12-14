@@ -1,4 +1,4 @@
-"""Keep going's status (Robin, 3 Dec): every Stop answer that sends the agent on is one short status, what Shabash
+"""Keep going's status: every Stop answer that sends the agent on is one short status, what Shabash
 knows of the chat, in place of separate sends. The sender's own words are its Next, after the sender's tag; around
 them, the chat's goal (the person's first message in it and the issue it's linked to), what's done, what waits on the
 person and the work parked for them to decide on.
@@ -10,14 +10,14 @@ person and the work parked for them to decide on.
     Parked: <names> (IDs <ids>). <PARKED once a chat, then PARKED_AGAIN>
     Carry on with Next; stop only when all that's left waits on the person.
 
-Each line but Next goes only when it tells the agent something it can't already read in the chat (Robin, 3 Dec: the
-Stop's words stay in their budget, tests/test_words_sent.py): the Goal when its words weren't said since the chat
+Each line but Next goes only when it tells the agent something it can't already read in the chat, so the Stop's
+words stay in their budget (tests/test_words_sent.py): the Goal when its words weren't said since the chat
 started or Claude Code last compacted it (the person's first message says the bare goal, so it goes then only for a
 linked issue), Done only on the first status after a compaction, Waiting on you and Parked when anything is, and the
-closing line with any of them. Waiting on you and Parked name at most three, then how many more. Why (chat 2e4a7e0b, 2
-to 3 Dec): keep going's sends chained the agent's own finds (a bug it found filed as a task, then "Start the work this
-chat filed for later", then push and merge it), so a chat asked to cut token cost redesigned a hold nobody asked for,
-and nothing it was sent ever named the goal. So work the agent filed in a turn a send started, not the person's
+closing line with any of them. Waiting on you and Parked name at most three, then how many more. Why: sends that
+chain the agent's own finds (a bug it found filed as a task, then "Start the work this chat filed for later", then push
+and merge it) take a chat off its goal into work nobody asked for, and a send that never names the goal can't bring it
+back. So work the agent filed in a turn a send started, not the person's
 message, waits for the person (parked), unless every step of it is a bug.
 
 Reads only what Shabash already reads: the chat's own history (its first prompt the person typed), the chat's issue
@@ -32,7 +32,7 @@ import base, levers, own, reads, turns  # the hooks' shared modules, most of the
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from records import ListFile
+    from records_carried import ListFile
     from rulebook import Said
     from session_types import Event
 
@@ -64,7 +64,7 @@ def _command(d: dict[str, object]) -> str | None:
     its `<command-args>`): the command and its arguments; None for any other entry."""
     import asks, base
 
-    text = base.obj(d.get("message")).get("content")
+    text = base.ensure_object(d.get("message")).get("content")
     if d.get("type") != "user" or d.get("isSidechain") or not asks.typed_by_person(d) or not isinstance(text, str):
         return None
     name = re.search(r"<command-name>([^<]*)</command-name>", text)
@@ -78,12 +78,12 @@ def _local_output(d: dict[str, object]) -> bool:
     """A built-in command's output (/model, /login): the command before it set nothing for the chat to do."""
     import base
 
-    text = d.get("content") if d.get("type") == "system" else base.obj(d.get("message")).get("content")
+    text = d.get("content") if d.get("type") == "system" else base.ensure_object(d.get("message")).get("content")
     return isinstance(text, str) and text.lstrip().startswith("<local-command-stdout>")
 
 
 def _claude_first(t: str, until: float) -> str | None:
-    """The first message the person typed in a Claude Code transcript (asks.said: an entry Claude Code marks as theirs,
+    """The first message the person typed in a Claude Code transcript (asks.read_typed_words: an entry Claude Code marks as theirs,
     its text parts where it has an image, never a hook's text, a task's notice or a command's entry), or the first
     command they typed with its arguments where that came first (one Claude Code runs itself, whose output follows it,
     not counted). Read from the top only as far as that, until the time until (time.monotonic); None when it ran out,
@@ -105,7 +105,7 @@ def _claude_first(t: str, until: float) -> str | None:
                 if _local_output(d):
                     command = None
                     continue
-                said = asks.said(d)
+                said = asks.read_typed_words(d)
                 if command and (said or _command(d) or d.get("isMeta")):
                     return command
                 if said:
@@ -206,7 +206,7 @@ def issue(home: str, repo: object, sid: str) -> str:
 def done(home: str, sid: str, c: ListFile | None) -> list[str]:
     """What's done in this chat, the latest last, up to levers.STATUS_DONE_MAX: each thread it took up that merged
     (#<its PR> and its name, its list put away with the PR it shipped in), then the current list's ticked steps."""
-    import chat_marks, checklist
+    import chat_marks, listread
 
     out: list[str] = []
     seen: set[str] = set()
@@ -215,7 +215,7 @@ def done(home: str, sid: str, c: ListFile | None) -> list[str]:
         if not tid or m.get("asked") or tid in seen:
             continue
         seen.add(tid)
-        lst = checklist.by_id(tid)
+        lst = listread.by_id(tid)
         if lst and lst.get("archived") and lst.get("merged_in"):
             out.append(f"#{lst['merged_in']} {lst.get('short') or m['task']}")
     out += [i["text"] for i in (c["items"] if c else []) if i.get("done")]
@@ -225,9 +225,9 @@ def done(home: str, sid: str, c: ListFile | None) -> list[str]:
 def all_bugs(tid: str) -> bool:
     """Whether every step of the thread's list is of kind Bug, as the list says under each step; False for a thread
     with no list or no steps, and for a step with no kind."""
-    import checklist
+    import listread
 
-    c = checklist.by_id(tid)
+    c = listread.by_id(tid)
     items = c["items"] if c else []
     return bool(items) and all(i.get("kind") == "Bug" for i in items)
 
@@ -263,12 +263,16 @@ def _capped(things: list[str]) -> tuple[list[str], str]:
 
 
 def _next(said: str) -> str:
-    """The sender's words without the tag it opens with (rulebook.tag, or "Shabash: ") and without a "Next: " of its
-    own: the status puts both back once."""
+    """The sender's words without the tag it opens with (rulebook.write_rule_tag, or "Shabash: ") and without a
+    "Next: " of its own: the status puts both back once."""
     import rulebook
 
     rule = getattr(said, "rule", None)
-    words = said[len(rulebook.tag(rule)) :] if rule is not None and said.startswith(rulebook.tag(rule)) else said
+    words = (
+        said[len(rulebook.write_rule_tag(rule)) :]
+        if rule is not None and said.startswith(rulebook.write_rule_tag(rule))
+        else said
+    )
     return words.removeprefix(rulebook.SHABASH).strip().removeprefix("Next: ")
 
 
@@ -302,9 +306,10 @@ def _key(words: str) -> str:
 
 
 def status(e: Event, home: str, sid: str, said: Said) -> Said:
-    """The status the agent is sent on with, said as its sender's rule (said's own), Next being
-    said's words; each other line only when it says what the chat doesn't (the module's docstring)."""
-    import chat_place, checklist, fixcheck, row_link, standing_rules
+    """Build the status the agent is sent on with, and mark each standing rule in it as given to this chat
+    (fixcheck.once), so a second call leaves those lines out. It's said as its sender's rule (said's own), Next
+    being said's words; each other line only when it says what the chat doesn't (the module's docstring)."""
+    import chat_place, fixcheck, listprogress, row_link, standing_rules
 
     cur = row_link.current(sid, e.get("cwd"), home) if sid else None
     c: ListFile | None = cur.get("list") if cur else None
@@ -312,7 +317,7 @@ def status(e: Event, home: str, sid: str, said: Said) -> Said:
     again, marks = recap(home, sid) if sid else (False, [])
     first = goal(e, home, sid) if sid else None
     w = chat_place.where(e.get("cwd"), home) if sid else None
-    linked = issue(home, w[0].get("slug"), sid) if w else ""
+    linked = issue(home, w.project.get("slug"), sid) if w else ""
     given = [SAID_KEY]
     if first and not again and SAID_KEY not in marks:
         given.append(_key(f'"{first}"'))  # the chat's first status: the person's first message said it
@@ -324,7 +329,7 @@ def status(e: Event, home: str, sid: str, said: Said) -> Said:
     got = done(home, sid, c) if again else []
     if got:
         lines.append("Done: " + _listed(got))
-    waiting, more = _capped(checklist.asks(c))
+    waiting, more = _capped(listprogress.persons_steps(c))
     if waiting:
         lines.append("Waiting on you: " + _listed(waiting) + more)
     held = parked(home, sid) if sid else []

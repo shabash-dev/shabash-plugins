@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""A Claude window's link to its row in Shabash: which thread this session is on, how far along its checklist
-is, and the shabash:// link that opens it in the Mac app.
+"""Link a Claude window to its row in Shabash.
+
+Which thread this session is on, how far along its checklist is, and the shabash:// link that opens it in the Mac
+app.
 
   row_link.py --statusline   Claude Code's status line (settings.json "statusLine"): one line under the prompt, e.g.
                              "Shabash · Sending limits · 2 of 4 done · next: Log table · send-limits ↑2 ↓0 main, 3
@@ -30,31 +32,25 @@ HOME = flags.home()
 TYPE_CHECKING = False  # typing is for the type checker: the status line runs on every redraw
 if TYPE_CHECKING:
     from nextmove import Facts
-    from records import ListFile
-    from session_types import Place
-    from typing import Mapping, Optional, TypedDict
-
-    class Now(TypedDict):
-        """This session's current task (current): its name, its thread and company, its list and its folder's place."""
-
-        task: str
-        thread: Optional[str]
-        company: Optional[str]
-        list: Optional[ListFile]
-        where: Optional[Place]  # chat_place.where, for the status line's git line
+    from records_carried import ListFile
+    from session_types import ChatPlace, Now
+    from typing import Mapping
 
 
 def opener(home: str = HOME) -> str:
-    """What opens a shabash:// link: macOS's open, or the program shabash.config.json names as "open_link" (the
-    tests' stand-in, so running them doesn't bring the app forward)."""
+    """Return the program that opens a Shabash link.
+
+    macOS's open, or the program shabash.config.json names as "open_link": the tests' stand-in, so running them
+    doesn't bring the app forward."""
     p = (own.read_dict(os.path.join(home, "shabash.config.json")) or {}).get("open_link")  # none: macOS's own open
     return p if isinstance(p, str) and os.path.isabs(p) else "/usr/bin/open"
 
 
 def open_list(cur: Now | None, sid: str, home: str) -> ListFile | None:
-    """This session's thread's list (cur: current's, read once by the caller) while it's open: it has a path, isn't put
-    away and its thread isn't parked; else None. A list put away, or a thread parked, has nothing open for a note to
-    send Claude back to."""
+    """Return this session's thread's list while it's open, else None.
+
+    cur: current's, read once by the caller. Open: it has a path, isn't put away and its thread isn't parked. A list put
+    away, or a thread parked, has nothing open for a note to send Claude back to."""
     import parks
 
     c = cur["list"] if cur else None
@@ -64,8 +60,10 @@ def open_list(cur: Now | None, sid: str, home: str) -> ListFile | None:
 
 
 def current(sid: str, cwd: str | None, home: str = HOME) -> Now | None:
-    """{task, thread, company, list, where} for this session's current task, or None before it names one. where: the
-    folder's place (chat_place.where), for the status line's git line."""
+    """Return this session's current task, or None before it names one.
+
+    {task, thread, company, list, where}. where: the folder's place (chat_place.where), for the status line's git
+    line."""
     import chat_marks, chat_place  # the prompt hook's parts (session_event.py)
 
     now = chat_marks.current_task(home, sid)
@@ -74,34 +72,37 @@ def current(sid: str, cwd: str | None, home: str = HOME) -> Now | None:
     task, mid = now
     w = chat_place.where(cwd, home)
     out: Now = {"task": task, "thread": None, "company": None, "list": None, "where": w}
-    import checklist
+    import listread
 
     if not w:
-        # a folder that's no repo (Robin, 13 Oct: after ticking a list in ~/.shabash/checklists, /thread opened an old
-        # thread with no row): the task's thread by the id its mark carries
+        # a folder that's no repo, such as the checklists folder after ticking a list there, where the newest row
+        # could be an old thread with none: the task's thread by the id its mark carries
         if mid:
             import threadid
 
-            out.update({"thread": mid, "company": threadid.project_slug(mid), "list": checklist.by_id(mid)})
+            out.update({"thread": mid, "company": threadid.project_slug(mid), "list": listread.by_id(mid)})
         return out
 
     p, _, branch, on_main = w
     out.update({"thread": mid, "company": p.get("title") or p["key"]})
-    out["list"] = (checklist.find(p["key"], thread=mid) if mid else None) or checklist.find(
+    out["list"] = (listread.find(p["key"], thread=mid) if mid else None) or listread.find(
         p["key"], branch=None if on_main else branch, sessions=[sid], thread=mid, chat=True
     )
     return out
 
 
 def target(sid: str, cwd: str | None, home: str = HOME) -> Now | None:
-    """The thread /thread opens: this chat's current task, finished or not (Robin, 13 Oct: "it needs to link to the
-    latest one"; 9 Oct's rule, the newest task still in progress before a finished current one, opened a thread the
-    chat had left two days before). {task, thread, company, list, where} like current(), or None before any task."""
+    """Return the thread the thread command opens: this chat's current task, finished or not.
+
+    Always the latest one, never the newest task still in progress before a finished current one, which can be a
+    thread the chat left days before. {task, thread, company, list, where} like current(), or None before any task."""
     return current(sid, cwd, home)
 
 
 def launcher() -> str:
-    """Where the person told Shabash they run Claude Code (shabash.config.json → "launcher"), or ""."""
+    """Return where the person told Shabash they run Claude Code, or "".
+
+    Read from the config file's "launcher"."""
     v = (own.read_dict(os.path.join(HOME, "shabash.config.json")) or {}).get("launcher")
     return v if isinstance(v, str) else ""  # not said: treated as a terminal that can click links
 
@@ -116,15 +117,19 @@ def progress(c: ListFile | None) -> str:
 
 
 def seen_row(cur: Now, home: str = HOME) -> Facts | None:
-    """The thread's row as the app last saw it (next-moves.json), or None before the app has saved one."""
+    """Return the thread's row as the app last saw it, or None before the app has saved one.
+
+    Read from next-moves.json."""
     import nextmove
 
     return nextmove.seen(home, cur["thread"])
 
 
 def steps_said(c: ListFile | None, f: Facts | None) -> str:
-    """Its steps, for the status line: "2 of 3 done", or, once the app has its row as Done (its work on the default
-    branch: Robin, 1 Nov, shipped even with steps left), "Done" and how many to-dos it left."""
+    """Say the thread's steps for the status line.
+
+    "2 of 3 done", or, once the app has its row as Done (its work on the default branch, shipped even with steps
+    left), "Done" and how many to-dos it left."""
     if not (f and f.get("stage") == "done"):
         return progress(c)
     left = (c["total"] - c["done"]) if c and c.get("total") else 0
@@ -132,9 +137,11 @@ def steps_said(c: ListFile | None, f: Facts | None) -> str:
 
 
 def move(cur: Now, f: Facts | None) -> str:
-    """What moves the thread on, for the status line: "next: /pr" (/test, /merge; /thread-pr where the person has a /pr
-    of their own), "next: <the next step>", or "" when nothing does or the command isn't installed. The drawer's rule
-    (nextmove.for_thread), from the row as the app last saw it (f, next-moves.json) and the list as it is now."""
+    """Say what moves the thread on, for the status line.
+
+    "next: /pr" (/test, /merge; /thread-pr where the person has a /pr of their own), "next: <the next step>", or "" when
+    nothing does or the command isn't installed. The drawer's rule (nextmove.for_thread), from the row as the app last
+    saw it (f, next-moves.json) and the list as it is now."""
     import datetime, levers, nextmove, taskbox, thread_cmd
 
     c = cur["list"]
@@ -147,13 +154,15 @@ def move(cur: Now, f: Facts | None) -> str:
     return f"next: {taskbox.plain(what, levers.STATUS_STEP_CHARS)}" if kind == "step" else ""
 
 
-def git_said(cwd: str | None, w: Place | None) -> str:
-    """The checkout's git line, for the status line (redesign, section 5): its branch, its commits ahead of and behind
+def git_said(cwd: str | None, w: ChatPlace | None) -> str:
+    """Say the checkout's git line for the status line.
+
+    Its branch, its commits ahead of and behind
     the default branch ("↑2 ↓0 main") and the uncommitted files of the folder Claude is in, read now with two git
     calls, in a folder the person ticked (w: chat_place.where found it), so it's as of Claude's last step. Counted
     against the ref the page counts against (gitstate.local's "main": a fork's parent's default branch), else the
     default branch. "" off a branch; a part git didn't answer is left out, and why is in hook-errors.log."""
-    if not (cwd and w and w[2]):
+    if not (cwd and w and w.branch):
         return ""
     import subprocess
 
@@ -196,7 +205,7 @@ def statusline(e: Mapping[str, object]) -> str:
     cur = current(sid, cwd) if sid else None
     if not cur:
         return ""
-    # the thread's short name, as Claude wrote it on its list (Robin, 16 Oct); without one, its name as before
+    # the thread's short name, as Claude wrote it on its list; without one, its name
     lst = cur["list"]
     name = (lst.get("short") if lst else None) or cur["task"]
     name = name if len(name) <= 60 else name[:59].rstrip() + "…"
@@ -218,7 +227,9 @@ def statusline(e: Mapping[str, object]) -> str:
 
 
 def thread_status(c: ListFile | None, f: Facts | None, today: str) -> str:
-    """Where one thread stands, after its name: its stage as All work's tabs name it, its steps, the checks still to
+    """Say where one thread stands, after its name.
+
+    Its stage as All work's tabs name it, its steps, the checks still to
     try and its PR, from its list as it is now (c) and its row as the app last saw it (f, next-moves.json: None before
     the app has seen its row, when the stage isn't known and isn't guessed). Each part that isn't known is left out."""
     import nextmove
@@ -233,8 +244,9 @@ def thread_status(c: ListFile | None, f: Facts | None, today: str) -> str:
 
 
 def chat_threads(sid: str, home: str = HOME) -> list[tuple[str, str]]:
-    """[(name, thread id)] of every thread this chat has been on, newest first, by the IDs its marks carry (E1); a mark
-    with no ID names no thread and is left out."""
+    """Return the name and ID of every thread this chat has been on, newest first.
+
+    By the IDs its marks carry; a mark with no ID names no thread and is left out."""
     import chat_marks  # the prompt hook's part (session_event.py)
 
     return [(t, tid) for t, tid in reversed(chat_marks.session_tasks(home, sid)) if tid]
@@ -244,8 +256,10 @@ TIDY_LINK = "shabash://open?show=tidy"  # Tidy up on the Workflow page (keyboard
 
 
 def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
-    """Opens this chat's threads in the Mac app, its current one's drawer open; returns what to show in the terminal:
-    each thread of the chat and where it stands, the current one's steps under it. typed: the command as typed;
+    """Open this chat's threads in the Mac app, and return what the terminal shows of them.
+
+    The current thread's drawer opens. Shown: each thread of the chat and where it stands, the current one's steps
+    under it. typed: the command as typed;
     agent: the chat's ("claude", "codex", "cursor")."""
     import subprocess, openedchats
 
@@ -263,17 +277,25 @@ def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
         opened = False  # no opener, or it hung: said below as the app not being there
     if tidying:
         return "This chat is tidying your instruction files. It has no thread." + (
-            " Opened Tidy up in Shabash." if opened else ""
+            " Opened Clean up in Shabash." if opened else ""
         )
     if not opened:
         return "Shabash's Mac app isn't installed on this Mac, so there's nothing to open the thread in."
     ok = f"{typed} worked. " + (
-        agents.get(agent).blocked_says
-        or f"Shabash stops this message on purpose, before {agents.short(agent)} sees it."
+        agents.get_profile(agent).blocked_says
+        or f"Shabash stops this message on purpose, before {agents.name_agent(agent)} sees it."
     )
     if not cur:
         return ok + "\nOpened Shabash. This session hasn't started a thread yet, so it shows All threads."
-    import datetime, checklist, nextmove
+    return chat_threads_said(sid, cur, ok, typed)
+
+
+def chat_threads_said(sid: str, cur: Now, ok: str, typed: str) -> str:
+    """Return the terminal's lines for the chat's threads once the app opened its current one.
+
+    The current thread's stage and steps, the chat's other threads newest first, what's asked for up next, and how
+    the command waits while the agent is working. ok: the line saying the command worked."""
+    import datetime, listread, nextmove
 
     today = datetime.date.today().isoformat()
     try:
@@ -292,7 +314,7 @@ def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
     if others:
         lines.append("This chat's other threads, newest first:")
         for t, tid in others:
-            st = thread_status(checklist.by_id(tid), saved.get(tid), today)
+            st = thread_status(listread.by_id(tid), saved.get(tid), today)
             lines.append(f"- {t}" + (f" · {st}" if st else ""))
     import chat_marks  # the prompt hook's part (session_event.py)
 
@@ -308,16 +330,15 @@ def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
 
 
 def program_main() -> None:
-    """Claude Code's status line, when started with --statusline: by name (mac/shabash_engine.py) or as a script.
-    Started any other way, it does nothing."""
+    """Print Claude Code's status line, when started with --statusline.
+
+    By name (mac/shabash_engine.py) or as a script. Started any other way, it does nothing."""
     if "--statusline" not in sys.argv[1:]:
         return
-    try:
+    with agentio.traced("row_link statusline"):  # a status line never shows a traceback: it goes to hook-errors.log
         # Claude Code's settings alone have this line: off, it's empty, and nothing is kept (agentio.answered)
         on = not flags.app_gone() and flags.hooks_on("claude")
         print(statusline(json.load(sys.stdin)) if on else "")
-    except Exception:  # a status line never shows a traceback: it goes to hook-errors.log
-        agentio.trace("row_link statusline")
 
 
 if __name__ == "__main__":

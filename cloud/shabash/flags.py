@@ -1,12 +1,20 @@
-"""The person's own switches, private mode, and what the hooks read of Shabash's settings: the readers of
-shabash.config.json (settings, chosen, person_on, ticked, picked_agents, claude_dir) and the programs Setup
-saved. Shabash keeps no testing switches while nobody uses it (Robin, 14 Nov: "Nobody is using the product. You can
-keep all the feature flags on."): every feature is on, but for the few a person turns on in Settings or on Workflow
-(OPT_IN).
+"""Read the person's own switches, private mode and the programs Setup saved, as the hooks read them.
+
+These are the readers of shabash.config.json (settings, chosen, person_on, ticked, picked_agents, claude_dir). Shabash
+keeps no testing switches: every feature is on, but for the few a person turns on in Settings or on Workflow (OPT_IN).
 
 Hooks read the file (no network in a hook), so this module imports nothing of Shabash's but reads.py (standard library,
 the record of what a ticked folder was opened for): the hooks carry a copy of both (plugin/hooks), and so does the PR
-receipt (plugin/scripts), for the data folder and Claude Code's.
+receipt (plugin/scripts), for the data folder and Claude Code's. Edit this file only: mac/build.sh copies it there.
+
+In this file, in order:
+
+  policy and private mode   home, policy_files, the kept JSON reader, private, own_key_used
+  settings and switches     settings, chosen, person_on, OPT_IN, HIDDEN_SWITCHES
+  ticked folders            ticked, allowed_folders, in_folders, within, as_ticked, WORKTREE_HOMES
+  agents and their history  picked_agents, hooks_on, refusals_on, history_read, read_agents, claude_dir
+  a repo's file             the step reader, Theirs, held, told, repo_json, until, mend
+  programs                  TOOLS, tool_ok, apple_tools, pick_program, saved_paths, find_program, program, ask_git
 """
 
 from __future__ import annotations
@@ -20,8 +28,6 @@ if TYPE_CHECKING:
     from typing import IO, Callable, Generator, Iterable, TypedDict
 
     from typing_extensions import TypeGuard  # typing's own from 3.10
-
-    from kinds import PrivateBy
 
     class _Saved(TypedDict, total=False):
         sig: tuple[str, int, int, int]  # the settings file's path, mtime, size and inode when it was read
@@ -55,9 +61,8 @@ def _json_kept(
     opener: Callable[[], IO[str]],
     parse: Callable[[IO[str]], object] = json.load,
 ) -> object:
-    """The JSON in this file as it is now, parsed again only when its time, size, inode or permissions changed (26 Oct: a rebuild of
-    All work asks for the switches about 3,000 times, and reading the switch and policy files each time took 1.1 s of
-    it). stat and opener: the file's stat() and open(), through own or the reads.at it's looked at by. OSError when it
+    """The JSON in this file as it is now, parsed again only when its time, size, inode or permissions changed: a rebuild of
+    All work asks for the switches thousands of times. stat and opener: the file's stat() and open(), through own or the reads.at it's looked at by. OSError when it
     can't be read and ValueError when it isn't JSON, as json.load raises them. parse: what the file says, json.load
     unless the file isn't JSON."""
     s = stat()
@@ -85,64 +90,33 @@ def _own_json(path: str) -> object:
 own_json = _own_json  # for other modules' files in the data folder: the same object back until the file changes
 
 
-# Private mode (Robin, 14 Nov; 26 Nov: "yes" to always on with your own key): while your own Anthropic key is where
-# Shabash's AI goes (own_key_on), Shabash's server gets only the sign-in, your plan, the update check, Claude's
-# instructions, your cloud sessions' sealed lists and, on your press, the request that deletes your account
-# (account.PRIVATE_ALLOWS refuses the rest). No switch turns it on
-# or off: it follows the key. IT turns it on with or without a key in the policy file only an admin can change
-# (POLICY[0], with "private": true), and IT's also turns cloud sessions off. The data folder's policy.json never
-# turns it on: anyone on the Mac can write that one
-OWN_KEY_FILE = "own-key"  # in the data folder: where your Anthropic key's AI goes (ownkey.ROUTE)
-# in the data folder: Team's last read of teammates' branches (srv_work.team_read), which the helper's teammates reads
+# Private mode: IT turns it on in the policy file only an admin can change (POLICY[0], with "private": true). Shabash's
+# server then gets only the sign-in, your plan, the update check and, on your press, the request that deletes your
+# account (account.PRIVATE_ALLOWS refuses the rest), and Shabash's AI and cloud sessions are off. No switch in the app
+# turns it on or off, and the data folder's policy.json never turns it on: anyone on the Mac can write that one
+# in the data folder: Team's last read of teammates' branches (srv_team_git.team_read), which the helper's teammates reads
 TEAM_OVERLAP_FILE = "team-overlap.json"
-
-
-def private_by() -> PrivateBy | None:
-    """Who private mode is on by: "company" (IT's policy file says "private": true, or doesn't read, which is read as
-    the strictest, as policy.py does), "you" (Use my own Anthropic key: own_key_on), or None."""
-    p = reads.at(POLICY[0], "policy")
-    if p.exists():
-        try:
-            d = _json_kept(POLICY[0], p.stat, p.open_text)
-        except (OSError, ValueError):
-            return "company"  # a policy that doesn't read: the strictest (docstring)
-        if not isinstance(d, dict) or d.get("private") is True:
-            return "company"
-    return "you" if own_key_on() else None
-
-
-def own_key_on() -> bool:
-    """Use my own Anthropic key is on: ownkey's route file (ownkey.ROUTE) is there, saying "key" while your key is in
-    use and anything else once it's removed and Shabash's AI isn't switched on (ownkey.route), or the settings file's
-    older flag says so. A route file that's there and can't be read counts as on.
-    Read without the Keychain."""
-    path = os.path.join(home(), OWN_KEY_FILE)
-    try:
-        own.stat(path)
-        return True
-    except FileNotFoundError:
-        cfg = settings()
-        ai = cfg.get("ai") if cfg else None
-        return isinstance(ai, dict) and ai.get("own_key") is True
-    except OSError:
-        return True  # there, and unreadable: on (docstring)
-
-
-def own_key_used() -> bool:
-    """Your own Anthropic key is in use: ownkey's route file (ownkey.ROUTE) says "key". Read without the Keychain."""
-    path = os.path.join(home(), OWN_KEY_FILE)
-    try:
-        return _json_kept(path, lambda: own.stat(path), lambda: own.open_text(path), lambda fh: fh.read().strip()) == (
-            "key"
-        )
-    except OSError:
-        return False  # no file: no key in use (ownkey.route)
+# in the data folder: where the AI goes on a paid team seat's own Anthropic key (ownkey.ROUTE)
+OWN_KEY_FILE = "own-key"
 
 
 def private() -> bool:
-    """Private mode is on (private_by): IT's policy file asks for it, or your own Anthropic key is where Shabash's AI
-    goes. Shabash's server then gets only what account.PRIVATE_ALLOWS lets through."""
-    return private_by() is not None
+    """Private mode is on: IT's policy file says "private": true, or doesn't read, which is read as the strictest, as
+    policy.py does. Shabash's server then gets only what account.PRIVATE_ALLOWS lets through."""
+    p = reads.at(POLICY[0], "policy")
+    if not p.exists():
+        return False
+    try:
+        d = _json_kept(POLICY[0], p.stat, p.open_text)
+    except (OSError, ValueError):
+        return True  # a policy that doesn't read: the strictest (docstring)
+    return not isinstance(d, dict) or d.get("private") is True
+
+
+def own_key_used() -> bool:
+    """Your own Anthropic key is in use: ownkey's route file (ownkey.ROUTE) is there, whatever it holds, as one that
+    can't be read must still keep the recap off Shabash's server. Read without the Keychain."""
+    return own.lexists(os.path.join(home(), OWN_KEY_FILE))
 
 
 def app_gone() -> bool:
@@ -173,12 +147,13 @@ def settings_broken() -> bool:
 
 
 def chosen(name: str, cfg: object) -> bool:
-    """The person's own choice for a feature, saved under its name in shabash.config.json (cfg as settings()
-    read it): for an OPT_IN feature, on once they turned it on (or, in a settings file from before the opt_in mark,
-    unless they turned it off); for an OFF_UNTIL_ON one, only once they turned it on; for the rest, on unless they
-    turned it off. No settings yet: an opt-in or OFF_UNTIL_ON feature isn't chosen, the rest are on."""
-    if name in OFF_UNTIL_ON:
-        return isinstance(cfg, dict) and cfg.get(name) is True
+    """Say whether the person has a feature on, from their saved choice.
+
+    Saved under its name in shabash.config.json (cfg as settings() read it): for an OPT_IN feature, on once they turned it on (or, in a settings file from before the opt_in mark,
+    unless they turned it off); a hidden switch (flags.HIDDEN_SWITCHES), always on; for the rest, on unless they
+    turned it off. No settings yet: an opt-in feature isn't chosen, the rest are on."""
+    if name in HIDDEN_SWITCHES:
+        return True
     if not isinstance(cfg, dict):
         return name not in OPT_IN
     key = OPT_IN.get(name, name)
@@ -194,29 +169,29 @@ def person_on(name: str, data: str | None = None) -> bool:
 
 def github_yes(data: str | None = None) -> bool:
     """Whether the person said yes to GitHub in Setup and hasn't taken it back in Settings (shabash.config.json →
-    consent.github is true), as common.github_on reads it in the engine. data: the data folder, else home()."""
+    consent.github is true), as settingsfile.github_on reads it in the engine. data: the data folder, else home()."""
     cfg = settings(data)
     c = cfg.get("consent") if isinstance(cfg, dict) else None  # no config, or one that doesn't read: no yes
     return isinstance(c, dict) and c.get("github") is True
 
 
-# The features a person turns on in Settings or on Workflow (D88, Robin, 26 Oct, the design review's R4: off until
-# chosen, as standard apps run), each with the settings key its choice is saved under. Since 11 Dec no rule holds a
-# feature that changes what the agent does off by default (Robin removed AGENTS.md's): these three keep the defaults
-# they had, and turning one on for everyone is Robin's call. The standards a change's plan picks from reach every
+# The features a person turns on in Settings or on Workflow (off until chosen, as standard apps run), each with the
+# settings key its choice is saved under. No rule holds a feature that changes what the agent does off by default:
+# these three keep the defaults they had, and turning one on for everyone is a product decision, not a code change. The standards a change's plan picks from reach every
 # change, with Plan before coding on or off (thread_calls.pick_standards). A settings file
-# written before has no "opt_in" mark (common.new_settings marks a new one) and reads as it did, on unless turned off,
-# so nobody loses one the day this ships. Keep going isn't here (Robin, 19 Nov): on until the person turns it off, so a
+# written before has no "opt_in" mark (settingsfile.new_settings marks a new one) and reads as it did, on unless turned off,
+# so nobody loses one. Keep going isn't here: on until the person turns it off, so a
 # new install carries Claude on without anyone typing "ok"
 OPT_IN = {
     "design_checks": "design_checks",
     "pr_receipts": "pr_receipts",
     "repo_rules": "repo_rules",
 }
-# The switches off in every settings file, old or new, until the person turns them on: the git rules' reminders
-# (git_standards), turned on on Workflow like each block (Robin, 3 Dec), so nothing saved before carries over and
-# someone who had Watch only stays off
-OFF_UNTIL_ON = frozenset({"git_standards"})
+# Hidden switches: on for everyone, with no toggle in the app. A saved value is ignored, the switch's rules show as
+# Always on Workflow, and the page is told which they are (srv_connections, "hidden"). Take a key out to show its
+# toggle again. git_standards, the git reminders: on for everyone (with them off, Shabash stopped tracking helper agents'
+# work, so their branches showed as Not pushed under finished tasks)
+HIDDEN_SWITCHES = frozenset({"git_standards"})
 
 
 def ticked(path: str | None, why: str) -> bool:
@@ -290,7 +265,7 @@ def as_ticked(path: str) -> str:
 # <~/.t3>/worktrees/<repo>/<branch> (pingdotgg/t3code apps/server/src/config.ts, worktreesDir). Each new chat there is
 # a new folder nobody ticked, so the folder list offers the whole folder once (srv_privacy.known_folders), and the hook
 # tells Claude to stay in it rather than go to the repo (list_note). The list offers it from the start once the folder or
-# the app's Mac app is there, by name only (CLAUDE.md rule 7; Robin, 22 Nov). One record per app: (its name, its folder,
+# the app's Mac app is there, by name only (CLAUDE.md rule 7). One record per app: (its name, its folder,
 # its Mac app's name in Applications).
 WORKTREE_HOMES = (("T3 Code", os.path.join(os.path.expanduser("~"), ".t3", "worktrees"), "T3 Code (Beta)"),)
 
@@ -329,7 +304,7 @@ def hooks_on(agent: str) -> bool:
     """Shabash's hooks, status line and helper answer this agent on this Mac: it's ticked in Setup or Settings, whoever
     put the hooks there (the person's Add these, IT's managed settings, another agent's file). Off with no settings
     file, or one that doesn't read: nothing is allowed until Setup, or until it's fixed (rule 8), and only the refusals
-    hold until then (refusals_on). Off too while the hooks step's answer is the no it starts at (common.new_settings),
+    hold until then (refusals_on). Off too while the hooks step's answer is the no it starts at (settingsfile.new_settings),
     since the tick then is Setup's own and not the person's. A file older than that answer has none, and stays on.
     After Remove the answer is no with a "hooked" list kept, and an agent still ticked is still answered where
     something still runs the hooks: IT's managed settings, as Settings says (hooks.status), a chat that was open, or
@@ -587,7 +562,7 @@ TOOLS = (
     "goose",
     "opencode",
 )  # the programs Shabash runs, each at the path Setup saved (codex, cursor-agent, grok, copilot, goose, opencode: only for that agent's work)
-HOMEBREW_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]  # Homebrew's, on Apple chips and on Intel
+HOMEBREW_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]  # Homebrew's, and where some installers put their programs
 SYSTEM_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]  # Apple's own programs, git from its command line tools
 
 
@@ -605,7 +580,7 @@ def tool_ok(name: str, path: object) -> TypeGuard[str]:
 # the step when gh isn't saved (rule 8): said by the receipt, the pilot check, the pilot report and a claim, each after
 # what it couldn't do (outside the app with "In Shabash:" first). No full stop: the pilot check goes on ", then push..."
 GH_UNSAVED_STEP = (
-    "Open Settings → Advanced → Programs and press Find them, or run `which gh` in Terminal and paste what it "
+    "Open Settings → Advanced → Command-line tools and press Find them, or run `which gh` in Terminal and paste what it "
     "prints there. If it prints nothing, install gh first: brew install gh, then gh auth login"
 )
 
@@ -676,8 +651,8 @@ def saved_programs() -> dict[str, str]:
 def find_program(name: str) -> str | None:
     """The path Shabash runs this tool at, as the settings file says now (pick_program), or None when there's none.
     Only this tool's saved path is looked at: every program Shabash runs asks here first, and a run of git that also
-    checked gh, claude, codex and cursor-agent made five looks a run (27 Nov: gh looked for 293,568 times in a
-    morning it ran 890 times)."""
+    checked gh, claude, codex and cursor-agent would make five looks a run, hundreds of
+    thousands in a morning."""
     p = saved_paths().get(name)
     return pick_program(name, {name: p} if p else {})  # pick_program checks it's still that program (runs_here)
 

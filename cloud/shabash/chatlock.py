@@ -1,12 +1,12 @@
 """In a chat Shabash opened (openedchats.is_ours, by its session ID), Claude may not open a Claude Code settings file:
-they can hold tokens (Robin, 3 Nov for Sort with Claude, 4 Nov for every chat Shabash opens). Refused here, by the
+they can hold tokens. Refused here, by the
 hook before a tool runs (before_tool.py): Read and Grep of one, a search aimed at a folder of them or at their names,
 an edit of one, and a shell command that reads one (cat, grep, head and the other readers cmdwords knows). Sort with
 Claude's chat also opens with Claude Code's own --disallowedTools for them. A chat the person started themselves is
 untouched.
 
-A chat that copies a person's docs for Shabash may write only that copy (openedchats.only_file; Robin, 7 Dec: Shabash
-never touches a person's files): an edit of any other file is refused, and its shell runs only commands that read
+A chat that copies a person's docs for Shabash may write only that copy (openedchats.only_file), since Shabash
+never touches a person's files: an edit of any other file is refused, and its shell runs only commands that read
 (SHELL_READS, _only_reads). What a command writes can't all be told from its words (a script, `for`, `git rm`), so
 the ones let through are listed, never the ones refused.
 """
@@ -23,21 +23,21 @@ import os
 import re
 
 import agentio, cmdwords, flags, openedchats, rulebook
-from base import tilde  # paths as Shabash shows them: ~ for your home folder
+from base import shorten_home_path  # paths as Shabash shows them: ~ for your home folder
 
 REFUSED = (
     "Shabash opened this chat, and a chat Shabash opens never opens Claude Code's settings files ({}): they can hold "
     "tokens. Go on without it; the person can change them in a chat of their own."
 )
 COPY_ONLY = (
-    "Shabash opened this chat to copy docs, and it writes only the copy (`{}`), never `{}`. Leave every other file as it "
-    "is; the person can change files in a chat of their own."
+    "Shabash opened this chat to write one file, and it writes only that file (`{}`), never `{}`. Leave every other "
+    "file as it is; the person can change files in a chat of their own."
 )
 SHELL_ONLY_READS = (
-    "Shabash opened this chat to copy docs, and its shell only reads: {}, with nothing sent to a file. Write the copy "
-    "(`{}`) with your edit tool, and leave every other file as it is."
+    "Shabash opened this chat to write one file, and its shell only reads: {}, with nothing sent to a file. Write that "
+    "file (`{}`) with your edit tool, and leave every other file as it is."
 )
-# the shell commands a chat that copies docs may run: none can write a file or run another command, whatever its
+# the shell commands a chat that writes one file (docs copied, a write-up) may run: none can write a file or run another command, whatever its
 # options (so no find, sed, sort or rg)
 SHELL_READS = ("cat", "cd", "diff", "echo", "grep", "head", "jq", "ls", "nl", "pwd", "stat", "tail", "wc")
 QUIET = re.compile(r"(?:\d|&)?>\s*/dev/null(?![^\s;&|])|2>&1(?![^\s;&|])")  # output thrown away or joined: no file's
@@ -68,7 +68,7 @@ def _settings(path: str, cwd: str | None) -> str | None:
     p = _resolved(cmdwords.home_written(path), cwd)
     folder, name = os.path.split(p.lower())
     if re.match(r"settings(\.local)?\.json$", name) and (os.path.basename(folder) == ".claude" or folder == _claude()):
-        return tilde(p)
+        return shorten_home_path(p)
     return p if p.lower().startswith(_managed() + os.sep) else None
 
 
@@ -79,7 +79,7 @@ def _folder(path: object, cwd: str | None) -> str | None:
     if not isinstance(path, str) or not path:
         return None
     p = _resolved(os.path.expanduser(path), cwd)  # ~ only: a $HOME here is left as written
-    return tilde(p) if os.path.basename(p) == ".claude" or p.lower() in (_managed(), _claude()) else None
+    return shorten_home_path(p) if os.path.basename(p) == ".claude" or p.lower() in (_managed(), _claude()) else None
 
 
 def _named(glob: str) -> str | None:
@@ -95,8 +95,8 @@ def _only_reads(cmd: str) -> bool:
 
 
 def _not_the_copy(e: Event, tool: str, inp: Mapping[str, object], cwd: str | None) -> rulebook.Said | None:
-    """The refusal of an edit of a file other than the copy, or a shell step that does more than read, in a chat that
-    copies docs; None for any other."""
+    """The refusal of an edit of a file other than its one file, or a shell step that does more than read, in a chat
+    Shabash opened to write one file (docs copied, a write-up); None for any other."""
     only = openedchats.only_file(agentio.session_id(e))
     if not only:
         return None
@@ -106,10 +106,14 @@ def _not_the_copy(e: Event, tool: str, inp: Mapping[str, object], cwd: str | Non
     if tool == "Bash":
         if _only_reads(str(inp.get("command") or "")):
             return None
-        return rulebook.always("R-docs-copy").refuse(SHELL_ONLY_READS.format(", ".join(SHELL_READS), tilde(copy)))
+        return rulebook.always("R-docs-copy").refuse(
+            SHELL_ONLY_READS.format(", ".join(SHELL_READS), shorten_home_path(copy))
+        )
     for p in stepwrites.paths(tool, inp, cwd):
         if p != copy:
-            return rulebook.always("R-docs-copy").refuse(COPY_ONLY.format(tilde(copy), tilde(p)))
+            return rulebook.always("R-docs-copy").refuse(
+                COPY_ONLY.format(shorten_home_path(copy), shorten_home_path(p))
+            )
     return None
 
 

@@ -1,6 +1,6 @@
 """A check's result, recorded when the agent runs it (docs/THREAD-RECORD.md step 3): the agent runs a check its thread's
 plan names as its own with the check's ID in the command, `<command> # SHABASH_CHECK=C2`, and the hook that already
-sees that shell step writes one `result` line in the thread's log: the check's ID, pass or fail (agents.ran: what the
+sees that shell step writes one `result` line in the thread's log: the check's ID, pass or fail (agents.read_step_result: what the
 agent's own hooks say of the step), the commit the folder was on, whether tracked files had uncommitted changes, the
 chat and the agent. The check is matched by that ID and nothing else.
 
@@ -11,7 +11,7 @@ or has no commit, or a step whose hook doesn't say whether it passed.
 A pass with uncommitted changes to tracked files (dirty) also keeps each uncommitted file the check could have read,
 as `git status` lists it just before the step (inputs), new ones included (but what .gitignore ignores): a hash of its
 path from the repo's top (name_id; the log never holds a path in clear), with its size and last-changed time (ctime)
-by lstat, opening none (Robin, 27 Nov). A new file the step itself made, changed or deleted is what it wrote (a
+by lstat, opening none. A new file the step itself made, changed or deleted is what it wrote (a
 test's cache, its own log), never what it read (tested), so a commit that leaves it out still holds what the check ran
 on. At the commit the pass ran before, a pass that stands for it is carried there (carry): a `result` line by Shabash
 on the commit, so the step reads done without the run again; one that can't be is told once, at that commit (carry's
@@ -50,7 +50,7 @@ RERUN = "{check} passed before this commit, but the commit isn't exactly what it
 WHY = {
     "joined": "run it on its own, without a pipe or ;, so its exit code is the check's.",  # cmdwords.chained
     "two": "its step has two markers. Run each check in a step of its own.",
-    "background": "it ran in the background. Run it in the foreground.",  # agents.unsaid
+    "background": "it ran in the background. Run it in the foreground.",  # agents.find_unsaid_reason
     "unsaid": "its exit code wasn't given. Run it on its own, as a command that exits 0 only when it passes.",
     "moved": "the folder's commit changed while it ran. Run it again.",
     "unseen": "Shabash didn't see it start. Run it again.",

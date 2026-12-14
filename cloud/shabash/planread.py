@@ -1,5 +1,5 @@
 """A typed thread's plan reader in its log (docs/THREAD-RECORD.md step 5, P3): Shabash's agent `shabash-plan-reader`, which
-reads a thread's spec and plan with nothing else to go on and says back what each step means.
+reads a thread's list and plan with nothing else to go on and says back what each step means.
 
 - SubagentStart (started): with Plan before coding on, a reader that starts in a chat on a typed thread with a saved plan is
   told the two files to read, and a `reading` line keeps which plan (its `plan` line's n) and which reader (Claude
@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import re
 
-import agentio, base, chat_marks, checklist, flags, rulebook, threadlog, threadrecord
+import agentio, base, chat_marks, flags, listread, rulebook, threaddocs, threadlog, threadrecord
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -49,15 +49,16 @@ ASK = (
     "call save_plan again."
 )
 # each heading a reader may name (its file's `Word` line), as the part of kinds.PLAN_PARTS it is, and the parts each
-# kind of work's spec and plan have (threadfiles: a change's Design and Review Focus, a fix's Cause and Fix)
+# kind of work's list and plan have (threadfiles: the list's spec lines, a change's Design and Review Focus, a fix's Cause)
 HEADINGS: dict[str, kinds.PlanPart] = {
+    "problem": "spec",
+    "success": "spec",
+    "non-goal": "spec",
     "design": "design",
     "review focus": "focus",
     "cause": "cause",
-    "fix": "fix",
-    "testing": "testing",
 }
-PARTS: dict[str, tuple[kinds.PlanPart, ...]] = {"change": ("design", "focus", "testing"), "fix": ("cause", "fix", "testing")}  # fmt: skip
+PARTS: dict[str, tuple[kinds.PlanPart, ...]] = {"change": ("spec", "design", "focus"), "fix": ("spec", "cause")}
 CANT = "can't restate"
 # a line of the reader's format (S1: ..., Word: ...), with the plain marks a model adds to a label: a `- ` or `* `
 # bullet, and `**` bold around the label, its colon in or out
@@ -170,7 +171,7 @@ def _record(home: str, tid: Optional[str]) -> Optional[threadrecord.Record]:
     except OSError:
         base.log_failure(f"planread: thread {tid}'s log")
         return None
-    return threadrecord.fold(log) if threadrecord.typed(log) else None
+    return threadrecord.fold(log) if threadlog.typed(log) else None
 
 
 def _write(home: str, tid: str, make: Callable[[threadrecord.Record], Optional[threadlog.Event]]) -> None:
@@ -192,9 +193,9 @@ def started(e: Event, home: str) -> Optional[str]:
         return None
     sid, agent = agentio.session_id(e), str(e.get("agent_id") or "")
     now = chat_marks.current_task(home, sid)
-    tid = now[1] if now else None
+    tid = now.thread_id if now else None
     record = _record(home, tid)
-    c = checklist.by_id(tid) if tid and record and record["plans"] else None
+    c = listread.by_id(tid) if tid and record and record["plans"] else None
     if not (tid and record and c):
         return NO_PLAN
     if any(r["plan"] == record["plans"][-1] for r in record["reads"]):
@@ -207,8 +208,7 @@ def started(e: Event, home: str) -> Optional[str]:
         return {"by": threadlog.SHABASH, "kind": "reading", "plan": n, "agent": agent, "sid": sid}
 
     _write(home, tid, reading)
-    spec, plan = checklist.doc_paths(c["path"])
-    return f"Shabash: read only these two files: {spec} and {plan}."
+    return f"Shabash: read only these two files: {c['path']} and {threaddocs.plan_path(c['path'])}."
 
 
 def finished(e: Event, home: str) -> None:
