@@ -1,0 +1,20 @@
+{
+  "name": "shabash-board",
+  "interface": {
+    "displayName": "Shabash for cloud sessions"
+  },
+  "plugins": [
+    {
+      "name": "shabash",
+      "source": {
+        "source": "local",
+        "path": "./codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

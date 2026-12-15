@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "shabash-board": {
+      "url": "https://shabash-board.shabash.workers.dev/api/mcp",
+      "type": "http"
+    }
+  }
+}

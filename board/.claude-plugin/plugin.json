@@ -1,0 +1,12 @@
+{
+  "name": "shabash",
+  "version": "0.4.2",
+  "description": "Check what your agent finished against the requests in this session. See evidence, gaps and what still needs verification.",
+  "author": {
+    "name": "Shabash",
+    "url": "https://shaba.sh"
+  },
+  "homepage": "https://shaba.sh/plugins/",
+  "privacyPolicyUrl": "https://shaba.sh/privacy/",
+  "supportUrl": "https://github.com/shabash-dev/shabash-plugins/issues"
+}

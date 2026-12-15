@@ -1,0 +1,16 @@
+{
+  "name": "shabash-board",
+  "description": "Check what your agent finished against the requests in this session. See evidence, gaps and what still needs verification.",
+  "owner": {
+    "name": "Shabash",
+    "url": "https://shaba.sh"
+  },
+  "plugins": [
+    {
+      "name": "shabash",
+      "source": "./board",
+      "description": "Check what your agent finished against the requests in this session. See evidence, gaps and what still needs verification.",
+      "category": "productivity"
+    }
+  ]
+}

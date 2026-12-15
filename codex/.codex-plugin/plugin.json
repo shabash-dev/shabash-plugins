@@ -1,0 +1,6 @@
+{
+  "name": "shabash",
+  "version": "0.4.2",
+  "description": "Check what your agent finished against the requests in this session. See evidence, gaps and what still needs verification.",
+  "mcpServers": "./.mcp.json"
+}
