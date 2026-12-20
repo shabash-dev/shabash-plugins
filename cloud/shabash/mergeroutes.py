@@ -1,13 +1,14 @@
-"""Refuse every route to merging a PR but `gh pr merge`, so no merge goes around Shabash's checks.
+"""Refuse every route to merging a PR but GitHub's own command, so none skips Shabash's checks.
 
-Shabash checks a merge there (mergegate.py: its checks, its review, the person's merge choices), and a merge made
-any other way went around all of it. So Claude's other routes to merging a PR, or marking one ready, are refused, each
+That command is `gh pr merge`.
+
+Shabash checks a merge there (mergegate.py: its checks, its review, the person's merge choices), and a merge made any
+other way went around all of it. So Claude's other routes to merging a PR, or marking one ready, are refused, each
 naming the `gh` command to run instead, and the REST call that is checked as that command where gh's GraphQL API is
-blocked (a Claude cloud session). A `gh api` call that opens, readies or merges a PR with its fields
-written out never comes here: every hook reads it as the gh command it is (restpr.py, through agentio.normalize), so
-what is refused below is a call that can't be read that way: a PR's number as a placeholder, a PR opened with a body
-from a file, a call in a loop, an if or a line handed to a shell, curl, GraphQL and the tools of GitHub's MCP server and
-T3 Code:
+blocked (a Claude cloud session). A `gh api` call that opens, readies or merges a PR with its fields written out never
+comes here: every hook reads it as the gh command it is (restpr.py, through agentio.normalize), so what is refused
+below is a call that can't be read that way: a PR's number as a placeholder, a PR opened with a body from a file, a
+call in a loop, an if or a line handed to a shell, curl, GraphQL and the tools of GitHub's MCP server and T3 Code:
 
   route                                          refused, run instead
   gh api -X PUT …/pulls/<n>/merge                gh pr merge <n> --merge
@@ -37,12 +38,12 @@ whether a PR is merged) goes on, and so does a comment, a search or a grep that 
 $(...) or backquotes is refused in quotes too, where no shell runs it (a note that quotes one): the same text in a
 heredoc, or handed to another program, does run. Not read: a GraphQL query from a file (-F query=@x, --input), an
 endpoint whose …/pulls/ is in a variable ($URL/merge), curl to a host other than api.github.com or after its --next,
-curl to GraphQL with a {graphql,x} list or with GitHub's host only in a header, --resolve or --connect-to, other programs
-(wget, xh, python3 -c).
-before_tool.held runs this for every such step where the person added a block for the repo that holds it (blocks.py;
-none until added): checks-before-merge for each route above, and for a merge every other block that
-holds a `gh pr merge`, and wherever the person merges one kind of PR themselves (before_tool._routes_held). A merge that
-names another ticked repo is held by that repo's blocks, not the folder's (held's own).
+curl to GraphQL with a {graphql,x} list or with GitHub's host only in a header, --resolve or --connect-to, other
+programs (wget, xh, python3 -c). before_tool.held runs this for every such step where the person added a block for the
+repo that holds it (blocks.py; none until added): checks-before-merge for each route above, and for a merge every
+other block that holds a `gh pr merge`, and wherever the person merges one kind of PR themselves
+(before_tool._routes_held). A merge that names another ticked repo is held by that repo's blocks, not the folder's
+(held's own).
 """
 
 from __future__ import annotations
@@ -105,8 +106,11 @@ T3_PREFIXES = ("mcp__t3-code__", "mcp__")
 
 
 def _t3(tool: str, inp: Mapping[str, object]) -> Route | None:
-    """The refusal of T3 Code's tool that opens, marks ready or merges a PR around `gh`, else None: an
-    update that doesn't mark it ready (a title, a label) goes on."""
+    """Refuse another app's tool that opens a PR, marks one ready or merges one, or return None.
+
+    The tools are T3 Code's, and those go around `gh`. An update that doesn't mark it ready (a title, a label)
+    goes on.
+    """
     name = next((tool[len(p) :] for p in T3_PREFIXES if tool.startswith(p) and tool[len(p) :] in T3_TOOLS), "")
     n = inp.get("number") or "<number>"
     named = str(inp.get("repository") or "")
@@ -152,9 +156,13 @@ def _owner_name(said: str) -> str:
 
 
 def named(tool: str, inp: Mapping[str, object], names: Names) -> list[str]:
-    """The repos on GitHub, owner/name, a step merges in around `gh`, those written out in it, and each of names (the
-    ticked repos') a variable in it may spell (ghsteps.spellings). GraphQL gives a PR by GitHub's own ID for it, which
-    names no repo."""
+    """List the GitHub repos a step merges in by a route Shabash refuses.
+
+    They're owner/name, merged in around `gh`: those written out in the step, and each of names (the ticked
+    repos') a variable in it may spell (ghsteps.spellings).
+
+    GraphQL gives a PR by GitHub's own ID for it, which names no repo.
+    """
     merged = [repo for _, line, repos in _refused(tool, inp, names) if line == MERGED_LINE for repo in repos]
     return [repo for repo in dict.fromkeys(merged) if repo]
 
@@ -167,11 +175,15 @@ def held(
     own: Callable[[str], bool] | None = None,
     names: Names = tuple,
 ) -> tuple[Said, str] | None:
-    """(why this step is refused as a merge, mark-ready or PR opened around `gh`, the line the person sees), or None.
-    routes: the lines of those refused here; a step that does another goes on. own: whether a repo a
-    merge names (Route: "" where it can't be told) is this repo's to hold; a merge that may be of one that is, is refused.
-    names: gives the ticked repos' names, each a repo own is asked about where a variable in the step may spell it,
-    asked only for a step with a variable in it."""
+    """Refuse a step that merges a PR, marks one ready or opens one by a route Shabash can't check.
+
+    It gives (why this step is refused as one of those around `gh`, the line the person sees), or None. Only the
+    calls whose lines are in routes are refused here; a step that does another goes on.
+
+    Whether a repo a merge names (Route: "" where it can't be told) is this repo's to hold is own's to say; a
+    merge that may be of one that is, is refused. The ticked repos' names come from names, each a repo own is
+    asked about where a variable in the step may spell it, asked only for a step with a variable in it.
+    """
     for why, line, repos in _refused(tool, inp, names):
         if line in routes and (not own or line != MERGED_LINE or any(map(own, repos or ("",)))):
             return yes.refuse(why + REST_TOO[line]), line
@@ -179,8 +191,10 @@ def held(
 
 
 def _refused(tool: str, inp: Mapping[str, object], names: Names) -> tuple[Route, ...]:
-    """Each call in a step that merges a PR, marks one ready or opens one around `gh`, in the order they're refused.
-    names: as held's."""
+    """List each call in a step that merges a PR, marks one ready or opens one by a refused route.
+
+    Each goes around `gh`, and they're in the order they're refused. The argument names is as held's.
+    """
     cmd = inp.get("command")
     if tool == "Bash":
         if not isinstance(cmd, str) or not ("api" in cmd or "curl" in cmd):
@@ -208,8 +222,11 @@ def _in_line(cmd: str, names: tuple[str, ...]) -> tuple[Route, ...]:
 
 
 def _given(cmd: str, names: tuple[str, ...]) -> list[str]:
-    """The repos GIVEN may stand for in a command's calls: each that GH_REPO names where one of them runs, "" where it
-    names none, and each of names a variable in it may spell (ghsteps.spellings)."""
+    """List the repos a command's calls mean when they leave the repo for the GitHub command to fill in.
+
+    They write one of GIVEN, which may stand for each repo that GH_REPO names where one of them runs, "" where
+    it names none, and each of names a variable in it may spell (ghsteps.spellings).
+    """
     import ghsteps
 
     calls = [(_call(words), repos) for words, repos in ghsteps.api_calls(cmd)]
@@ -236,9 +253,12 @@ CURL_X = re.compile(r"-[aBfgGiIjJklLMnNOpqRsSvVZ0-6#]*X(.*)")
 
 
 def _in(cmd: str, depth: int, line: str, names: tuple[str, ...]) -> Iterator[Route]:
-    """The calls refused in a command line, read command by command with wrappers off (cmdwords: env, command, sudo...),
-    and into what `bash -c` or `eval` runs and what $(...) runs, a few levels deep. line: the whole command, whose
-    variables an endpoint's repo may be written into (_repos). names: as held's."""
+    """Yield each refused call in a command line, and in the commands it runs inside others.
+
+    It's read command by command with wrappers off (cmdwords: env, command, sudo...), and into what `bash -c` or
+    `eval` runs and what $(...) runs, a few levels deep. The whole command is line, whose variables an
+    endpoint's repo may be written into (_repos), and names is as held's.
+    """
     import cmdwords
 
     if depth > 3:
@@ -249,8 +269,8 @@ def _in(cmd: str, depth: int, line: str, names: tuple[str, ...]) -> Iterator[Rou
         yield from _in(inside, depth + 1, line, names)
     # the line as it's written, then with each $(...) as one word, so one's own spaces and pipes don't split the call
     # it's in: both, as a ` in quoted text can pair with a later one and take a command between them out of the second
-    for line in dict.fromkeys((cmd, _outer(cmdwords.without_heredocs(cmd)))):
-        for found in cmdwords.commands(line):
+    for written in dict.fromkeys((cmd, _outer(cmdwords.without_heredocs(cmd)))):
+        for found in cmdwords.commands(written):
             words = cmdwords.led(found)
             inner = cmdwords.handed(words)
             if inner is not None:
@@ -262,8 +282,10 @@ def _in(cmd: str, depth: int, line: str, names: tuple[str, ...]) -> Iterator[Rou
 
 
 def _outer(cmd: str) -> str:
-    """A command line with each $(...) and `...` in it written as a variable: those it runs, then any text shaped like
-    one, the innermost first."""
+    """Return a command line with each command substitution in it written as a variable.
+
+    Those are each $(...) and `...` in it: those it runs, then any text shaped like one, the innermost first.
+    """
     import cmdwords
 
     parts, at = [], 0
@@ -278,8 +300,11 @@ def _outer(cmd: str) -> str:
 
 
 def _may_be_graphql(end: str) -> bool:
-    """Whether an endpoint is graphql, or one whose last part only the shell knows ($EP, https://api.github.com/$P,
-    $(cat ep)), unless it's under repos/."""
+    """Whether an endpoint is GitHub's GraphQL one, or could be once the shell fills it in.
+
+    It could be when only the shell knows its last part ($EP, https://api.github.com/$P, $(cat ep)), unless it's
+    under repos/.
+    """
     path = PATH_END.split(end, maxsplit=1)[0].rstrip("/")
     last = path.rsplit("/", 1)[-1]
     if last == "graphql":
@@ -289,8 +314,11 @@ def _may_be_graphql(end: str) -> bool:
 
 
 def _call(words: list[str], line: str = "", names: tuple[str, ...] = ()) -> Route | None:
-    """Why one command, its words, is refused: a gh api or curl call that merges a PR, marks it
-    ready or opens one, by its endpoints. A merge comes first where one call does more. line, names: as _repos."""
+    """Return why one command is refused for merging, marking ready or opening a PR, or None.
+
+    The command is given as its words, and it's a gh api or curl call that does one of these, by its endpoints.
+    A merge comes first where one call does more. The arguments line and names are as _repos has them.
+    """
     import restpr
 
     if len(words) >= 2 and words[0].endswith("gh") and words[1] == "api":
@@ -349,8 +377,11 @@ def _call(words: list[str], line: str = "", names: tuple[str, ...] = ()) -> Rout
 
 
 def _repos(ends: list[re.Match[str]], line: str = "", names: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """The repo each endpoint a call was refused for names (Route), and each of names (the ticked repos') a variable
-    line writes in may make it (ghsteps.spellings: repos/$R/pulls/1/merge after R=o/r)."""
+    """Return the repos named by the endpoints a call was refused for.
+
+    Each is as Route has it. With them goes each of names (the ticked repos') a variable line writes in may make
+    it (ghsteps.spellings: repos/$R/pulls/1/merge after R=o/r).
+    """
     import ghsteps
 
     texts = [t for m in ends for t in (ghsteps.spellings(m.string, line, names, "repos/{}/") if line else (m.string,))]
@@ -360,20 +391,29 @@ def _repos(ends: list[re.Match[str]], line: str = "", names: tuple[str, ...] = (
 
 
 def _how(method: str) -> str:
-    """gh pr merge's flag for the merge method a refused call asked for: squash, rebase, else a merge commit."""
+    """Return the flag for the merge method a refused call asked for, a merge commit when it named neither.
+
+    The flag is gh pr merge's, for squash or rebase, else a merge commit.
+    """
     return {"squash": "--squash", "rebase": "--rebase"}.get(method.strip("\"'").lower(), "--merge")
 
 
 def sends_body(word: str) -> bool:
-    """Whether one word sends a body: a BODY_FLAGS flag, alone or with its value joined (--field=k=v, -fk=v, -d'{}');
-    curl's own short flags (-fsSL) carry no `=` and aren't one."""
+    """Whether one word of a command sends a request body.
+
+    It does when it's a BODY_FLAGS flag, alone or with its value joined (--field=k=v, -fk=v, -d'{}'); curl's own
+    short flags (-fsSL) carry no `=` and aren't one.
+    """
     if word in BODY_FLAGS or any(f.startswith("--") and word.startswith(f + "=") for f in BODY_FLAGS):
         return True
     return len(word) > 2 and (word.startswith("-d") or (word[:2] in ("-f", "-F") and "=" in word))
 
 
 def _curl_method(words: list[str]) -> str:
-    """The HTTP method a curl call names (-X, --request, -sXPUT), upper case; "" when it names none."""
+    """Return the HTTP method a curl call names, in upper case, or nothing when it names none.
+
+    It's named with -X, --request or -sXPUT, and "" stands for none.
+    """
     for i, w in enumerate(words):
         short = CURL_X.fullmatch(w)
         if w == "--request" or short and not short[1]:

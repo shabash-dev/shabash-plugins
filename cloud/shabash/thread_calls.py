@@ -5,19 +5,19 @@ save_plan, start_ask and add_decision write, and each call's one-line answer. Al
 Shabash's helper (shabash_mcp.py): a save_task that carries `work` is taken there by the mark's own taking
 (mark_box.take_note), which writes its `sized`, `ask` and `question` lines through take_task here.
 
-Each call is checked and written under one hold of the log's lock: the log is folded, threadrecord.missing asked,
-the IDs minted (threadrecord.mint) and the lines written all or none (threadlog.append_all), so two chats saving at
+Each call is checked and written under one hold of the log's lock: the log is folded, threadrecord.list_missing asked,
+the IDs minted (threadrecord.mint_ids) and the lines written all or none (threadlog.append_all), so two chats saving at
 once are each checked against what the other wrote. What missing asks of its caller that needs git or a file is
 looked up before the lock is taken (facts). A line holds only the fields its call takes (threadrecord.TAKES), each
 text stripped. The log is the record: once the lines are in it the call is saved, and the thread's three files, a
-copy, are written from it right after (threadfiles.write), or at the thread's next event when that fails."""
+copy, are written from it right after (threadfiles.write_files), or at the thread's next event when that fails."""
 
 from __future__ import annotations
 
 import errno, os
 
 import kinds, listindex, listread, threaddocs, threadfiles, threadlog, threadrecord
-from base import ensure_list, ensure_object  # an agent's words read through their shape
+from base import append_lines, ensure_list, ensure_object, ensure_text  # an agent's words read through their shape
 
 TYPE_CHECKING = False  # never true when it runs: the hook loads no typing
 if TYPE_CHECKING:
@@ -42,21 +42,21 @@ class Refused(ValueError):
 
 
 def refused(lacks: list[str]) -> str:
-    return threadrecord.refusal(lacks)
+    return threadrecord.format_refusal(lacks)
 
 
 def record(home: str, tid: str | None) -> threadrecord.Record:
     """Fold thread tid's record from its log, or give an empty one when there's no thread yet.
 
     No thread yet means a new task's, whose ID isn't minted."""
-    return threadrecord.fold(threadlog.read(home, tid) if tid else [])
+    return threadrecord.fold_events(threadlog.read_events(home, tid) if tid else [])
 
 
 def _guide_has_rule(rule: str) -> bool:
     """Whether the guide the person follows has this rule."""
     import standards
 
-    return standards.named(rule, standards.guide_rules()) == [rule]
+    return standards.find_rule_ids(rule, standards.guide_rules()) == [rule]
 
 
 def _guide_rule_ids() -> list[str]:
@@ -74,11 +74,11 @@ def _section_ids(c: ListFile) -> set[str]:
 
 
 def facts(
-    home: str, sid: str, tid: str | None, args: Mapping[str, object]
+    home: str, sid: str, tid: str | None, args: Mapping[str, object], why: str | None = None
 ) -> Callable[[threadrecord.Record], threadrecord.Facts]:
     """Give what a call's check needs from git and files, as a function of the thread's record.
 
-    It is what threadrecord.missing asks of its caller, for a call's words (args). Everything that reads git or the
+    It is what threadrecord.list_missing asks of its caller, for a call's words (args). Everything that reads git or the
     person's places is looked up here, before the log's lock is taken, for the folders the call names: where the chat's repo is (from the folder the hooks last saw the
     chat work in; nothing is listed), or, in a chat started in a folder of repos, where each repo a folder starts
     with is. The record then says only which of those the thread has (`repos`) and whether it is old (it has a list
@@ -86,14 +86,16 @@ def facts(
     standard: the guide the person follows has it (standards.guide_rules: a team's or
     their own pages when they replaced Shabash's). doc: the repo's ready docs have that section (judgment's lookup).
     file: the chat's repo, or one of the thread's repos in a folder of repos, tracks a file of that name
-    (judgment.tracks); folder: has a folder of that name at its top that holds one."""
+    (judgment.tracks); folder: has a folder of that name at its top that holds one. why: what a commit or PR the call
+    names can't be claimed for (claims.look)."""
     import chat_place
 
     start, here, roots = _repo_roots(home, sid, args)
 
     import standards
 
-    guide = standards.shown(standards.guide(listindex.ROOT))  # written when missing or changed, so it's there to read
+    # written when missing or changed, so it's there to read
+    guide = standards.shorten_shown_path(standards.write_guide(listindex.ROOT))
     said_at = person_said_at(home, sid)
 
     def of(now: threadrecord.Record) -> threadrecord.Facts:
@@ -123,6 +125,7 @@ def facts(
             "rules": _guide_rule_ids,
             "repos": now["repos"] if start else [],
             "said_at": said_at,
+            "claim": lambda: why,
         }
 
     return of
@@ -151,21 +154,27 @@ def _repo_roots(
 
 
 def person_said_at(home: str, sid: str) -> str:
-    """Return when the person last sent a message in chat sid, or "" when none is kept.
+    """Return when the person last sent a message in chat sid, or "" when none is kept."""
+    return person_said(home, sid)["said_at"]
 
-    As the hooks keep it (turns.SAID), never their words. Claude Code's prompt is only marked due at the prompt and settled from its transcript at the
+
+def person_said(home: str, sid: str) -> dict[str, str]:
+    """Return when the person last sent a message in chat sid, and how it starts.
+
+    It's {"said_at", "words"}, each "" when none is kept, as the hooks keep it (turns.SAID). Claude Code's prompt is only marked due at the prompt and settled from its transcript at the
     next step's hook, which no helper call has (Claude Code runs no hook before one): so it's settled here the same
     way first (turns.note_said, from the transcript the hooks last named for the chat), and a yes the person just
     sent counts though the agent's first step after it is this call. Another agent's is kept at its prompt."""
     import event_log, own, turns
 
     if not sid or os.path.basename(sid) != sid:
-        return ""
+        return {"said_at": "", "words": ""}
     t = event_log.transcript_of(home, sid)
     if t:
         turns.note_said({"session_id": sid, "transcript_path": t, "hook_event_name": "PreToolUse"}, kinds.PRE_TOOL, home, sid)  # fmt: skip
-    at = (own.read_dict(os.path.join(home, turns.SAID, sid)) or {}).get("at")
-    return at if isinstance(at, str) else ""
+    kept = own.read_dict(os.path.join(home, turns.SAID, sid)) or {}
+    at, words = kept.get("at"), kept.get("words")
+    return {"said_at": at if isinstance(at, str) else "", "words": words if isinstance(words, str) else ""}
 
 
 def said(call: str, args: Mapping[str, object]) -> dict[str, object]:
@@ -228,10 +237,10 @@ def _checked(
 ) -> threadrecord.Record:
     """Give the open log's record once the call is found to lack nothing by it.
 
-    The open log's record, once the call is found to lack nothing by it (threadrecord.missing): asked while the
+    The open log's record, once the call is found to lack nothing by it (threadrecord.list_missing): asked while the
     log is this writer's alone, so it is checked against every line any other chat wrote. Raises Refused."""
-    now = threadrecord.fold(threadlog.events(log))
-    lacks = threadrecord.missing(call, args, now, of(now))
+    now = threadrecord.fold_events(threadlog.read_open_events(log))
+    lacks = threadrecord.list_missing(call, args, now, of(now))
     if lacks:
         raise Refused(refused(lacks))
     return now
@@ -256,18 +265,18 @@ def take_task(
     it gives its problem, success or non-goals, an `ask` line for each ask and a `question` line for each question, as one save (put_all), which starts the log of a thread with
     none, then (the mark, kept while the log is still this writer's: the lines are taken back out when it fails),
     and the three files written from the log, its list made where a new task's is (company). -> (the list,
-    None when it couldn't be made: threadfiles.write makes it at the thread's next event, and says so in errors.log;
-    what the agent is told: the IDs its asks have). Raises Refused, with the line the agent is told, when the lines
-    aren't written."""
+    None when it couldn't be made: threadfiles.write_files makes it at the thread's next event, and says so in
+    errors.log; what the agent is told: the IDs its asks have). Raises Refused, with the line the agent is told, when
+    the lines aren't written."""
     args = {"task": rec["task"], **typed}
-    by, words, of = threadlog.agent(agent), said("save_task", typed), facts(home, sid, tid, args)
+    by, words, of = threadlog.name_agent(agent), said("save_task", typed), facts(home, sid, tid, args)
     sized: dict[str, object] = {"by": by, "kind": "sized", "work": words["work"], "repos": repos}
     sized.update({k: rec.get(k) for k in SIZED})
 
     def lines(log: int) -> list[dict[str, object]]:
         saved = {a["id"]: a for a in _checked("save_task", args, log, of)["asks"]}
         # a saved ask sent with no text keeps its words, and whether they were read (plain): a line only for what
-        # else it says (a new type); one with text had it read (threadrecord.missing)
+        # else it says (a new type); one with text had it read (threadrecord.list_missing)
         asks = [
             {"by": by, "kind": "ask", "sid": sid, **_words(a, saved.get(str(a.get("id"))))}
             for a in map(ensure_object, ensure_list(words.get("asks")))
@@ -277,12 +286,12 @@ def take_task(
         spec = {k: words[k] for k in threadrecord.SPEC_PARTS if k in words}
         out = [{**named}, sized, *([{"by": by, "kind": "spec", **spec}] if spec else [])]
         for made, letter in ((asks, "R"), (questions, "Q")):
-            new = threadrecord.mint(log, letter)
+            new = threadrecord.mint_ids(log, letter)
             out += [e if e.get("id") else {**e, "id": next(new)} for e in made]
         return out
 
     wrote = put_all(home, tid, lines, True, then)
-    threadfiles.write(home, tid, company)
+    threadfiles.write_files(home, tid, company)
     ids = [str(e["id"]) for e in wrote if e["kind"] == "ask"]
     ids += [
         str(a["id"]) for a in map(ensure_object, ensure_list(words.get("asks"))) if a.get("id") and a.keys() == {"id"}
@@ -300,7 +309,7 @@ def _kept(a: Mapping[str, object], saved: Mapping[str, object]) -> bool:
 def _words(sent: Mapping[str, object], was: threadrecord.Ask | threadrecord.Check | None) -> dict[str, object]:
     """Give an ask or check a call sends with its words, or its saved words when none were sent.
 
-    An ask or check a call sends, with its words: the ones sent, read for code (threadrecord.missing), or with
+    An ask or check a call sends, with its words: the ones sent, read for code (threadrecord.list_missing), or with
     none sent its saved ones, as read as they were then."""
     if "text" in sent or was is None:
         return {**sent, "plain": True}
@@ -343,7 +352,7 @@ def _plan(by: str, words: dict[str, object], now: threadrecord.Record, log: int)
     saved = {c["id"]: c for c in now["checks"]}
     e: dict[str, object] = {"asks": {}, **words, "by": by, "kind": "plan"}
     for field, letter in PLAN_IDS:
-        new = threadrecord.mint(log, letter)
+        new = threadrecord.mint_ids(log, letter)
         e[field] = [x if x.get("id") else {**x, "id": next(new)} for x in map(ensure_object, ensure_list(e.get(field)))]
     e["checks"] = [  # a saved check sent by its ID alone keeps its text
         {**_words(c, saved[i]), "ask": saved[i]["ask"], "whose": saved[i]["whose"]} if i in saved else _words(c, None)
@@ -352,29 +361,75 @@ def _plan(by: str, words: dict[str, object], now: threadrecord.Record, log: int)
     return {k: v for k, v in e.items() if v != [] or k == "checks"}
 
 
-def save(call: str, home: str, sid: str, tid: str, agent: str, args: Mapping[str, object]) -> str:
+class Claim:
+    """What was found of the commit or PR a decision names that its thread's record doesn't have."""
+
+    def __init__(self, args: Mapping[str, object]) -> None:
+        self.args = args  # the call's words, its commit by whole ID and its PR by address once found
+        self.why: str | None = None  # what it's refused for, None when the thread may have it
+        self.line: threadlog.Event | None = None  # its line for the thread's log
+        self.file = ""  # the file of stamps its stamps go to
+        self.stamps: list[dict[str, object]] = []
+        self.was: str | None = None  # the thread a wrong stamp gave it to
+        self.gone: threadlog.Event | None = None  # that thread's line saying it left
+        self.changed: tuple[str, str, list[str], bool] | None = None  # what a commit changed (commit_asks.Changed)
+
+    def keep(self) -> None:
+        """Write its stamps, with the thread's own lines."""
+        if self.stamps:
+            append_lines(self.file, self.stamps)
+
+    def tell(self, home: str, tid: str) -> None:
+        """Carry a check that passed on these changes to the commit, and tell the thread that had it."""
+        import check_runs
+
+        if self.line and self.changed:
+            check_runs.carry_passes(home, tid, ensure_text(self.line.get("sha")), self.changed)
+        if self.was and self.gone:
+            threadlog.note_event(home, self.was, self.gone)
+            threadfiles.write_files(home, self.was)
+
+
+def save(call: str, home: str, sid: str, tid: str, agent: str, args: Mapping[str, object], claim: Claim | None) -> str:
     """Check and save a plan, a started ask, a decision or an approval on a thread, and give the answer.
 
     save_plan, start_ask, add_decision or approve_plan on thread tid: checked against its log and saved as one line of it
-    under one hold of the log's lock, then the three files written from it. -> the call's answer. Raises Refused,
-    with nothing written, when the call lacks something or its line isn't written."""
-    by, words, of = threadlog.agent(agent), said(call, args), facts(home, sid, tid, args)
+    (a plan on a thread moved in with no work, with its `sized` line first) under one hold of the log's lock, then the
+    three files written from it. A decision that names a commit or PR the thread doesn't have claims it first (claim, from claims.look, whose words are args): its line and its stamp are saved with the decision. -> the call's
+    answer. Raises Refused, with nothing written, when the call lacks something or its line isn't written."""
+    by, words = threadlog.name_agent(agent), said(call, args)
+    of = facts(home, sid, tid, args, claim.why if claim else None)
+    at = threadrecord.pr_address(args.get("pr")) if call == "add_decision" else None
+    if at:  # a PR named by its address: the decision keeps its number, and its address with it
+        words.update({"pr": at[0], "url": at[1]})
 
     def lines(log: int) -> list[dict[str, object]]:
         now = _checked(call, args, log, of)
-        if call == "save_plan":
-            return [_plan(by, words, now, log)]
+        if call == "save_plan":  # a moved thread's work, which its old list didn't say, sized with its first plan
+            sized = [] if now["work"] else [{"by": by, "kind": "sized", "work": words["work"]}]
+            return [*sized, _plan(by, {k: v for k, v in words.items() if k != "work"}, now, log)]
         if call == "start_ask":
             return [{"by": by, "kind": "started", "ask": words["ask"], "sid": sid}]
         if call == "approve_plan":
             plan = now["plan"] or {}  # there: _checked refuses a thread with none
-            return [{"by": by, "kind": "approved", "plan": plan["n"], "said_at": person_said_at(home, sid), "sid": sid}]
-        return [{**words, "by": by, "kind": "decision", "id": next(threadrecord.mint(log, "D"))}]
+            return [{"by": by, "kind": "approved", "plan": plan["n"], **person_said(home, sid), "sid": sid}]
+        decided = {**words, "by": by, "kind": "decision", "id": next(threadrecord.mint_ids(log, "D"))}
+        return [{**claim.line}, decided] if claim and claim.line else [decided]
 
-    wrote = put_all(home, tid, lines)[0]
-    threadfiles.write(home, tid)
+    wrote = put_all(home, tid, lines, then=claim.keep if claim else None)[-1]
+    if claim:
+        claim.tell(home, tid)
+    threadfiles.write_files(home, tid)
     done = str(wrote.get("ask" if call == "start_ask" else "id") or "")  # approve_plan's names nothing
     return ANSWERS[call](record(home, tid), agent, done, tid, home)
+
+
+def by_number(args: Mapping[str, object]) -> Mapping[str, object]:
+    """Give a call's words with the step its list shows named as the ask it is.
+
+    The thread's list numbers each ask's step as the ask is numbered (threadview), so S1 and R1 name one ask."""
+    n = threadlog.parse_number(args.get("ask"), "S")
+    return args if n is None else {**args, "ask": f"R{n}"}
 
 
 # ---------- each call's answer: one line, from the record and the agent's name ----------
@@ -388,7 +443,7 @@ def asks_saved(ids: list[str], work: object, later: bool) -> str:
     change, with Plan before coding on, the size past which its plan comes first (levers.PLAN_LINES), and for every
     change, with the switch on or off, the standards to pick its plan's from (pick_standards). later: filed for
     later, so its start waits and nothing is picked yet."""
-    run = [threadlog.number(i, "R") or 0 for i in ids]
+    run = [threadlog.parse_number(i, "R") or 0 for i in ids]
     span = (
         f"{ids[0]} to {ids[-1]}" if len(ids) > 1 and run == list(range(run[0], run[0] + len(run))) else ", ".join(ids)
     )
@@ -406,9 +461,9 @@ def asks_saved(ids: list[str], work: object, later: bool) -> str:
 def pick_standards() -> str:
     """List the guide's standards, one line each, once a change is saved.
 
-    The guide's standards, one line each (standards.index), said once a change is saved, with Plan before coding on
-    or off: the one moment the agent picks the few its plan is built to, so the index costs its tokens once a thread,
-    before its code, and is never in a tool's description, which is sent with every request. With the switch off
+    The guide's standards, one line each (standards.build_rule_index), said once a change is saved, with Plan before
+    coding on or off: the one moment the agent picks the few its plan is built to, so the index costs its tokens once a
+    thread, before its code, and is never in a tool's description, which is sent with every request. With the switch off
     nothing is refused: save_plan is still listed and takes the same plan, and its answer gives each one picked whole
     (plan_saved)."""
     import levers, standards
@@ -416,7 +471,7 @@ def pick_standards() -> str:
     return (
         f" Before writing code, call save_plan with up to {levers.PLAN_STANDARDS_MAX} of these in its standards, the "
         f"ones this change most needs, best first; its answer gives each one's whole text:\n"
-        f"{standards.index(standards.guide_rules())}\n\n"
+        f"{standards.build_rule_index(standards.guide_rules())}\n\n"
     )
 
 
@@ -466,12 +521,12 @@ def plan_saved(now: threadrecord.Record, agent: str, _done: str, tid: str, home:
 def picked(now: threadrecord.Record) -> str:
     """Give each standard a saved plan names, whole, for the agent to build to.
 
-    Each standard the plan just saved names, whole (standards.texts), for the agent to build to; nothing when it
+    Each standard the plan just saved names, whole (standards.format_rules), for the agent to build to; nothing when it
     names none. Every id is the guide's: save_plan refuses any other (threadrecord._plan)."""
     import standards
 
     ids = [str(s) for s in ensure_list(ensure_object(now["plan"]).get("standards"))]
-    got = standards.texts(ids, standards.guide_rules())
+    got = standards.format_rules(ids, standards.guide_rules())
     return f"\n\nThe standards you picked, to build to:\n{got}\n\n" if got else ""
 
 
@@ -481,13 +536,13 @@ def notes(agent: str, tid: str) -> str:
     Where the agent keeps its own notes for the thread's task (threaddocs.NOTES), said at the end of each saved plan:
     the moment it would have written its tasks into the plan, which Shabash writes. An agent that can't write in the
     checklists folder itself (one whose saves include save_checklist: Codex's, Cursor's) is told to save them there.
-    Nothing when the thread's list isn't made yet (threadfiles.write makes it at the next event)."""
+    Nothing when the thread's list isn't made yet (threadfiles.write_files makes it at the next event)."""
     import standards
 
     c = listread.by_id(tid)
     if not c:
         return ""
-    at = f"`{standards.shown(threaddocs.notes_path(c['path']))}`"
+    at = f"`{standards.shorten_shown_path(threaddocs.notes_path(c['path']))}`"
     return (
         f" Task notes: save_checklist {at}."
         if "save_checklist" in kinds.SAVES_OF[agent]
@@ -520,8 +575,20 @@ def ask_started(_now: threadrecord.Record, _agent: str, done: str, _tid: str, _h
     return f"Started {done}."
 
 
-def decision_saved(_now: threadrecord.Record, _agent: str, done: str, _tid: str, _home: str) -> str:
-    return f"Saved {done}."
+def decision_saved(now: threadrecord.Record, _agent: str, done: str, _tid: str, _home: str) -> str:
+    """Answer a saved decision, with the checks still to run when it named its ask's commit or PR.
+
+    An ask's commit alone doesn't finish it: each agent check of it has to pass, marked, since that commit. So the agent
+    is told which while it's on the ask (check_runs.RUN, the line a commit's own note uses). An ask said Not finished is
+    told open, with the call to make before more work on it, as only work after that call finishes it."""
+    import check_runs
+
+    d = next((d for d in now["decisions"] if d["id"] == done), None)
+    if d and d.get("result") == threadrecord.NOT_FINISHED:
+        return f"Saved {done}. {d['ask']} is open again: call start_ask before more work on it."
+    ask = d.get("ask") if d and (d.get("commit") or d.get("pr")) else None
+    left = check_runs.to_run(now, ask) if ask else []
+    return " ".join([f"Saved {done}.", *(check_runs.RUN.format(check=c) for c in left)])
 
 
 ANSWERS = {

@@ -23,12 +23,12 @@ from __future__ import annotations
 import json, os, sys, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import agentio, flags  # the session id as files name it, the data folder
+import agentio, flags, programpaths  # the session id as files name it, the data folder
 import agents  # what a sentence calls the chat's agent
 import own  # the data folder's files
-import reads  # the program this runs, and why (a copy of the engine's)
+import programruns  # the program this runs, and why (a copy of the engine's)
 
-HOME = flags.home()
+HOME = flags.find_data_home()
 TYPE_CHECKING = False  # typing is for the type checker: the status line runs on every redraw
 if TYPE_CHECKING:
     from nextmove import Facts
@@ -85,7 +85,7 @@ def current(sid: str, cwd: str | None, home: str = HOME) -> Now | None:
 
     p, _, branch, on_main = w
     out.update({"thread": mid, "company": p.get("title") or p["key"]})
-    out["list"] = (listread.find(p["key"], thread=mid) if mid else None) or listread.find(
+    out["list"] = (listread.find_list(p["key"], thread=mid) if mid else None) or listread.find_list(
         p["key"], branch=None if on_main else branch, sessions=[sid], thread=mid, chat=True
     )
     return out
@@ -122,7 +122,7 @@ def seen_row(cur: Now, home: str = HOME) -> Facts | None:
     Read from next-moves.json."""
     import nextmove
 
-    return nextmove.seen(home, cur["thread"])
+    return nextmove.read_saved_facts(home, cur["thread"])
 
 
 def steps_said(c: ListFile | None, f: Facts | None) -> str:
@@ -149,9 +149,9 @@ def move(cur: Now, f: Facts | None) -> str:
         return ""  # no list, or put away: nothing to read the next move from
     kind, what = nextmove.for_thread(f, c, datetime.date.today().isoformat())
     if kind == "command":
-        typed = thread_cmd.typed(what, "claude")  # the status line is Claude Code's
+        typed = thread_cmd.find_typed_command(what, "claude")  # the status line is Claude Code's
         return f"next: {typed}" if typed else ""
-    return f"next: {taskbox.plain(what, levers.STATUS_STEP_CHARS)}" if kind == "step" else ""
+    return f"next: {taskbox.clean_line(what, levers.STATUS_STEP_CHARS)}" if kind == "step" else ""
 
 
 def git_said(cwd: str | None, w: ChatPlace | None) -> str:
@@ -160,8 +160,8 @@ def git_said(cwd: str | None, w: ChatPlace | None) -> str:
     Its branch, its commits ahead of and behind
     the default branch ("↑2 ↓0 main") and the uncommitted files of the folder Claude is in, read now with two git
     calls, in a folder the person ticked (w: chat_place.where found it), so it's as of Claude's last step. Counted
-    against the ref the page counts against (gitstate.local's "main": a fork's parent's default branch), else the
-    default branch. "" off a branch; a part git didn't answer is left out, and why is in hook-errors.log."""
+    against the ref the page counts against (gitstate.read_local_state's "main": a fork's parent's default branch), else
+    the default branch. "" off a branch; a part git didn't answer is left out, and why is in hook-errors.log."""
     if not (cwd and w and w.branch):
         return ""
     import subprocess
@@ -172,7 +172,8 @@ def git_said(cwd: str | None, w: ChatPlace | None) -> str:
 
     def g(*a: str) -> str | None:
         try:
-            r = reads.run_captured([flags.program("git"), "-C", cwd, *a], "chat-tracking", timeout=2)
+            argv = [programpaths.require_program("git"), "-C", cwd, *a]
+            r = programruns.run_captured(argv, "chat-tracking", timeout=2)
         except (OSError, subprocess.TimeoutExpired) as x:  # git missing or too slow: that part isn't said
             agentio.trace(f"statusline git: {type(x).__name__}")
             return None
@@ -269,7 +270,7 @@ def open_row(sid: str, cwd: str | None, typed: str, agent: str) -> str:
     cur = None if tidying else target(sid, cwd)
     argv = [opener(), TIDY_LINK if tidying else link(sid, cur["thread"] if cur else None)]
     try:
-        r = reads.run_process(
+        r = programruns.run_process(
             argv, "open-thread", capture_output=True, timeout=5
         )  # its name only: the link is Shabash's
         opened = r.returncode == 0

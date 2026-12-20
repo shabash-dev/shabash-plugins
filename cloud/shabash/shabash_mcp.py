@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Shabash's helper for Codex, Cursor and Claude Code: the two things Codex's and Cursor's agent saves for Shabash, as
-tools it can call without permission to write anywhere else, and three questions any of them can ask Shabash, which
-change nothing.
+"""Serve the tools an agent saves its work to Shabash with, and asks Shabash questions with.
+
+It's Shabash's helper for Codex, Cursor and Claude Code: what Codex's and Cursor's agent saves for
+Shabash, as tools it can call without permission to write anywhere else, and three questions any of them
+can ask Shabash, which change nothing.
 
   save_task       the task this chat is on, its to-do list, and what the task before it got done: written to the
                   chat's mailbox (~/.shabash/checklists/_now/<session>.md), which the hooks take as a task mark, the
@@ -10,9 +12,11 @@ change nothing.
                   helper takes the task itself, in the call, by the taking the hook gives a mailbox
                   (mark_box.take_note): the answer is said once the lines are in the thread's log, nothing waits
   save_plan       the plan of the chat's current thread, start_ask the ask it now works on, add_decision a decision
-  start_ask       or an answer: each checked the same way, refused in one line with nothing written, else saved as
-  add_decision    one line of the thread's log, from which Shabash writes its list and plan (thread_calls.py)
+  start_ask       or an answer, approve_plan the person's yes to the plan: each checked the same way, refused in one
+  add_decision    line with nothing written, else saved as one line of the thread's log, from which Shabash writes its
+  approve_plan    list and plan (thread_calls.py)
   save_checklist  a task's checklist, kept true as the work changes: only a .md file inside ~/.shabash/checklists
+  name_issue      the issue the agent suggests for its chat's work, kept for the person to link or turn down
   threads         the open and lately finished threads of the repo a folder is in, as a new chat's first note
                   names them (work_note.thread_list), for a question later in a chat ("where did we leave X?")
   can_merge       whether Shabash would let `gh pr merge` through now, and if not why: the hook's own holds
@@ -21,15 +25,18 @@ change nothing.
                   (srv_work.team_read saves it when Team opens and when a pressed Refresh finishes): no git of its own
                   beyond finding the folder's branch, as the hooks find it (chat_place.where)
 
-Claude Code writes these files itself (hooks.py gives it that one folder). Codex and Cursor would stop to ask before
-writing outside the project, every time, so they call these tools instead, which Shabash's setup pre-approves.
+Claude Code writes the task and checklist files itself (hooks.py gives it that one folder). Codex and
+Cursor would stop to ask before writing outside the project, every time, so they call these tools
+instead, which Shabash's setup pre-approves.
 
-An MCP server over stdio: one JSON-RPC message per line in, one per line out. The two saves write only with
-checklist's writers, which never follow a link: the agent may write in the checklists folder too (Codex's sandbox has
-_now as a writable root), so a link it planted there must never steer these writes elsewhere. The questions read
-only what the hooks and Team read for the same answer, in folders the person ticked: threads Shabash's own records, can_merge
-the PR's checks and description through the person's own `gh`, as the hold does. None writes a file of the
-person's: only Shabash's own record of each read (reads.py), and hook-errors.log when one fails.
+An MCP server over stdio: one JSON-RPC message per line in, one per line out. save_task's note and
+save_checklist's list are written only with belowfiles' writers, which never follow a link: the agent
+may write in the checklists folder too (Codex's sandbox has _now as a writable root), so a link it
+planted there must never steer these writes elsewhere.
+
+The questions read only what the hooks and Team read for the same answer, in folders the person ticked: threads
+Shabash's own records, can_merge the PR's checks and description through the person's own `gh`, as the hold does. None
+writes a file of the person's: only Shabash's own record of each read (reads.py), and hook-errors.log when one fails.
 
 `--agent <name>` (kinds.AGENTS) says whose helper this is, as each agent's entry starts it (hooks.helper_cmd): the
 holds can differ by agent. An entry written before it carried one is Codex's or Cursor's, which the holds treat alike.
@@ -49,10 +56,10 @@ import whose_chat  # whether the chat is one Shabash is in
 import gitwho  # one_commit: one task, one commit or PR, made once it's finished, in the words every note uses
 from base import ensure_list, ensure_object  # an agent's message read through its shape
 
-HOME = flags.home()
+HOME = flags.find_data_home()
 import standards  # the guide a plan's standards are named from: written as the helper starts (main)
 
-GUIDE = standards.shown(os.path.join(standards.guide_dir(listindex.ROOT), "index.md"))
+GUIDE = standards.shorten_shown_path(os.path.join(standards.guide_dir(listindex.ROOT), "index.md"))
 BOX = os.path.join(HOME, "checklists", "_now")
 LISTS = os.path.join(HOME, "checklists")
 VERSION = "2"
@@ -92,10 +99,13 @@ WITH_WORK = (
 
 
 def task_description() -> str:
-    """save_task's description: SAVE_TASK, the git rule for the repo this helper was started in, as its who-does-git
-    block and Claude Code's settings there say now (a folder in no repo the person ticked, as one an agent starts every
-    chat's helper in may be: Claude Code's own settings only), WITH_WORK, and the copy brief for the lines it writes,
-    the thread's name and its steps (standards.brief)."""
+    """Write the description of the tool that saves a task, with the git rule for the repo it's in.
+
+    It's save_task's: SAVE_TASK, the git rule for the repo this helper was started in, as its who-does-git
+    block and Claude Code's settings there say now (a folder in no repo the person ticked, as one an agent
+    starts every chat's helper in may be: Claude Code's own settings only), WITH_WORK, and the copy brief
+    for the lines it writes, the thread's name and its steps (standards.build_brief).
+    """
     import repotop, work_level  # the hooks' own: the repo a folder is in, the person's choices for it, its level
 
     here = os.getcwd()
@@ -107,7 +117,7 @@ def task_description() -> str:
         )
         + WITH_WORK
         + " How to write the thread's name and steps: "
-        + standards.brief("name", "step")
+        + standards.build_brief("name", "step")
     )
 
 
@@ -120,7 +130,10 @@ def _texts(description: str) -> dict[str, object]:
 
 
 def _list(description: str, **fields: object) -> dict[str, object]:
-    """A list of records with these fields; which of them a call needs is threadrecord.missing's to say."""
+    """Return the schema of a tool's field that holds a list of records with these fields.
+
+    Which of them a call needs is threadrecord.list_missing's to say.
+    """
     return {"type": "array", "items": {"type": "object", "properties": fields}, "description": description}
 
 
@@ -185,9 +198,13 @@ PLAN_EXAMPLE = {
 
 
 def plan_description() -> str:
-    """save_plan's description: which change needs one is said only with Plan before coding on (R-plan-first). How a
-    plan is researched and designed is said here and in its fields: save_plan is the one way an agent plans,
-    so a team's own plan format page doesn't apply."""
+    """Write the description of the tool that saves a plan, with which changes need one.
+
+    It's save_plan's. Which change needs one is said only with Plan before coding on (R-plan-first).
+
+    How a plan is researched and designed is said here and in its fields: save_plan is the one way an agent plans, so
+    a team's own plan format page doesn't apply.
+    """
     import rulebook
 
     first = rulebook.Due().rule("R-plan-first")
@@ -263,6 +280,10 @@ TOOLS: list[dict[str, object]] = [
                     "Questions only the person can answer",
                     text=_text("The question, ending with ?"),
                     pick=_text("What you'd pick"),
+                    button=_text(
+                        "Only when their yes lets you do something now: the verb you'd do, as a button says it (Appeal), "
+                        f"{levers.BUTTON_WORDS_MAX} words at most. Pressing it asks you to go on with `pick`"
+                    ),
                     ask=_text("The ask it's about (R2)"),
                     id=_text("A question's ID (Q1), only to reword it"),
                 ),
@@ -301,7 +322,7 @@ TOOLS: list[dict[str, object]] = [
                 "park": {
                     "type": "string",
                     "enum": ["park", "close"],
-                    "description": "Only when the person asked to park this task (back under Not started, its list and chats kept) or close it (as its row's Close does)",
+                    "description": "Only when the person asked to park this task (back in Backlog, its list and chats kept) or close it (as its row's Close does)",
                 },
                 "until": {
                     "type": "string",
@@ -390,6 +411,12 @@ TOOLS += [
         "save_plan",
         "Save the thread's plan",
         "",  # plan_description, as listed (tools)
+        work={
+            "type": "string",
+            "enum": list(kinds.PLAN_WORKS),
+            "description": "Only when Shabash asks for it: a task moved from its old list has no work yet, so say if "
+            "it's a fix or a change",
+        },
         asks={
             "type": "object",
             "description": "By ask ID: the folders it changes, from the repo's top, and its own plan, which its step "
@@ -410,7 +437,7 @@ TOOLS += [
         },
         checks=_list(
             "How each ask is checked, one an ask at least; a saved check keeps its `id`. How to write a check's text: "
-            + standards.brief("check"),
+            + standards.build_brief("check"),
             ask=_text("The ask it checks (R1)"),
             text=_text("What to try to see it works, starting with the verb"),
             whose={"type": "string", "enum": list(kinds.CHECK_WHOSE), "description": "Who runs it"},
@@ -480,22 +507,31 @@ TOOLS += [
         "add_decision",
         "Save a decision",
         "Save a decision made while working, or the answer to an ask or a question, on this chat's thread. With `result` "
-        "it closes the ask or check it names.",
+        "it ends the ask or check it names, and shows under that ask; Not finished opens an ask again.",
         text=_text("What was decided, or the answer"),
-        why=_text("Why"),
+        why=_text("Why, in one short line: with `result` it's the line under the ask"),
         ask=_text("The ask it's about (R1)"),
         check=_text("The check it's about (C1)"),
         question=_text(
             "The person's question it answers (Q1): `text` is what they said, in their words alone, with "
             "no name or date: Shabash shows who answered"
         ),
-        commit=_text("A commit outside the plan or of no ask, by its whole ID, with `ask`: the ask it counts for"),
+        commit=_text(
+            "A commit that did an ask's work, by its ID, with `ask`: the ask it counts for. One outside the plan or of no "
+            "ask, or one Shabash missed"
+        ),
         pr={
-            "type": "integer",
-            "description": "One of the thread's own PRs that did an ask's work where no commit of it is the thread's "
-            "(made in another copy), by its number, with `ask`: the ask it did",
+            "type": ["integer", "string"],
+            "description": "A PR that did an ask's work where no commit of it is the thread's (made in another copy or "
+            "another repo, or missed by Shabash), with `ask`: the ask it did. A PR of this chat's repo by its number, or one in "
+            "any repo by its link (https://github.com/owner/repo/pull/12)",
         },
-        result={"type": "string", "enum": list(kinds.DECISION_RESULTS)},
+        result={
+            "type": "string",
+            "enum": list(kinds.DECISION_RESULTS),
+            "description": "Done: the `ask`'s work was already live before this task, and `why` says where. Not finished: the `ask` shows as done and isn't. It stays open until you call start_ask on it "
+            "again and then commit, or name the commit or PR that finished it",
+        },
     ),
 ]
 
@@ -560,9 +596,11 @@ TOUCHES = {
 
 
 def tools() -> list[dict[str, object]]:
-    """The tools as listed now: save_task's git rule, and whether save_plan says a change needs a plan, as the person's
-    Settings are (the notes follow the person's git Settings), so a change in Settings reaches a chat's
-    next listing."""
+    """List the helper's tools, described as the person's settings are now.
+
+    The parts that follow them are save_task's git rule, and whether save_plan says a change needs a plan
+    (the notes follow the person's git Settings), so a change in Settings reaches a chat's next listing.
+    """
     now = {"save_task": task_description, "save_plan": plan_description}
     return [dict(t, description=now[n]()) if (n := str(t["name"])) in now else t for t in TOOLS]
 
@@ -577,11 +615,15 @@ def _session(a: Mapping[str, object]) -> str:
 
 
 def _refuse(lacks: list[str]) -> None:
-    """A typed call that lacks something is refused in one line (threadrecord.refusal), with nothing written."""
+    """Refuse a call that lacks something, in one line, with nothing written.
+
+    It's a typed call, refused by raising ValueError (threadrecord.format_refusal); one that lacks nothing
+    goes on.
+    """
     if lacks:
         import threadrecord
 
-        raise ValueError(threadrecord.refusal(lacks))
+        raise ValueError(threadrecord.format_refusal(lacks))
 
 
 # what the marks a call took tell the agent (_tell), said after the call's own answer or refusal (answer): each call's
@@ -590,9 +632,14 @@ _TOLD: list[str] = []
 
 
 def _tell(sid: str, took: TookMark | None) -> None:
-    """What the hook tells the agent when it takes a mark (list_note.list_note, and mark_box.unsaved_note for a note
-    that saved nothing), kept for this call's answer. The person's line for it is a hook's to say: the helper has
-    none to say it on (a typed save_task's is said by the hook after the call: after_tool.typed_saved)."""
+    """Keep what the hook would tell the agent about a saved task, for this call's answer.
+
+    That's what it says when it takes a mark (list_note.list_note, and mark_box.unsaved_note for a note that
+    saved nothing).
+
+    The person's line for it is a hook's to say: the helper has none to say it on (a typed save_task's is said by the
+    hook after the call: after_tool.typed_saved).
+    """
     import list_note, mark_box, shabash_line
 
     if took and mark_box.noted(took):
@@ -604,8 +651,11 @@ def _tell(sid: str, took: TookMark | None) -> None:
 
 
 def _taken(sid: str, took: TookMark | None) -> None:
-    """A mark the helper took, carried on as the hook carries one it took: the line in events.jsonl, the commits
-    waiting for it (mark_box.log_task, settle), and what it tells the agent (_tell)."""
+    """Finish saving a task the helper took, the same way the hook finishes one it took.
+
+    That's the line in events.jsonl, the commits waiting for it (mark_box.log_task, settle), and what it
+    tells the agent (_tell).
+    """
     import mark_box
 
     mark_box.log_task(HOME, sid, took)
@@ -614,10 +664,15 @@ def _taken(sid: str, took: TookMark | None) -> None:
 
 
 def _chat(sid: str) -> str | None:
-    """The folder the hooks last saw this chat work in, once any task note of its still waiting in the mailbox is
-    taken, by the hook's own taking and carried on as the hook carries it (_taken): a typed call acts on the thread
-    the chat is on now, and a note not yet taken (an agent's file, or a save_task with no `work`, which the hook
-    takes at its next event) may move it. What the hook would tell the agent of it is said in this call's answer."""
+    """Save any task note the session still has waiting, then return the folder it last worked in.
+
+    That's where the hooks last saw it. The note waits in the mailbox, and is taken by the hook's own taking
+    and carried on as the hook carries it (_taken):
+
+    A typed call acts on the thread the chat is on now, and a note not yet taken (an agent's file, or a save_task with
+    no `work`, which the hook takes at its next event) may move it. What the hook would tell the agent of it is said
+    in this call's answer.
+    """
     import agentio, chat_place, mark_box
 
     agentio.calls_as(AGENT)
@@ -630,11 +685,15 @@ FILED = "this chat already named this task in its file: go on with the list it h
 
 
 def _typed_task(sid: str, given: str, a: Mapping[str, object]) -> dict[str, object] | None:
-    """A save_task for a typed thread: its work, asks and questions as its lines keep them, once the call lacks
-    nothing by the thread its mark will land on, found by the taking's own rule (the one `id` names when Shabash
-    has it, else a new one, whose record is empty). The taking checks
-    it again on that thread's log, under the log's lock. None for a call made as today: one with none of `work`,
-    `asks`, `questions`, that doesn't send a `todo` to a typed thread. Raises ValueError, the refusal."""
+    """Return the work, asks and questions a saved task records, or None for a task saved without them.
+
+    It's a save_task for a typed thread, its words as its lines keep them, once the call lacks nothing by
+    the thread its mark will land on, found by the taking's own rule (the one `id` names when Shabash has
+    it, else a new one, whose record is empty).
+
+    The taking checks it again on that thread's log, under the log's lock. None for a call made as today: one with
+    none of `work`, `asks`, `questions`, that doesn't send a `todo` to a typed thread. Raises ValueError, the refusal.
+    """
     import chat_marks, thread_calls, threadrecord
 
     asked = any(k in a for k in thread_calls.TASK_RECORD)
@@ -648,7 +707,7 @@ def _typed_task(sid: str, given: str, a: Mapping[str, object]) -> dict[str, obje
         return None  # a list for a thread that isn't typed: made as today
     if asked and not tid and a.get("later") is not True:
         _refuse([FILED] if chat_marks.named_the_other_way(HOME, sid, _one_line(a.get("task"), 120), "tool") else [])
-    _refuse(threadrecord.missing("save_task", a, now, thread_calls.facts(HOME, sid, tid, a)(now)))
+    _refuse(threadrecord.list_missing("save_task", a, now, thread_calls.facts(HOME, sid, tid, a)(now)))
     _refuse(["park and close take no work or asks"] if a.get("park") else [])
     _refuse([] if cwd else [thread_calls.NO_FOLDER])
     words = thread_calls.said("save_task", a)
@@ -656,16 +715,21 @@ def _typed_task(sid: str, given: str, a: Mapping[str, object]) -> dict[str, obje
 
 
 def _take(sid: str, text: str, typed: Mapping[str, object]) -> str:
-    """A typed save_task, taken in the call by the taking the hook gives a mailbox (mark_box.take_note), with the
-    note the mailbox would have held (text) and the folder the hooks last saw the chat in: its thread found or
-    minted, its `named` line and its record's lines in one save, its mark, its list, its branch, the steps left open
-    on the thread it leaves, all carried on as the hook carries a mark (_taken). -> the answer, said only once the
-    lines are in the log, with the thread's ID and the IDs minted for its asks; what the hook would tell the agent
-    follows it (_tell). Raises ValueError, with nothing kept anywhere, when they aren't: sent again, it's new."""
+    """Save a task and its record within the call, and return the answer the agent gets.
+
+    It's a typed save_task, taken by the taking the hook gives a mailbox (mark_box.take_note), with the note
+    the mailbox would have held (text) and the folder the hooks last saw the chat in: its thread found or
+    minted, its `named` line and its record's lines in one save, its mark, its list, its branch, the steps
+    left open on the thread it leaves, all carried on as the hook carries a mark (_taken). The answer is
+    said only once the lines are in the log, with the thread's ID and the IDs minted for its asks; what the
+    hook would tell the agent follows it (_tell).
+
+    Raises ValueError, with nothing kept anywhere, when they aren't: sent again, it's new.
+    """
     import chat_place, mark_box, shabash_line, taskbox, thread_calls
 
     cwd = chat_place.kept_folder(HOME, sid)
-    note = taskbox.parse(text)
+    note = taskbox.parse_mailbox(text)
     if not note or not chat_place.list_place(HOME, note, cwd)[0]:
         raise ValueError(thread_calls.refused([thread_calls.NO_PLACE]))
     try:
@@ -682,17 +746,25 @@ def _take(sid: str, text: str, typed: Mapping[str, object]) -> str:
 
 
 def _ignored_lines(a: Mapping[str, object]) -> list[str]:
-    """`ignored` when the work only changes files git ignores (no branch or PR; taskbox.parse); `not ignored` when a
-    saved task's `ignored` is taken back, as it changes a tracked file after all."""
+    """Write the line that says whether a task only changes files git ignores, or nothing when unsaid.
+
+    It's `ignored` when it does (no branch or PR; taskbox.parse_mailbox); `not ignored` when a saved task's
+    `ignored` is taken back, as it changes a tracked file after all.
+    """
     if a.get("ignored") is True:
         return ["ignored"]
     return ["not ignored"] if a.get("ignored") is False and a.get("id") else []
 
 
 def _route_lines(a: Mapping[str, object]) -> list[str]:
-    """A new task's `route:` and `scope:` lines (taskbox.parse), refused when it names no route or reason, or none
-    for work that isn't only in ignored files. A task's base is fixed once its branch exists: a follow-on save with an
-    id keeps the recorded route and writes none, and so does a save that parks or closes the task: no new work."""
+    """Write the lines that say where a new task's work goes and why, and refuse one that doesn't say.
+
+    They're its `route:` and `scope:` lines (taskbox.parse_mailbox), refused when it names no route or
+    reason, or none for work that isn't only in ignored files.
+
+    A task's base is fixed once its branch exists: a follow-on save with an id keeps the recorded route and writes
+    none, and so does a save that parks or closes the task: no new work.
+    """
     if a.get("id") or a.get("park") in ("park", "close"):
         return []
     route, scope = a.get("route"), _one_line(a.get("scope"), 240)
@@ -715,7 +787,12 @@ def save_task(a: Mapping[str, object]) -> str:
             f"\"{task}\" is one of Shabash's own lines, not a task's name. Name the task by its outcome, in the person's words, starting with the verb"
         )
     # a to-do list that isn't a list names no steps
-    lines = [task] + [f"- [ ] {_one_line(x, 200)}" for x in ensure_list(a.get("todo"))[:12] if _one_line(x, 200)]
+    cut = levers.HELPER_STEP_CHARS
+    lines = [task] + [
+        f"- [ ] {_one_line(x, cut)}"
+        for x in ensure_list(a.get("todo"))[: levers.LIST_STEPS_KEPT_MAX]
+        if _one_line(x, cut)
+    ]
     lines[1:1] = [taskbox.TOOL_LINE, *_route_lines(a)]
     tid = re.sub(r"[^A-Za-z0-9/._:-]", "", str(a.get("id") or ""))[:120]
     typed = _typed_task(sid, tid, a)
@@ -727,26 +804,26 @@ def save_task(a: Mapping[str, object]) -> str:
     if a.get("did"):
         lines.append("did: " + _one_line(a["did"], 200))
     if a.get("short"):
-        lines.append(
-            "short: " + _one_line(a["short"], levers.SHORT_NAME_CHARS)
-        )  # the name in a few words (taskbox.parse)
+        # the name in a few words (taskbox.parse_mailbox)
+        lines.append("short: " + _one_line(a["short"], levers.SHORT_NAME_CHARS))
     lines += _ignored_lines(a)
     if a.get("owner"):
-        lines.append("owner: " + _one_line(a["owner"], levers.HEADER_CHARS))  # someone else's part (taskbox.parse)
+        # someone else's part (taskbox.parse_mailbox)
+        lines.append("owner: " + _one_line(a["owner"], levers.HEADER_CHARS))
     if a.get("later") is True:
         lines.append("up next")  # filed as its own thread; the chat stays on its task (take_mark)
         day = re.sub(r"[^0-9-]", "", str(a.get("not_before") or ""))[:10]
         if day:
-            lines.append("after: " + day)  # not offered before that day (taskbox.parse checks it's a date)
+            lines.append("after: " + day)  # not offered before that day (taskbox.parse_mailbox checks it's a date)
     park = a.get("park")
     if isinstance(park, str) and park in ("park", "close"):
         lines.append(park)  # parked or closed when the turn ends (session_event.park_mark)
         day = re.sub(r"[^0-9-]", "", str(a.get("until") or ""))[:10]
         if day and park == "park":
-            lines.append("until: " + day)  # the day it comes back (taskbox.parse checks it's a date)
+            lines.append("until: " + day)  # the day it comes back (taskbox.parse_mailbox checks it's a date)
     repos = checklist_text.repo_list(ensure_list(a.get("repos")))
     if repos:
-        lines.insert(1, "repos: " + ", ".join(repos))  # the repos it goes in (taskbox.parse)
+        lines.insert(1, "repos: " + ", ".join(repos))  # the repos it goes in (taskbox.parse_mailbox)
     if typed is not None:
         return _take(sid, "\n".join(lines) + "\n", typed)
     belowfiles.write_below(LISTS, os.path.join(BOX, sid + ".md"), "\n".join(lines) + "\n")  # makes _now
@@ -758,9 +835,13 @@ def save_task(a: Mapping[str, object]) -> str:
 
 
 def loose_checks(path: str, text: str) -> str:
-    """Why a list at path can't be saved as text: a check not under its step, `## Testing` or one at a line's start,
-    when the list has no spec file beside it (the checklist is the spec, each step's checks its
-    sub-items). A list from before, with a spec, keeps its form; a spec, plan or notes file isn't a list. "" when fine."""
+    """Say why a checklist can't be saved when a check isn't under its step, or nothing when it can.
+
+    The list is at path, saved as text. The check is under `## Testing` or at a line's start, and the list
+    has no spec file beside it (the checklist is the spec, each step's checks its sub-items).
+
+    A list from before, with a spec, keeps its form; a spec, plan or notes file isn't a list. "" when fine.
+    """
     if (
         path.endswith(threaddocs.DOC_FILES + (threaddocs.NOTES, threaddocs.PR))
         or threaddocs.doc_texts(path)[0] is not None
@@ -868,7 +949,7 @@ def can_merge(a: Mapping[str, object]) -> str:
     import agentio, before_tool, event_log, shabash_line
 
     cwd = _folder(a)
-    if not flags.ticked(cwd, "chat-tracking"):
+    if not flags.is_folder_ticked(cwd, "chat-tracking"):
         return "Shabash doesn't track this folder: the person didn't tick it in Setup, so it reads nothing there."
     pr = str(a.get("pr") or "")
     if pr and not re.fullmatch(r"[A-Za-z0-9#][A-Za-z0-9#:/._-]{0,199}", pr):  # never an option (--admin)
@@ -901,7 +982,10 @@ def can_merge(a: Mapping[str, object]) -> str:
 
 
 def name_issue(a: Mapping[str, object]) -> str:
-    """The agent's suggestion for its chat (issuenote.suggest): kept for the person to link or turn down."""
+    """Save the issue the agent suggests for its session, for the person to link or turn down.
+
+    issuenote.suggest keeps it.
+    """
     import issuenote
 
     keys = [str(x) for x in ensure_list(a.get("keys"))]
@@ -911,8 +995,12 @@ def name_issue(a: Mapping[str, object]) -> str:
 
 
 def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
-    """save_plan, start_ask, add_decision or approve_plan: on the chat's current thread, checked against its log and saved as one
-    line of it under one hold of the log's lock (thread_calls.save), or refused in one line with nothing written."""
+    """Return the function that answers one of the calls that save to the session's current task.
+
+    call is save_plan, start_ask, add_decision or approve_plan. It's checked against the thread's log and
+    saved as one line of it under one hold of the log's lock (thread_calls.save), or refused in one line
+    with nothing written.
+    """
 
     def run(a: Mapping[str, object]) -> str:
         import chat_marks, thread_calls, threadrecord
@@ -922,13 +1010,22 @@ def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
         on = chat_marks.current_task(HOME, sid) if sid else None
         tid = on.thread_id if on else None
         if not tid:
-            raise ValueError(threadrecord.refusal(["this chat's thread (save_task first)"]))
+            raise ValueError(threadrecord.format_refusal(["this chat's thread (save_task first)"]))
         now = thread_calls.record(HOME, tid)  # a thread with no log is answered here: an old one, or one with no asks
         _refuse(
-            threadrecord.missing(call, a, now, thread_calls.facts(HOME, sid, tid, {})(now)) if not now["typed"] else []
+            threadrecord.list_missing(call, a, now, thread_calls.facts(HOME, sid, tid, {})(now))
+            if not now["typed"]
+            else []
         )
         _refuse([] if cwd or call != "save_plan" else [thread_calls.NO_FOLDER])
-        said = thread_calls.save(call, HOME, sid, tid, AGENT, a)
+        a = thread_calls.by_number(a)
+        claim = None
+        if call == "add_decision":
+            import claims
+
+            claim = claims.look(HOME, sid, tid, AGENT, a)  # a commit or PR it names that the task's record hasn't got
+            a = claim.args
+        said = thread_calls.save(call, HOME, sid, tid, AGENT, a, claim)
         if call != "save_plan" or not cwd:
             return said
         # the helpers its plan reuses that the repo hasn't got, once a session per plan; then, where the repo waits for
@@ -939,10 +1036,14 @@ def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
 
 
 def _no_chore(call: str, a: Mapping[str, object]) -> None:
-    """Each call that saves would make or link a thread: refused in a chore chat Shabash opened, which has none. But for
-    the one list a Generate steps chat was opened to write: its call gives the mark from its prompt, which Shabash made
-    and tied to that list's path (openedchats.list_of). A call with a mark saves that list or nothing, whatever session
-    it names. One with none goes by the session it names, as an ordinary chat's does."""
+    """Refuse a save from a session Shabash opened for one small job, which has no task.
+
+    Each call that saves would make or link a thread, and a chore chat has none.
+
+    But for the one list a Generate steps chat was opened to write: its call gives the mark from its prompt, which
+    Shabash made and tied to that list's path (openedchats.list_of). A call with a mark saves that list or nothing,
+    whatever session it names. One with none goes by the session it names, as an ordinary chat's does.
+    """
     import openedchats
 
     mark = str(a.get("mark") or "") if call == "save_checklist" else ""
@@ -974,8 +1075,11 @@ CALLS: dict[str, Callable[[Mapping[str, object]], str]] = {
 
 
 def _folder_here() -> str | None:
-    """The chat's folder, where the folder the helper was started in says it: None for an agent that doesn't start it
-    there, and for the home folder or /, where a Mac app starts it whatever folder its chat is in."""
+    """Return the session's folder when the folder the helper was started in says it, else None.
+
+    None for an agent that doesn't start it there, and for the home folder or /, where a Mac app starts it whatever
+    folder its chat is in.
+    """
     try:
         here = os.path.realpath(os.getcwd())
     except OSError:  # removed since
@@ -988,15 +1092,24 @@ def _folder_here() -> str | None:
 
 
 def _offered() -> bool:
-    """Whether this chat gets the helper's tools: none in a folder the person didn't tick (whose_chat.ours). Where the
-    helper can't know the folder they're listed, and each save is decided by the chat it names (_no_outsider)."""
+    """Whether this session gets the helper's tools: none in a folder the person didn't select.
+
+    whose_chat.ours says whether they did.
+
+    Where the helper can't know the folder they're listed, and each save is decided by the chat it names
+    (_no_outsider).
+    """
     here = _folder_here()
     return here is None or whose_chat.ours({"cwd": here})
 
 
 def _no_outsider(call: str, a: Mapping[str, object]) -> None:
-    """A save from a chat Shabash isn't in is refused, with nothing written: by the session it names and the folder the
-    helper is in. The one list a Generate steps chat was opened to write goes by its mark (_no_chore)."""
+    """Refuse a save from a session Shabash isn't in, with nothing written.
+
+    It goes by the session it names and the folder the helper is in.
+
+    The one list a Generate steps chat was opened to write goes by its mark (_no_chore).
+    """
     if call == "save_checklist" and a.get("mark"):
         return
     if not whose_chat.ours({"session_id": _session(a), "cwd": _folder_here()}):
@@ -1018,14 +1131,22 @@ OFF = "Shabash is off for this agent, so nothing was read or saved. Carry on wit
 
 
 def _on() -> bool:
-    """Shabash is on for the agent this helper is for (flags.hooks_on), as its hooks ask: a chat still open when it was
-    turned off keeps its helper. An entry from before it carried --agent is Codex's or Cursor's: either one on."""
+    """Whether Shabash is on for the agent this helper is for.
+
+    It's asked as its hooks ask (flags.hooks_on): a chat still open when it was turned off keeps its helper.
+
+    An entry from before it carried --agent is Codex's or Cursor's: either one on.
+    """
     return any(flags.hooks_on(a) for a in ((AGENT,) if "--agent" in sys.argv[:-1] else ("codex", "cursor")))
 
 
 def answer(msg: Mapping[str, object]) -> dict[str, object] | None:
-    """The reply to one JSON-RPC message, or None for a notification. params that aren't an object, and arguments
-    that aren't one, read as none (JSON-RPC sends them as objects)."""
+    """Return the reply to one message from the agent, or None for one that wants no reply.
+
+    The messages are JSON-RPC, and one that wants none is a notification.
+
+    Params that aren't an object, and arguments that aren't one, read as none (JSON-RPC sends them as objects).
+    """
     mid, method, params = msg.get("id"), msg.get("method"), ensure_object(msg.get("params"))
     if mid is None:
         return None
@@ -1073,7 +1194,7 @@ def program_main() -> None:
         return  # Shabash was deleted or is in the Trash: do nothing
     os.umask(0o077)
     if _on() and _offered():
-        standards.guide(listindex.ROOT)  # GUIDE, there before an agent reads save_plan's fields
+        standards.write_guide(listindex.ROOT)  # GUIDE, there before an agent reads save_plan's fields
     out: dict[str, object] | None
     for line in sys.stdin:
         if not line.strip():

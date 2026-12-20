@@ -1,6 +1,7 @@
-"""Why Shabash reads anything on this Mac, and each kind of line its read record keeps: one record per reason and one
-per kind, each with every word the app says about it, so the privacy report, the live "Reading ..." line and the
-checks on the record all ask the same record (standards/design.md E32).
+"""Why Shabash reads anything on this Mac, and each kind of line its read record keeps.
+
+One record per reason and one per kind, each with every word the app says about it, so the privacy report, the live
+"Reading ..." line and the checks on the record all ask the same record (standards/design.md E32).
 
   REASONS   reason code -> Reason: the words that finish "Reading <path> for ...", what allows Shabash to read for
             it, and what's special about it (looks for one folder said as one check, the repos' standing watch)
@@ -19,13 +20,16 @@ if TYPE_CHECKING:
 
 
 class Reason:
-    """One reason Shabash reads anything: a code each caller passes (reads.look(path, "git")), and its words."""
+    """One reason Shabash reads anything, and the words the app says about it.
+
+    It's a code each caller passes (reads.record_look(path, "git")), and its words.
+    """
 
     __slots__ = ("words", "allowed", "checked", "standing")
 
     words: str  # what finishes "Reading <path> for ...": the reason as the report and the live line say it
     allowed: str  # the setting or step that lets Shabash read for it, as the report's "Allowed by" says it
-    # a look by name made for one folder, with every path it checked on one line (reads.checked), in words; None:
+    # a look by name made for one folder, with every path it checked on one line (reads.record_checks), in words; None:
     # the kind's own words (Kind.listed)
     checked: str | None
     standing: bool  # shown as the report's one standing line per repo, never a row each time (the repos' watch)
@@ -34,8 +38,13 @@ class Reason:
         self.words, self.allowed, self.checked, self.standing = words, allowed, checked, standing
 
     def allowed_for(self, ticked: bool) -> str:
-        """What allowed it for one path, ticked: whether it's in a folder the person ticked. For a path that isn't, the
-        ticked folders are never named as what allowed it: only the rest of the reason's, or nothing."""
+        """Say what allowed Shabash to read one path for this reason.
+
+        ticked: whether the path is in a folder the person ticked.
+
+        For a path that isn't, the ticked folders are never named as what allowed it: only the rest of the reason's,
+        or nothing.
+        """
         if ticked or not self.allowed.endswith(TICKED):
             return self.allowed
         rest = self.allowed[: -len(TICKED)]
@@ -43,8 +52,12 @@ class Reason:
 
 
 class Kind:
-    """One kind of line the record keeps (look, read, folder, run, gate, list): one per function of reads.py's that
-    makes it. Every field is given, so a new kind can't leave one out."""
+    """One kind of line the read record keeps, and the words the app says about it.
+
+    The kinds are look, read, folder, run, gate and list: one per function of reads.py's that makes it.
+
+    Every field is given, so a new kind can't leave one out.
+    """
 
     __slots__ = ("did", "one", "many", "each", "doing", "where", "said", "listed")
 
@@ -55,7 +68,7 @@ class Kind:
     doing: str  # the live line's words for it: {path} where it is, {program} the program run
     where: str  # added to them when the line has a folder of its own beside the program ("Running git in ~/web")
     said: bool  # a refresh's step says it on its live line as it goes (reads.say_reads); a look by name never is
-    listed: str | None  # what it says instead when the line lists every path it checked by name (reads.checked)
+    listed: str | None  # what it says instead when the line lists every path it checked by name (reads.record_checks)
 
     def __init__(
         self, did: str, counts: tuple[str, str], each: str, doing: str, where: str, said: bool, listed: str | None
@@ -225,8 +238,11 @@ KINDS: dict[ReadKind, Kind] = {
 
 
 def describe_read(kind: ReadKind, why: str | None, program: str | None, listed: bool) -> str:
-    """What a report row says was done: a program run, looks by name for one folder (in its reason's words when it
-    has its own), a folder with its files read, a listing, a file read or looked for."""
+    """Say what a row of the privacy report tells the person was done.
+
+    It's a program run, looks by name for one folder (in its reason's words when it has its own), a folder
+    with its files read, a listing, a file read or looked for.
+    """
     k = KINDS[kind]
     if listed and k.listed:
         r = REASONS.get(why or "")
@@ -234,8 +250,11 @@ def describe_read(kind: ReadKind, why: str | None, program: str | None, listed: 
     return k.did.format(program=program)
 
 
-def doing(kind: ReadKind, has_path: bool, program: str | None) -> str:
-    """The live line's words for a look, read or run, the program filled in and {path} left for the page to show
-    as code: a run says the folder it ran in only when it ran in one."""
+def describe_doing(kind: ReadKind, has_path: bool, program: str | None) -> str:
+    """Write the live line's words for a look, a read or a run.
+
+    The program is filled in and {path} left for the page to show as code: a run says the folder it ran in
+    only when it ran in one.
+    """
     k = KINDS[kind]
     return (k.doing + (k.where if has_path else "")).replace("{program}", program or "")

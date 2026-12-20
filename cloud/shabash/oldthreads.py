@@ -1,11 +1,14 @@
-"""An old thread, one from before the record, read once into the lines that move it into its log (docs/THREAD-RECORD.md
-step 6; its plan's section 3 and P2): its `moved` line, and the `named`, `sized`, `commit` and `pr` lines its log
-lacks. moved_line only reads and returns them; the move at app open writes them (P3).
+"""Move an old task, one from before the record, into its log.
+
+The old thread is read once into the lines that move it (docs/THREAD-RECORD.md step 6; its plan's
+section 3 and P2): its `moved` line, and the `named`, `sized`, `commit` and `pr` lines its log lacks.
+
+moved_line only reads and returns them; move_thread writes them, for every thread at app open (threadmove, P3).
 
 Every file is read through today's own readers: the list by listread.read_file (its steps, the lines under them,
 its header lines) and its dropped steps from the record of steps (kept_steps, below), its `Test:` lines by tests_in and its doc's by
 and_doc_tests, the spec by read_doc, the plan by read_plan and its open boxes by open_parts, the commit stamps by
-commit_asks.stamped and the PR stamps by prmarks.stamps_of. Nothing is linked that an ID doesn't settle:
+commit_asks.list_missed_commit_lines and the PR stamps by prmarks.stamps_of. Nothing is linked that an ID doesn't settle:
 
   an ask      R<n> from its step's `(S<n>)` only when that S-id is on exactly one step (one taken off counted too);
               every other step gets an ID minted after the highest S-id the list, the spec and the plan use, so no
@@ -20,18 +23,20 @@ and task lines in `moved`; `Merged in #` as a `pr` line. The list's lines of no 
 own, a Follow-up line ticked) are kept in `other_lines` word for word, in order, for the thread's notes file alone.
 
 kept_steps keeps the list's record of steps as every read of a list did before the move: the one thing a call can
-write. Nothing but the move reads that record (an unrecorded list's step taken off unticked holds nothing)."""
+write. Nothing but the move reads that record (an unrecorded list's step taken off unticked holds nothing).
+"""
 
 from __future__ import annotations
 
 import datetime, json, os, re
 
-import agents, base, belowfiles, checklist_text, commit_asks, endsteps, kinds, listchecks, listindex, listread, liststeps, own, prmarks, threaddocs, threadfiles, threadid
+import agents, base, belowfiles, checklist_text, commit_asks, endsteps, kinds, levers, listchecks, listindex
+import listread, liststeps, own, prmarks, threaddocs, threadfiles, threadid
 import threadlog, threadrecord
 
 TYPE_CHECKING = False  # true only for a type checker: these imports are for hints
 if TYPE_CHECKING:
-    from typing import Callable, Collection, Iterable, Mapping, Optional
+    from typing import Callable, Iterable, Mapping, Optional
 
     from records_carried import DocPart, DocRead, ListFile, ListStep, PlanRead, StepEntry, TestLine
 
@@ -59,57 +64,58 @@ KNOWN = (
 )
 
 
-def moved_line(path: str, today: Optional[datetime.date] = None, by_thread: Optional[Marks] = None) -> list[Line]:
-    """The lines that move the old thread whose own list is the file at path into its log, in the order they're
-    written: a `named` line when the log has none, a `sized` line when the list has a header line for one and the
-    log has none, the `moved` line, then a `commit` line for each commit stamped for the thread with no line in the
-    log, and a `pr` line for each PR stamped for it with none, or for its `Merged in #` line's. [] for a list that
-    is no one thread's own (none, or two), Shabash's draft, a list outside a company's folder, a thread whose log
-    already holds an `ask` or `moved` line, and a cloud session's own thread (every mark naming it the cloud's).
-    today: the day a step's wait is read against (checklist_text.waits_until). by_thread: every thread's marks
-    (marks_by_thread), read once for a run over many lists."""
-    tid = _thread(path)
+def moved_line(path: str, today: Optional[datetime.date], by_thread: Marks) -> list[Line]:
+    """List the lines that move an old task into its log, in the order they're written.
+
+    The thread's own list is the file at path. The lines are a `named` line when the log's last one
+    doesn't already say its name, a `sized` line when the list has a header line for one and the log has
+    none, the `moved` line, then a `commit` line for each commit stamped for the thread with no line in
+    the log, and a `pr` line for each PR stamped for it with none, or for its `Merged in #` line's.
+
+    [] for a list that is no one thread's own (none, or two), Shabash's draft, a list outside a company's folder, a
+    thread whose log already holds an `ask` or `moved` line, and a cloud session's own thread (every mark naming it
+    the cloud's). today: the day a step's wait is read against (checklist_text.waits_until), None for today.
+    by_thread: the marks of each thread it may be, by ID: every thread's at app open (threadmove.marks_by_thread, read
+    once for a run over many lists), the one thread's in the hook before a tool.
+    """
+    tid = thread_of_list(path)
     c = listread.read_file(path) if tid else None
     if not tid or not c or c["seeded"]:
         return []
-    events = threadlog.read(listindex.DATA, tid)
-    mine = (marks_by_thread() if by_thread is None else by_thread).get(tid, [])
-    if threadlog.typed(events) or (mine and all(m.get("cloud") for m in mine)):
+    events = threadlog.read_events(listindex.DATA, tid)
+    mine = by_thread.get(tid, [])
+    if threadlog.is_typed(events) or (mine and all(m.get("cloud") for m in mine)):
         return []
     c = _with_dropped(c)
     out: list[Line] = [*_named(c, events, mine), *_sized(c, events), _moved(c, today or datetime.date.today())]
-    commits = [{k: v for k, v in e.items() if v is not None} for e in commit_asks.stamped(listindex.DATA, tid, events)]
+    commits = [
+        {k: v for k, v in e.items() if v is not None}
+        for e in commit_asks.list_missed_commit_lines(listindex.DATA, tid, events)
+    ]
     return out + commits + _prs(c, tid, events)
 
 
-def marks_by_thread() -> Marks:
-    """Every chat's marks, by the thread ID each names as it is now (marks.load_all), oldest first. marks is the
-    engine's alone: the hook before a tool, which moves one thread (before_tool._sized_change), gives its own."""
-    import marks
+def thread_of_list(path: str) -> str | None:
+    """Return the task whose own checklist is this file, or None when it's no one task's.
 
-    out: Marks = {}
-    for rows in marks.load_all().values():  # each chat's, oldest first
-        for m in rows:
-            tid = m.get("id")
-            if isinstance(tid, str):
-                out.setdefault(tid, []).append(dict(m))
-    return out
-
-
-def _thread(path: str) -> str | None:
-    """The thread whose own list is the file at path, by the index (listindex.threads_of_file), as its ID is now;
-    None for a list that is no one thread's own, one in a folder that holds no thread's (`_now`, `_jobs`: a name
-    starting with `_`, as listread.by_id skips), or an ID that names no log."""
+    The thread is found by the index (listindex.threads_of_file), and its ID is as it is now. None, too,
+    for a list in a folder that holds no thread's (`_now`, `_jobs`: a name starting with `_`, as
+    listread.by_id skips), or an ID that names no log.
+    """
     company = os.path.relpath(path, listindex.ROOT).split(os.sep, 1)[0]
     tids = set() if company.startswith(("_", ".")) else listindex.threads_of_file(path)
-    tid = threadid.resolve(next(iter(tids))) if len(tids) == 1 else None
-    return tid if threadid.minted(tid) else None
+    tid = threadid.resolve_only_id(tids)
+    return tid if threadid.is_minted(tid) else None
 
 
 def _named(c: ListFile, events: list[threadlog.Event], mine: list[dict[str, object]]) -> list[Line]:
-    """The thread's `named` line, with the name its row shows today: the list's `# ` line (else its last mark's name)
-    and its `Short:` line, with that mark's time and chat, filed for later when that mark was. None when the log's
-    last `named` line already says that name and short name (a step 1 log the hook named as the list still says)."""
+    """Make the log line that gives an old task the name its row shows today.
+
+    It's the thread's `named` line: the list's `# ` line (else its last mark's name) and its `Short:`
+    line, with that mark's time and chat, filed for later when that mark was. [] when the log's last
+    `named` line already says that name and short name (a step 1 log the hook named as the list still
+    says).
+    """
     last = mine[-1] if mine else {}
     title = c["title"] or last.get("task")  # the list's own `# ` line, which its row shows today, before a mark's
     said = [e for e in events if e["kind"] == "named"]
@@ -131,9 +137,12 @@ def _named(c: ListFile, events: list[threadlog.Event], mine: list[dict[str, obje
 
 
 def _sized(c: ListFile, events: list[threadlog.Event]) -> list[Line]:
-    """A `sized` line from the list's header lines (Owner, Repos, Carries on, Company, Files: ignored by git, Route
-    and Scope, as save_task's would keep them) when it has one and the log has none; never its work, which no old
-    list says."""
+    """Make the log line that keeps what the checklist's header lines say, when the log has none.
+
+    It's a `sized` line from Owner, Repos, Carries on, Company, Files: ignored by git, Route and Scope, as
+    save_task's would keep them, and [] when the list has none of them; never its work, which no old list
+    says.
+    """
     if any(e["kind"] == "sized" for e in events):
         return []
     said = {
@@ -150,7 +159,10 @@ def _sized(c: ListFile, events: list[threadlog.Event]) -> list[Line]:
 
 
 def _moved(c: ListFile, today: datetime.date) -> Line:
-    """The `moved` line: section 3's mapping, each field only when it has something."""
+    """Make the log line that holds an old task's whole checklist, spec and plan.
+
+    It's the `moved` line: section 3's mapping, each field only when it has something.
+    """
     p, text = c["path"], c["text"]
     spec, plan = threaddocs.doc_texts(p)
     read_spec, read_plan = threaddocs.read_doc(p), threaddocs.read_plan(p)
@@ -174,50 +186,61 @@ def _moved(c: ListFile, today: datetime.date) -> Line:
         "review": review,
         "follow_up": follow,
         "started": started,
-        "handoff": checklist_text.words(checklist_text.HANDOFF.search(text)),
-        "proof": checklist_text.words(checklist_text.PROOF.search(text)),
+        "handoff": checklist_text.read_matched_words(checklist_text.HANDOFF.search(text)),
+        "proof": checklist_text.read_matched_words(checklist_text.PROOF.search(text)),
         "task": c["task"],
         "doc": doc,
         "plan_open": [{"part": part, "text": t} for part, t in threaddocs.open_parts(spec, plan) or []],
         # with a tried check's box taken off and not agreed: no ask and no question, so nothing to put back as; the
         # rewrite keeps it in the notes (_write), never holding the thread
-        "other_lines": other + [t for t in c["dropped"] if threadlog.tried(t)],
+        "other_lines": other + [t for t in c["dropped"] if threadlog.is_tried_step(t)],
         # the `You:` steps taken off and not agreed, words whole: they can be no ask
-        "dropped_lines": [t for t in c["dropped"] if threadlog.yours(t)],
+        "dropped_lines": [t for t in c["dropped"] if threadlog.is_persons_step(t)],
     }
     return {k: v for k, v in line.items() if v}
 
 
 def _sid(text: str) -> int | None:
-    """The number of the spec id a step's words end with (`(S3)`: 3), as threaddocs.step_said reads it; None for none."""
+    """Return the number of the spec ID a step's words end with, or None when they end with none.
+
+    `(S3)` gives 3, as threaddocs.step_said reads it.
+    """
     m = checklist_text.STEP_ID.search(text.rstrip())
     return int(m.group(1)[1:]) if m else None
 
 
 def _highest(c: ListFile, spec: Optional[DocRead], plan: Optional[PlanRead]) -> int:
-    """The highest S-id the list's steps (those taken off too), its spec's parts and its plan's parts use: minted
-    IDs start after it, so none names a part."""
+    """Return the highest spec ID number the checklist, its spec and its plan use, or 0 for none.
+
+    The S-ids are those of the list's steps (those taken off too), its spec's parts and its plan's parts:
+    minted IDs start after it, so none names a part.
+    """
     parts = (spec["parts"] if spec else []) + (plan["parts"] if plan else [])
     ids = [x["id"] for x in parts] + [s for x in parts for s in x.get("serves", [])]
     said = [_sid(i["text"]) for i in c["items"]] + [_sid(t) for t in c["dropped"]]
-    said += [threadlog.number(i, "S") for i in ids]
+    said += [threadlog.parse_number(i, "S") for i in ids]
     return max([n for n in said if n is not None], default=0)
 
 
 def _steps(
     c: ListFile, highest: int, today: datetime.date
 ) -> tuple[list[threadlog.MovedAsk], list[threadlog.MovedQuestion], dict[str, str], list[str]]:
-    """(the asks, the `You:` steps as questions, {S-id: the ask it settles}, the IDs of the list's steps in the order
-    it had them, a question among the asks: what comes next is read from that order). An ask is each step above In review and
-    Follow-up that isn't the person's or a tried check's box (read as that check), then each step taken off and not
-    agreed (dropped); its ID is R<n> from its one step's `(S<n>)`, else minted after highest, in order. A person's
-    step taken off is no ask and no question: an ask can't be one, and a question can't be taken off; it's kept, words
-    whole, in the `moved` line's dropped_lines (_moved), so it holds the thread as it did."""
+    """Turn a checklist's steps into the asks and questions its log will hold.
+
+    It gives (the asks, the `You:` steps as questions, {S-id: the ask it settles}, the IDs of the list's
+    steps in the order it had them, a question among the asks: what comes next is read from that order).
+
+    An ask is each step above In review and Follow-up that isn't the person's or a tried check's box (read as that
+    check), then each step taken off and not agreed (dropped); its ID is R<n> from its one step's `(S<n>)`, else
+    minted after highest, in order. A person's step taken off is no ask and no question: an ask can't be one, and a
+    question can't be taken off; it's kept, words whole, in the `moved` line's dropped_lines (_moved), so it holds the
+    thread as it did.
+    """
     count: dict[int, int] = {}
     for n in map(_sid, [i["text"] for i in c["items"]] + c["dropped"]):
         if n is not None:
             count[n] = count.get(n, 0) + 1
-    own = endsteps.ending(c)
+    own = endsteps.find_ending_steps(c)
     steps: list[tuple[str, Optional[ListStep], bool]] = [(i["text"], i, j in own) for j, i in enumerate(c["items"])]
     steps += [(t, None, False) for t in c["dropped"]]
     asks: list[threadlog.MovedAsk] = []
@@ -225,8 +248,8 @@ def _steps(
     rids: dict[str, str] = {}
     order: list[str] = []
     for t, item, ending in steps:
-        if threadlog.yours(t) or threadlog.tried(t):
-            if item is not None and threadlog.yours(t):
+        if threadlog.is_persons_step(t) or threadlog.is_tried_step(t):
+            if item is not None and threadlog.is_persons_step(t):
                 questions.append({"id": f"Q{len(questions) + 1}", "text": t, "done": item["done"]})
                 order.append(questions[-1]["id"])
             continue  # one taken off: in dropped_lines
@@ -242,11 +265,15 @@ def _steps(
 
 
 def _ask(rid: str, t: str, item: Optional[ListStep], ending: bool, today: datetime.date) -> threadlog.MovedAsk:
-    """One step as its ask: its words without its spec id, its tick and the lines under it; item None for one taken
-    off. own: Shabash's own step, never the work, as today's readers of the work tell one (endsteps.work_steps: an
-    old list's ending). The first and last steps of an old list ("Standards that apply", standards.is_end) are the
-    work to them, so they stay the work: marked own, a thread untouched for weeks read as waiting on the person or
-    finished."""
+    """Turn one step into its ask: its words without its spec ID, its tick and the lines under it.
+
+    item is None for one taken off.
+
+    own: Shabash's own step, never the work, as today's readers of the work tell one (endsteps.work_steps:
+    an old list's ending). The first and last steps of an old list ("Standards that apply",
+    standards.is_end) are the work to them, so they stay the work: marked own, a thread untouched for
+    weeks read as waiting on the person or finished.
+    """
     ask: threadlog.MovedAsk = {"id": rid, "text": threaddocs.step_said(t) or t, "done": bool(item and item["done"])}
     if item is None:
         ask["dropped"] = True
@@ -271,17 +298,19 @@ def _ask(rid: str, t: str, item: Optional[ListStep], ending: bool, today: dateti
 def _checks(
     p: str, text: str, rids: dict[str, str], plan: Optional[PlanRead]
 ) -> list[tuple[threadlog.MovedCheck, TestLine]]:
-    """The list's `Test:` lines, then its doc's not on it (threaddocs.and_doc_tests), each tied to an ask only through
-    the part it's under: a spec part whose S-id an ask has, or a plan part serving exactly one such S-id. Each with
-    the line it was read from."""
+    """List the checklist's checks, then its doc's that aren't on it, each with the line it was read from.
+
+    They're the list's `Test:` lines and threaddocs.and_doc_tests', each tied to an ask only through the
+    part it's under: a spec part whose S-id an ask has, or a plan part serving exactly one such S-id.
+    """
     serves = {x["id"]: x.get("serves", []) for x in (plan["parts"] if plan else [])}
-    by = {agents.name_agent(a): threadlog.agent(a) for a in kinds.AGENTS}
+    by = {agents.name_agent(a): threadlog.name_agent(a) for a in kinds.AGENTS}
     by[threadlog.YOU] = threadlog.YOU
     out: list[tuple[threadlog.MovedCheck, TestLine]] = []
     for k, t in enumerate(threaddocs.and_doc_tests(p, listchecks.tests_in(text, steps=True)), 1):
         check: threadlog.MovedCheck = {"id": f"C{k}", "text": t["text"], "whose": WHOSE[t["kind"]]}
         part = t.get("part", "")
-        spec = [part] if threadlog.number(part, "S") is not None else serves.get(part, [])
+        spec = [part] if threadlog.parse_number(part, "S") is not None else serves.get(part, [])
         if len(spec) == 1 and spec[0] in rids:
             check["ask"] = rids[spec[0]]
         _tried(check, t, by)
@@ -290,7 +319,11 @@ def _checks(
 
 
 def _tried(check: threadlog.MovedCheck, t: TestLine, by: Mapping[str, str]) -> None:
-    """A check's result, what went wrong, who tried it (by: the name a tried line gives them, to theirs) and its day."""
+    """Copy onto a check how it went when it was tried.
+
+    That's its result, what went wrong, who tried it (by: the name a tried line gives them, to theirs) and
+    its day.
+    """
     if "result" in t:
         check["result"] = t["result"]
     if t.get("problem"):
@@ -302,8 +335,10 @@ def _tried(check: threadlog.MovedCheck, t: TestLine, by: Mapping[str, str]) -> N
 
 
 def _doc(spec: Optional[str], read_spec: Optional[DocRead], plan: Optional[PlanRead]) -> dict[str, object]:
-    """The spec and plan as the drawer reads them (read_doc, read_plan), in the `moved` line's shape; {} with
-    neither."""
+    """Return an old task's spec and plan as its log line keeps them, empty with neither.
+
+    They're as the drawer reads them (read_doc, read_plan), in the `moved` line's shape.
+    """
     doc: dict[str, object] = {
         "spec": [_part(x) for x in (read_spec["parts"] if read_spec else [])],
         "plan": [_part(x) for x in (plan["parts"] if plan else [])],
@@ -317,8 +352,11 @@ def _doc(spec: Optional[str], read_spec: Optional[DocRead], plan: Optional[PlanR
 
 
 def _part(x: DocPart) -> dict[str, object]:
-    """A spec's or plan's part as the `moved` line keeps it: its id (none for a note), its title (none for a heading
-    that says only its id), the spec ids it serves and its lines, a box's with its tick."""
+    """Return one part of a spec or plan as the log line keeps it.
+
+    In the `moved` line that's its id (none for a note), its title (none for a heading that says only its
+    id), the spec ids it serves and its lines, a box's with its tick.
+    """
     out: dict[str, object] = {"lines": [dict(ln) for ln in x["lines"]]}
     if x["id"]:
         out["id"] = x["id"]
@@ -330,11 +368,15 @@ def _part(x: DocPart) -> dict[str, object]:
 
 
 def _lines(c: ListFile) -> tuple[list[threadlog.MovedLine], list[str], list[threadlog.MovedStart], list[str]]:
-    """(In review's steps, Follow-up's lines not ticked in order, those started as their own task by their place,
-    the list's lines of no known kind, word for word). A line is known when today's readers read it: the list's name,
-    a header line (KNOWN), a step and the lines under it that checklist_text.step_line reads, a `Test` line, the Testing,
-    In review and Follow-up headings and their steps. The regions are checklist_text.parse's: In review up to Follow-up,
-    Follow-up to the end."""
+    """Sort out the checklist's lines that aren't its main steps: review, follow-up, started and unknown.
+
+    It gives (In review's steps, Follow-up's lines not ticked in order, those started as their own task by
+    their place, the list's lines of no known kind, word for word).
+
+    A line is known when today's readers read it: the list's name, a header line (KNOWN), a step and the lines under
+    it that checklist_text.step_line reads, a `Test` line, the Testing, In review and Follow-up headings and their
+    steps. The regions are checklist_text.parse_checklist's: In review up to Follow-up, Follow-up to the end.
+    """
     text = c["text"]
     lines = text.splitlines()
     follow = checklist_text.FOLLOW.search(text)
@@ -364,9 +406,12 @@ def _lines(c: ListFile) -> tuple[list[threadlog.MovedLine], list[str], list[thre
 
 
 def _in_order(follow: list[str], started: list[threadlog.MovedStart], said: list[str]) -> list[str]:
-    """Follow-up's lines in the order today's reader gives them (said: checklist_text.parse's, which reads an In review
-    step written below Follow-up before Follow-up's own), the started ones kept at their places; as found when the
-    lines aren't the same ones."""
+    """Put the follow-up lines in the order today's reader gives them.
+
+    That's the order of said (checklist_text.parse_checklist's, which reads an In review step written
+    below Follow-up before Follow-up's own), the started ones kept at their places; as found when the
+    lines aren't the same ones.
+    """
     at = {s["at"] for s in started}
     rest = [x for k, x in enumerate(follow) if k not in at]
     if sorted(rest) != sorted(said):
@@ -376,15 +421,23 @@ def _in_order(follow: list[str], started: list[threadlog.MovedStart], said: list
 
 
 def _title_line(lines: list[str]) -> int | None:
-    """Which line is the list's name, as checklist_text.title_of reads it: its first `# ` line, else its first line."""
+    """Return which line holds the checklist's name, or None when none does.
+
+    It's read as checklist_text.title_of reads it: its first `# ` line, else its first line.
+    """
     heads = [k for k, x in enumerate(lines) if x.strip().startswith("# ")]
     k = next(iter(heads or [k for k, x in enumerate(lines) if x.strip()]), None)
     return k if k is not None and checklist_text.title_of(lines[k]) is not None else None
 
 
 def _known(line: str) -> bool:
-    """A line today's reader reads on its own: a header line the record keeps or a `Test` line (KNOWN), the task's,
-    the Testing heading or Shabash's draft mark. A `Test` line indented under its step is read too (tests_in)."""
+    """Whether today's reader reads a checklist line on its own.
+
+    That's a header line the record keeps or a `Test` line (KNOWN), the task's, the Testing heading or
+    Shabash's draft mark.
+
+    A `Test` line indented under its step is read too (tests_in).
+    """
     s = line.rstrip()
     return (
         any(r.match(s) for r in KNOWN)
@@ -395,15 +448,22 @@ def _known(line: str) -> bool:
 
 
 def _under(line: str) -> bool:
-    """A line under a step that checklist_text.step_line reads: its kind and result, or its Now, Why or Cause."""
+    """Whether a line under a step is one that today's reader takes as the step's.
+
+    checklist_text.step_line reads its kind and result, or its Now, Why or Cause.
+    """
     probe: ListStep = {"text": "", "done": False}
     checklist_text.step_line(probe, line)
     return len(probe) > 2
 
 
 def _follow(lines: list[str]) -> tuple[list[str], list[threadlog.MovedStart], list[str]]:
-    """(Follow-up's lines not ticked, in order: those checklist_text.parse lists, and those started as their own task;
-    each started one by its place, with the branch it went to; its other lines)."""
+    """Sort the follow-up section into its open lines, the ones started as tasks, and the rest.
+
+    It gives (Follow-up's lines not ticked, in order: those checklist_text.parse_checklist lists, and
+    those started as their own task; each started one by its place, with the branch it went to; its other
+    lines).
+    """
     follow: list[str] = []
     started: list[threadlog.MovedStart] = []
     other: list[str] = []
@@ -422,8 +482,11 @@ def _follow(lines: list[str]) -> tuple[list[str], list[threadlog.MovedStart], li
 
 
 def _prs(c: ListFile, tid: str, events: list[threadlog.Event]) -> list[Line]:
-    """A `pr` line for each PR stamped for the thread whose number has no line in its log, as its stamp says it,
-    then one for the PR its `Merged in #` line names when nothing else did."""
+    """Make a log line for each of the task's PRs that its log doesn't have yet.
+
+    There's a `pr` line for each PR stamped for the thread whose number has no line in its log, as its
+    stamp says it, then one for the PR its `Merged in #` line names when nothing else did.
+    """
     have = {e.get("number") for e in events if e["kind"] == "pr"}
     out: list[Line] = []
     for m in prmarks.stamps_of(tid, listindex.DATA):
@@ -446,102 +509,44 @@ def _prs(c: ListFile, tid: str, events: list[threadlog.Event]) -> list[Line]:
 
 # ---------- the move at app open (P3) ----------
 
-MOVE_FILE = "thread-move.json"  # the data folder's: {"done": true} once a pass moved nothing; "checked" once rechecked
-PASSES_MAX = 3  # a pass moves what an old hook made while the one before ran; the last finds nothing to move
-
-
-def move_old_threads(today: Optional[datetime.date] = None) -> dict[str, object] | None:
-    """The move, once per Mac, at app open before anything reads a list (server.py, after migrate_ids): every old
-    thread's lines written to its log (move), skipping one whose log holds a `moved` or `ask` line, so a move stopped
-    after any thread starts again at the next. Before a pass moves anything, one backup of every file it may change
-    (backup). Passes repeat until one moves nothing with nothing failed; then MOVE_FILE says done and later opens do
-    no work. A thread that can't be read or written is said in errors.log and left for the next open. -> {"moved",
-    "failed", "backups"}, or None when it ran before."""
-    if _state().get("done"):
-        return None
-    # skip: no lines to move this run (a cloud session's, a draft), or moved by an earlier pass
-    by_thread, skip = marks_by_thread(), set[str]()
-    moved, failed, backups = 0, 0, list[str]()
-    for _ in range(PASSES_MAX):
-        todo = _old(skip)
-        if not todo:
-            break
-        backups.append(backup(todo))
-        n = failed = 0
-        for p, tid in todo:
-            try:
-                n += int(move(p, tid, by_thread, today))
-                skip.add(tid)  # moved, or nothing to move: a later pass looks only at threads an old hook made since
-            except (OSError, ValueError):
-                failed += 1
-                base.log_failure(f"oldthreads.move {p}")
-        moved += n
-        if not n:
-            break
-    else:
-        failed = 1  # still moving at the last pass: the next open goes on
-    if not failed:
-        _save_state({**_state(), "done": True, "at": base.format_local_time()})
-    return {"moved": moved, "failed": failed, "backups": backups}
-
-
-def _old(skip: Collection[str] = ()) -> list[tuple[str, str]]:
-    """(each list, its thread) of every old thread not in skip: a list one thread's own whose log holds no `moved` or
-    `ask` line."""
-    lines = (threadlog.MOVED_LINE, threadlog.ASK_LINE)
-    return [
-        (p, tid)
-        for p, tid in _lists()
-        if tid not in skip and not any(threadlog.holds(listindex.DATA, tid, b) for b in lines)
-    ]
-
-
-def _lists() -> list[tuple[str, str]]:
-    """(each list, its thread) of every list one thread's own (_thread), in each company's folder (never `_now`,
-    `_jobs`: a name starting with `_`)."""
-    root = listindex.ROOT
-    companies = sorted(c for c in own.listdir(root) if not c.startswith(("_", "."))) if own.isdir(root) else []
-    out = [(p, _thread(p)) for company in companies for p in listindex.lists_of(company)]
-    return [(p, tid) for p, tid in out if tid]
-
 
 def _sides(p: str) -> list[str]:
     """The files the move writes for the open list at p: it, its spec, its plan and its notes."""
     return [p, *threaddocs.doc_paths(p), threaddocs.notes_path(p)]
 
 
-def backup(todo: list[tuple[str, str]]) -> str:
-    """One archive, only the person can read (migrate_ids.backup), of every file the move may change for these
-    threads, as it is: each open list's files (_sides), each log and the record of steps (steps_root).
-    -> its path."""
-    import migrate_ids
-
-    steps = [os.path.join(top, n) for top, _, files in own.walk(steps_root()) for n in files]
-    logs = [threadlog.path(listindex.DATA, tid) or "" for _, tid in todo]
-    files = [x for p, _ in todo if _open_list(p) for x in _sides(p)] + logs + steps
-    return migrate_ids.backup(listindex.DATA, [x for x in files if x], "thread-move")
-
-
 def _open_list(p: str) -> bool:
     return (os.sep + "done" + os.sep) not in p  # a list put away in done/ is never written
 
 
-def move(p: str, tid: str, by_thread: Marks, today: Optional[datetime.date] = None) -> bool:
-    """One old thread into its log, under its list's lock and its log's: its lines (moved_line) in one append_all,
-    and, for an open list, its list, spec and plan written from the record and its list's lines of no known kind
-    added to its notes, the `moved` line carrying the list's identity as written (ident). Whether it wrote. A file
-    written and then not kept by the log (a full disk) is put back as it was. Raises OSError, ValueError."""
+def written_by_move(p: str) -> list[str]:
+    """List the files that moving a checklist may write.
+
+    They're an open list's own files (_sides), none for one in done/.
+    """
+    return _sides(p) if _open_list(p) else []
+
+
+def move_thread(p: str, tid: str, by_thread: Marks, today: Optional[datetime.date] = None) -> bool:
+    """Move one old task into its log, and say whether anything was written.
+
+    It works under its list's lock and its log's: its lines (moved_line) in one append_all, and, for an
+    open list, its list, spec and plan written from the record and its list's lines of no known kind added
+    to its notes, the `moved` line carrying the list's identity as written (ident).
+
+    A file written and then not kept by the log (a full disk) is put back as it was. Raises OSError, ValueError.
+    """
 
     def make(log: int) -> list[Line]:
-        if threadlog.typed(threadlog.events(log)):
+        if threadlog.is_typed(threadlog.read_open_events(log)):
             return []  # moved, or typed, while this one waited
         lines = moved_line(p, today, by_thread)
         if lines and _open_list(p):
             _write(p, log, lines, was)
         return lines
 
-    with listindex.held(_company(p)):
-        was = {x: _text(x) for x in _sides(p)} if _open_list(p) else {}
+    with listindex.make_company_lock(_company(p)):
+        was = {x: _text(x) for x in written_by_move(p)}
         try:
             return bool(threadlog.append_all(listindex.DATA, tid, make, new=True))
         except BaseException:
@@ -549,32 +554,26 @@ def move(p: str, tid: str, by_thread: Marks, today: Optional[datetime.date] = No
             raise
 
 
-def recheck(today: Optional[datetime.date] = None) -> int:
-    """Once, after the new hooks are in (server.py's refresh_hooks): each moved open thread whose list an agent or an
-    older build's hook changed between the move and then (its identity isn't the `moved` line's, and its text isn't
-    what the record writes now) moved again from the list as it is, keeping the checks and doc the last `moved` line
-    read, which only the list's edit could have changed. The newer `moved` line is the one fold starts from. After it,
-    every change to those files is Shabash's own. -> how many were moved again."""
-    if _state().get("checked"):
+def move_again(p: str, tid: str, today: Optional[datetime.date]) -> int:
+    """Move an open task into its log again when its checklist changed after the first move.
+
+    The moved thread's list is at p. It's moved again (threadmove.recheck_moved_lists, once after the new
+    hooks are in) when an agent or an older build's hook changed its list between the move and then (its
+    identity isn't the `moved` line's, and its text isn't what the record writes now): from the list as it
+    is, keeping the checks and doc the last `moved` line read, which only the list's edit could have
+    changed.
+
+    The newer `moved` line is the one fold starts from. -> 1 when it moved again, else 0. Raises OSError, ValueError.
+    """
+    if not _open_list(p) or not threadlog.has_field(listindex.DATA, tid, threadlog.MOVED_LINE):
         return 0
-    again = 0
-    for p, tid in _lists():
-        try:
-            if _open_list(p) and threadlog.holds(listindex.DATA, tid, threadlog.MOVED_LINE):
-                again += _again(p, tid, today)
-        except (OSError, ValueError):
-            base.log_failure(f"oldthreads.recheck {p}")
-    _save_state({**_state(), "checked": True})
-    return again
 
-
-def _again(p: str, tid: str, today: Optional[datetime.date]) -> int:
     def make(log: int) -> Line | None:
-        events = threadlog.events(log)
-        last = [e for e in events if threadlog.moved(e)][-1:]
-        if not last or last[0].get("ident") == _ident(own.stat(p)):
+        events = threadlog.read_open_events(log)
+        last = [e for e in events if threadlog.is_moved(e)][-1:]
+        if not last or last[0].get("ident") == _ident(own.read_stat(p)):
             return None
-        if _text(p) == threadfiles.render(threadrecord.fold(events))[0]:
+        if _text(p) == threadfiles.render_files(threadrecord.fold_events(events))[0]:
             return None  # Shabash's own write since: the record's list as it is
         c = listread.read_text(p)
         if not c:
@@ -588,7 +587,7 @@ def _again(p: str, tid: str, today: Optional[datetime.date]) -> int:
         _write(p, log, lines, was)
         return lines[0]
 
-    with listindex.held(_company(p)):
+    with listindex.make_company_lock(_company(p)):
         was = {x: _text(x) for x in _sides(p)}
         try:
             return int(threadlog.append_made(listindex.DATA, tid, make) is not None)
@@ -598,13 +597,18 @@ def _again(p: str, tid: str, today: Optional[datetime.date]) -> int:
 
 
 def _write(p: str, log: int, lines: list[Line], was: dict[str, Optional[str]]) -> None:
-    """The open list at p's files written from the record its log will hold once these lines are added (numbered
-    after its last line, as append_all numbers them, and read as the log reads them), each only where its text
-    differs; every line of the old list, spec and plan the new ones don't hold added to the notes file (_dropped); and
-    the list's identity as written set on the `moved` line."""
-    last = max((n for r in threadlog.records(log) if isinstance(n := r.get("n"), int)), default=0)
+    """Write an open checklist's files from the record its log is about to hold.
+
+    The record is the log with these lines added (numbered after its last line, as append_all numbers
+    them, and read as the log reads them). Each of the files of the list at p is written only where its
+    text differs; every line of the old list, spec and plan the new ones don't hold is added to the notes
+    file (_dropped); and the list's identity as written is set on the `moved` line.
+    """
+    last = max((n for r in threadlog.read_open_records(log) if isinstance(n := r.get("n"), int)), default=0)
     now = json.loads(json.dumps([{"n": last + k, "at": base.format_local_time(), **e} for k, e in enumerate(lines, 1)]))
-    texts: list[Optional[str]] = list(threadfiles.render(threadrecord.fold([*threadlog.events(log), *now])))
+    texts: list[Optional[str]] = list(
+        threadfiles.render_files(threadrecord.fold_events([*threadlog.read_open_events(log), *now]))
+    )
     notes = _dropped([(x, was[x], t) for x, t in zip(_sides(p), texts)])
     # the moved line's other lines no file held (a tried check's box taken off the list), whole, in order
     moved = next(e for e in lines if e.get("kind") == "moved")
@@ -622,22 +626,25 @@ def _write(p: str, log: int, lines: list[Line], was: dict[str, Optional[str]]) -
         if text is not None and text != was[x]:
             # a file rewritten keeps the time it last changed: the move isn't work, so a thread untouched for weeks
             # still reads as untouched (its row's age is its list's time)
-            at = own.stat(x).st_mtime_ns if was[x] is not None else None
+            at = own.read_stat(x).st_mtime_ns if was[x] is not None else None
             belowfiles.replace_below(listindex.ROOT, x, text)
             if at is not None:
                 os.utime(x, ns=(at, at))
     i = next(k for k, e in enumerate(lines) if e.get("kind") == "moved")
-    lines[i] = {**lines[i], "ident": _ident(own.stat(p))}
+    lines[i] = {**lines[i], "ident": _ident(own.read_stat(p))}
 
 
 FROM = ("list", "spec", "plan")  # the notes' heading for the lines each file had that its rewrite doesn't (_dropped)
 
 
 def _dropped(files: list[tuple[str, Optional[str], Optional[str]]]) -> str:
-    """The notes' text for every line the old list, spec and plan had (files: each path, its text before, its text
-    now, None where it isn't rewritten) that none of the files holds now: whole and in order, under one heading for
-    the file it came from, so nothing the person could open is lost. A line written back is one: a step by its words
-    and tick whatever its spec id (_kept_as), a check or a header line as it was. "" for none."""
+    """Write the notes' text for every old line that none of the new files holds, or "" for none.
+
+    The lines are the old list's, spec's and plan's (files: each path, its text before, its text now, None
+    where it isn't rewritten): whole and in order, under one heading for the file each came from, so
+    nothing the person could open is lost. A line written back is one the files hold: a step by its words
+    and tick whatever its spec id (_kept_as), a check or a header line as it was.
+    """
     now = {_kept_as(ln) for _, old, new in files for ln in (new if new is not None else old or "").splitlines()}
     out: list[str] = []
     for name, (_, old, new) in zip(FROM, files):
@@ -647,8 +654,11 @@ def _dropped(files: list[tuple[str, Optional[str], Optional[str]]]) -> str:
 
 
 def _kept_as(line: str) -> str:
-    """A line as the files written from the record would say it again: a step its tick and words without its spec id
-    (one minted at the move gains one), any other line stripped."""
+    """Return a line as the new files would say it again, so old and new lines can be compared.
+
+    In the files written from the record, a step is its tick and words without its spec id (one minted at
+    the move gains one), any other line stripped.
+    """
     m = checklist_text.ITEM.match(line)
     return f"[{m.group(1)}] {threaddocs.step_said(m.group(2))}" if m else line.strip()
 
@@ -679,28 +689,6 @@ def _company(p: str) -> str:
     return os.path.relpath(p, listindex.ROOT).split(os.sep, 1)[0]
 
 
-def _state() -> dict[str, object]:
-    """MOVE_FILE as saved; {} for none, or one that can't be read, which is said in errors.log: the move then runs, and
-    skips every thread it moved by its log."""
-    try:
-        with own.open_text(os.path.join(listindex.DATA, MOVE_FILE)) as fh:
-            d = json.load(fh)
-        if not isinstance(d, dict):
-            raise ValueError(f"{MOVE_FILE} holds no object")
-        return d
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        base.log_failure(f"oldthreads: {MOVE_FILE}")
-        return {}
-
-
-def _save_state(d: dict[str, object]) -> None:
-    import filewrites
-
-    filewrites.write_atomic(os.path.join(listindex.DATA, MOVE_FILE), json.dumps(d, indent=1, sort_keys=True))
-
-
 # ---------- the record of steps: what an old list lost unticked ----------
 
 
@@ -715,14 +703,21 @@ def _follow_items(text: str, marks: str) -> list[str]:
 
 
 def _started(text: str) -> list[str]:
-    """The follow-ups already started as their own task ("- [>] Docs → `branch`"), by their words: still the list's."""
+    """List the follow-ups already started as their own task, by their words.
+
+    Each is written "- [>] Docs → `branch`", and is still the list's.
+    """
     return [re.sub(r"(?:(?<!\s)|(?!\s))\s*→.*$", "", t) for t in _follow_items(text, ">")]
 
 
 def _with_dropped(c: ListFile) -> ListFile:
-    """c, an old thread's list read from its text, with the steps taken off it unticked that the person hasn't agreed
-    to drop (kept_steps), counted in its total, as every read of it gave them before the move. A step moved under
-    Follow-up or In review is still the list's, read word for word there, never as dropped."""
+    """Add to an old checklist the steps taken off it unticked that the person hasn't agreed to drop.
+
+    c is an old thread's list read from its text. The steps (kept_steps) are counted in its total, as
+    every read of it gave them before the move.
+
+    A step moved under Follow-up or In review is still the list's, read word for word there, never as dropped.
+    """
     if c.get("recorded") or c["archived"]:
         return c
     text = c["text"]
@@ -737,9 +732,11 @@ def _with_dropped(c: ListFile) -> ListFile:
 
 
 def steps_root() -> str:
-    """Where every step each company's lists ever had is kept (kept_steps): beside the checklists folder, never in it,
-    since Claude may edit that folder, so a list made shorter there can't take its old steps, or the person's say on
-    them, with it."""
+    """Return the folder that keeps every step each company's checklists ever had.
+
+    kept_steps keeps them there: beside the checklists folder, never in it, since Claude may edit that
+    folder, so a list made shorter there can't take its old steps, or the person's say on them, with it.
+    """
     return os.path.join(os.path.dirname(listindex.ROOT), "steps")
 
 
@@ -748,8 +745,11 @@ _LEDGERS_MAX = 64  # companies, as _INDEXES
 
 
 def _ledger_at(p: str) -> tuple[str, str, str] | None:
-    """(the company's folder name, its record of steps, the list's name in it) for a company's open list at p; None
-    for anything else (the task mailbox, a job, a list put away)."""
+    """Return where a company's open checklist has its record of steps, or None for anything else.
+
+    It's (the company's folder name, its record of steps, the list's name in it) for the list at p.
+    Anything else is the task mailbox, a job, or a list put away.
+    """
     names = belowfiles.names_below(listindex.ROOT, p)
     if not names or len(names) < 2 or names[0].startswith(("_", ".")) or names[1] == "done":
         return None
@@ -757,12 +757,17 @@ def _ledger_at(p: str) -> tuple[str, str, str] | None:
 
 
 def _ledger(lp: str, copy: bool = True) -> dict[str, object]:
-    """A company's record of steps ({list: {"steps": [[text, ticked when last seen]], "gone": [taken off unticked],
-    "agreed": [gone, and the person said drop it], "parked": [[a Follow-up or In review line steps moved to, ticked
-    when last seen]], "seen": [the Follow-up and In review lines at the last read]}}), a fresh dict
-    the caller may change; {} when there's none or it doesn't parse. Parsed again only when the file changed.
-    copy=False hands back the kept dict itself, for a reader that never changes it: copying the whole record for
-    each list read would be a large part of building Work, once per list."""
+    """Read a company's record of every step its checklists had, empty when there's none.
+
+    It's {list: {"steps": [[text, ticked when last seen]], "gone": [taken off unticked], "agreed": [gone,
+    and the person said drop it], "parked": [[a Follow-up or In review line steps moved to, ticked when
+    last seen]], "seen": [the Follow-up and In review lines at the last read], "told": [the steps an older
+    build told the agent to take off, so they hold nothing]}}, a fresh dict the caller may change; {}, too, when
+    it doesn't parse.
+
+    Parsed again only when the file changed. copy=False hands back the kept dict itself, for a reader that never
+    changes it: copying the whole record for each list read would be a large part of building Work, once per list.
+    """
     try:
         text, st = belowfiles.read_below(steps_root(), lp)
     except OSError:
@@ -806,15 +811,17 @@ def _entry(d: dict[str, object], name: str) -> StepEntry:
 
 
 def _save_entry(p: str, change: Callable[[StepEntry], None]) -> None:
-    """Changes one list's record (change(entry) edits it in place) under the record's lock, read fresh inside it, so
-    the person's say on a step is never lost to a write made at the same moment. A record that can't be written (a
-    link, a full disk) raises its OSError to the caller, who says so or knows why it can do without (kept_steps,
-    archive, rewrite_end)."""
+    """Change one checklist's record of steps and save it.
+
+    change(entry) edits it in place under the record's lock, read fresh inside it, so the person's say on
+    a step is never lost to a write made at the same moment. A record that can't be written (a link, a
+    full disk) raises its OSError to the caller, who knows why it can do without (kept_steps).
+    """
     at = _ledger_at(p)
     if not at:
         return
     co, lp, name = at
-    with listindex.held(co, steps_root()):
+    with listindex.make_company_lock(co, steps_root()):
         d = _ledger(lp)
         e = _entry(d, name)
         change(e)
@@ -828,15 +835,19 @@ def _save_entry(p: str, change: Callable[[StepEntry], None]) -> None:
 
 
 def _stems(t: object) -> set[str]:
-    """A step's words cut to their stems ("Added" and "add", "users" and "user"), without glue words: how a step
-    reworded is still known."""
+    """Return a step's words cut to their stems, so a reworded step is still known.
+
+    "Added" and "add" are one, "users" and "user" too, and glue words are left out.
+    """
     return {re.sub(r"(ing|ed|es|s)$", "", w) if len(w) > 4 else w for w in liststeps.step_words(t)}
 
 
 def _alike(old: str, new: str) -> float:
-    """How surely new is old reworded: the share of the shorter one's stems the other has (1.0 for the same words),
-    0 below the bar (levers.STEP_ALIKE_PERCENT_MIN)."""
-    import levers
+    """Score how surely one step is another reworded, from 0 to 1.
+
+    The score is the share of the shorter one's stems the other has (1.0 for the same words), 0 below the
+    bar (levers.STEP_ALIKE_PERCENT_MIN).
+    """
 
     a, b = _stems(old), _stems(new)
     if not a or not b:
@@ -846,8 +857,12 @@ def _alike(old: str, new: str) -> float:
 
 
 def _pairs(old: list[str], now: list[str]) -> dict[int, int]:
-    """{old step: the step it is now}, each one at most once: the same words first, then the surest rewordings. Two old
-    steps never become one, so a step gone is never counted twice."""
+    """Match each old step to the step it is now, each one at most once.
+
+    It's {old step: the step it is now}, by position: the same words first, then the surest rewordings.
+
+    Two old steps never become one, so a step gone is never counted twice.
+    """
     out: dict[int, int] = {}
     used: set[int] = set()
     plain = [base.make_plain_line(x).lower() for x in now]

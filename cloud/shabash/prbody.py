@@ -1,14 +1,20 @@
-"""One layout for every PR Shabash asks an agent to open: by a job (loop.py) and by /pr (thread_cmd.py)
-`## Before you merge` comes first everywhere, so nobody merges
-past a migration or a sign-off; the receipt lifts it and leads the PR with its own block (receipt.claude_says_left).
+"""The one layout for every pull request Shabash asks an agent to open.
+
+/pr asks for it (prompt_note.py finds the repo's own, thread_cmd.py writes the prompt). `## Before you merge`
+comes first everywhere, so nobody merges past a migration or a sign-off; the receipt lifts it and leads the PR
+with its own block (receipt.claude_says_left).
 
   FORMAT, TEMPLATES       where a repo keeps its own: the team's format (.shabash/pr.md, words on how to write it), else
                           its PR template (headings to fill), each by its path
-  find(root, why)         the one the repo has, {"path", "kind"} ("format" or "template"), or None
-  write_pr_prompt(found)  what Claude is asked for the description, for a job and for /pr
-  text(root, found)       the template's own words, for Done's draft, which has no Claude to fill it: /pr fills it later
+  find_pr_guide(root, why)
+                          the one the repo has, {"path", "kind"} ("format" or "template"), or None
+  write_pr_prompt(found)  what Claude is asked for the description, for /pr
+  read_template_text(root, found, why)
+                          the template's own words, for Done's draft, which has no Claude to fill it: /pr fills it
+                          later
 
-Standard library and reads only: the hooks carry a copy (mac/build.sh)."""
+Standard library and reads only: the hooks carry a copy (mac/build.sh).
+"""
 
 from __future__ import annotations
 
@@ -44,12 +50,18 @@ LAYOUT = (
 
 
 def _there(path: str, why: str) -> bool:
-    """Whether the repo has it, and it isn't the person's own with Claude Code history off (flags.held)."""
-    return not flags.held(path) and reads.exists(path, why)
+    """Whether the repo has a file that Shabash may look for.
+
+    It may not when the file is the person's own with Claude Code history off (flags.is_path_held).
+    """
+    return not flags.is_path_held(path) and reads.is_path_there(path, why)
 
 
-def find(root: str | None, why: str) -> PrGuide | None:
-    """The team's format or PR template in the repo at root, {"path": its path in the repo, "kind"}; None for none."""
+def find_pr_guide(root: str | None, why: str) -> PrGuide | None:
+    """Find the team's format or template for pull requests in a repo, or None when it has neither.
+
+    It's the one in the repo at root, the format first: {"path": its path in the repo, "kind"}.
+    """
     if not root:
         return None
     if _there(os.path.join(root, FORMAT), why):
@@ -65,10 +77,13 @@ DOES, TESTING, DECISIONS, RISKS = "## What this does", "## Testing", "## Decisio
 
 
 def write_pr_prompt(found: PrGuide | None, written: str | None = None, reviewed: bool = False) -> str:
-    """What Claude is asked for the PR's description: the team's format or template when the repo has one, with
-    `## Before you merge` above it; else, for a recorded thread, the file Shabash wrote it in from the thread's record
-    (written, threadpr.write_pr), which Claude adds only what the record can't know to: the reviewer's
-    `## Review` part, when reviewed, and a step for after the merge; else Shabash's layout."""
+    """Write what the agent is asked for a pull request's description.
+
+    It's the team's format or template when the repo has one, with `## Before you merge` above it; else, for a
+    recorded thread, the file Shabash wrote it in from the thread's record (written, threadpr.write_pr), which
+    Claude adds only what the record can't know to: the reviewer's `## Review` part, when reviewed, and a step for
+    after the merge; else Shabash's layout.
+    """
     if written and not found:
         review = "the reviewer's `## Review` part at its end, and " if reviewed else ""
         return (
@@ -96,8 +111,12 @@ def write_pr_prompt(found: PrGuide | None, written: str | None = None, reviewed:
     )
 
 
-def text(root: str, found: PrGuide | None, why: str) -> str | None:
-    """The template's own words for Done's draft (a template only: a format is words on how to write, for Claude)."""
+def read_template_text(root: str, found: PrGuide | None, why: str) -> str | None:
+    """Return the words of a repo's pull request template, or None when it has none to use.
+
+    They're for Done's draft (a template only: a format is words on how to write, for Claude). None too when the
+    template is a link or empty.
+    """
     if not found or found["kind"] != "template":
         return None
     at = reads.at(os.path.join(root, found["path"]), why)

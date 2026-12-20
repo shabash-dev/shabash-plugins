@@ -1,27 +1,30 @@
-"""Whose edit each change to a tidied file was, so Undo never writes over the person's own. The copies
-of the files are tidycopies.py's, made before the Tidy up chat opens. This is what that chat's hooks keep beside them:
-the state of each copied file as each of the chat's steps starts and ends.
+"""Keep whose edit each change to a tidied file was, so Undo never writes over the person's own.
 
-  before(tidy, step, paths)        a step of the chat that can change files is about to run: a file that isn't as it was
-                                   last seen was changed by someone else
-  after(tidy, step, paths, wrote)  the step ended. A file it names was changed by the chat alone when the step's own
-                                   result shows the edit began from what was last seen and ended in what's there now;
-                                   a file gone after a shell step was too, and its other changes can't be told
-  turn(tidy)                       the turn ended, the person's next message came or the chat closed: nothing of the
-                                   chat's is running
-  judge(state, f, now)             what Undo may do with a file now (READY, ASK, NO), or None for nothing to undo
+The copies of the files are tidycopies.py's, made before the Tidy up chat opens. This is what that chat's hooks keep
+beside them: the state of each copied file as each of the chat's steps starts and ends.
 
-A file is compared by a hash of its bytes. `yours` and `unsure` stay on a file until it is again what was copied.
-Each copy is a folder only the person can read, ~/.shabash/tidy-copies/<id>, with manifest.json (written once, by
-tidycopies.make), the copies, and state.json, changed under a lock, where tidycopies.undo also keeps which files an Undo
-took text out of. Files are opened only while the person's Look is on, in a folder still ticked or for an agent still
-ticked (allowed). Standard library, base, flags, levers, own and
-reads only: the hooks carry a copy (mac/build.sh).
+  record_before_step(tidy, step, paths)        a step of the chat that can change files is about to run: a file that
+                                               isn't as it was last seen was changed by someone else
+  record_after_step(tidy, step, paths, wrote)  the step ended. A file it names was changed by the chat alone when the
+                                               step's own result shows the edit began from what was last seen and ended
+                                               in what's there now; a file gone after a shell step was too, and its
+                                               other changes can't be told
+  record_turn_end(tidy)                        the turn ended, the person's next message came or the chat closed:
+                                               nothing of the chat's is running
+  judge_undo(state, f, now)                    what Undo may do with a file now (READY, ASK, NO), or None for nothing to
+                                               undo
+
+A file is compared by a hash of its bytes. `yours` and `unsure` stay on a file until it is again what was copied. Each
+copy is a folder only the person can read, ~/.shabash/tidy-copies/<id>, with manifest.json (written once, by
+tidycopies.make_copies), the copies, and state.json, changed under a lock, where tidycopies.undo_tidy also keeps which
+files an Undo took text out of. Files are opened only while the person's Look is on, in a folder still ticked or for
+an agent still ticked (is_allowed). Standard library, base, flags, levers, own and reads only: the hooks carry a copy
+(mac/build.sh).
 """
 
 from __future__ import annotations
 
-import os, stat
+import hashlib, json, os, stat
 
 import base, flags, levers, own, reads
 
@@ -90,36 +93,43 @@ NOT_A_FILE, LOCKED = "not a file", "locked"
 UNSEEN = (NOT_A_FILE, LOCKED)
 
 
-def folder() -> str:
-    return os.path.join(flags.home(), "tidy-copies")
+def find_copies_folder() -> str:
+    return os.path.join(flags.find_data_home(), "tidy-copies")
 
 
 def find_tidy_folder(tidy: str) -> Optional[str]:
-    """A tidy's folder by its ID; None for an ID Shabash never makes, so none can name a path outside the copies."""
-    return os.path.join(folder(), tidy) if tidy and all(c in "0123456789-" for c in tidy) else None
+    """Return the folder a tidy is kept in by its ID, or None for an ID Shabash never makes.
+
+    So none can name a path outside the copies.
+    """
+    return os.path.join(find_copies_folder(), tidy) if tidy and all(c in "0123456789-" for c in tidy) else None
 
 
-def allowed(of: str) -> bool:
+def is_allowed(of: str) -> bool:
     """Whether the files of a ticked folder, or of an agent, may be opened now."""
-    consent = (flags.settings() or {}).get("consent")  # no settings: nothing agreed to
+    consent = (flags.read_settings() or {}).get("consent")  # no settings: nothing agreed to
     if not (isinstance(consent, dict) and consent.get("rules") is True):
         return False
-    return flags.ticked(of, WHY) if os.path.isabs(of) else of in flags.picked_agents()
+    return flags.is_folder_ticked(of, WHY) if os.path.isabs(of) else of in flags.picked_agents()
 
 
-def hashed(data: bytes) -> str:
-    import hashlib
+def hash_bytes(data: bytes) -> str:
 
     return hashlib.sha256(data).hexdigest()
 
 
-def look(path: str) -> Tuple[Optional[str], bytes]:
-    """A file's hash now and the bytes it's of, from one read; None and none when it isn't there, which a file in a
-    folder that can't be opened never is (LOCKED). Never opened through a link, its own or a folder's."""
+def read_file_now(path: str) -> Tuple[Optional[str], bytes]:
+    """Read a file once and return its hash and its bytes.
+
+    The hash is None, with no bytes, when the file isn't there, which a file in a folder that can't be opened never is
+    (LOCKED).
+
+    Never opened through a link, its own or a folder's.
+    """
     if os.path.realpath(path) != path:
         return NOT_A_FILE, b""
     try:
-        if not stat.S_ISREG(reads.lstat(path, WHY).st_mode):
+        if not stat.S_ISREG(reads.read_link_stat(path, WHY).st_mode):
             return NOT_A_FILE, b""
         with reads.open_bytes(path, WHY) as fh:
             data = fh.read()
@@ -127,12 +137,14 @@ def look(path: str) -> Tuple[Optional[str], bytes]:
         return None, b""
     except OSError:  # locked, or macOS refuses it
         return LOCKED, b""
-    return hashed(data), data
+    return hash_bytes(data), data
 
 
-def copied(tidy: str, f: Kept) -> Optional[bytes]:
-    """What a file held when it was copied; none for one that wasn't there. None: the copy is gone, or isn't as it was
-    kept."""
+def read_copy(tidy: str, f: Kept) -> Optional[bytes]:
+    """Return what a file held when it was copied, or None when the copy is gone or changed.
+
+    Changed means it isn't as it was kept. No bytes for a file that wasn't there.
+    """
     d = find_tidy_folder(tidy)
     if d is None or f["copy"] is None:
         return b""
@@ -141,11 +153,14 @@ def copied(tidy: str, f: Kept) -> Optional[bytes]:
             data = fh.read()
     except OSError:
         return None  # removed in Finder, or it can't be read
-    return data if hashed(data) == f["hash"] else None
+    return data if hash_bytes(data) == f["hash"] else None
 
 
-def manifest(tidy: str) -> Optional[Manifest]:
-    """What was copied; None for a copy that isn't there or isn't as tidycopies.make writes one."""
+def read_manifest(tidy: str) -> Optional[Manifest]:
+    """Return the record of what a tidy copied, or None when there's no usable one.
+
+    None is for a copy that isn't there or isn't as tidycopies.make_copies writes one.
+    """
     d = find_tidy_folder(tidy)
     got = base.json_file_object(lambda: own.open_text(os.path.join(d, "manifest.json"))) if d else None
     if got is None:
@@ -190,7 +205,7 @@ def manifest(tidy: str) -> Optional[Manifest]:
     }
 
 
-def missing(path: str, d: Folder) -> Kept:
+def build_missing_entry(path: str, d: Folder) -> Kept:
     """A file that wasn't there when the copies were made, of the folder it would be in."""
     return {
         "path": path,
@@ -203,14 +218,16 @@ def missing(path: str, d: Folder) -> Kept:
     }
 
 
-def files(m: Manifest) -> List[Kept]:
-    """The files a tidy is about that may be opened now: each one copied, and each .md file made since in its
-    folders."""
-    may = {of: allowed(of) for of in {x["of"] for x in m["files"]} | {x["of"] for x in m["folders"]}}
+def list_openable_files(m: Manifest) -> List[Kept]:
+    """List the files a tidy is about that may be opened now.
+
+    They're each one copied, and each .md file made since in its folders.
+    """
+    may = {of: is_allowed(of) for of in {x["of"] for x in m["files"]} | {x["of"] for x in m["folders"]}}
     out = [f for f in m["files"] if may[f["of"]]]
     had = {f["path"] for f in m["files"]}
     for d in m["folders"]:
-        if not may[d["of"]] or os.path.realpath(d["path"]) != d["path"] or not reads.isdir(d["path"], WHY):
+        if not may[d["of"]] or os.path.realpath(d["path"]) != d["path"] or not reads.is_folder(d["path"], WHY):
             continue
         try:
             names = sorted(reads.at(d["path"], WHY).listdir())
@@ -219,11 +236,11 @@ def files(m: Manifest) -> List[Kept]:
         for n in names:
             p = os.path.join(d["path"], n)
             if n.endswith(".md") and p not in had:
-                out.append(missing(p, d))
+                out.append(build_missing_entry(p, d))
     return out
 
 
-def state(tidy: str) -> State:
+def read_state(tidy: str) -> State:
     """What the chat's events have said so far; nothing before its first."""
     d = find_tidy_folder(tidy)
     got = (base.json_file_object(lambda: own.open_text(os.path.join(d, "state.json"))) if d else None) or {}
@@ -250,27 +267,34 @@ def state(tidy: str) -> State:
     return {"heard": got.get("heard") is True, "pending": pending, "files": marks, "undone": undone}
 
 
-def change(tidy: str, do: Callable[[State], None], wait: float = levers.THREAD_LOG_WAIT_SECONDS) -> None:
-    """Reads the state, lets do change it and writes it back, all under the tidy's lock. Raises OSError (a lock held
-    past wait is TimeoutError), and then nothing was kept."""
+def change_state(tidy: str, do: Callable[[State], None], wait: float = levers.THREAD_LOG_WAIT_SECONDS) -> None:
+    """Change a tidy's saved state under its lock.
+
+    It reads the state, lets do change it and writes it back.
+
+    Raises OSError (a lock held past wait is TimeoutError), and then nothing was kept.
+    """
     d = find_tidy_folder(tidy)
     if d is None:
         raise FileNotFoundError(f"not a tidy of Shabash's: {tidy}")
-    import json
 
     with own.held(os.path.join(d, "lock"), wait):
-        s = state(tidy)
+        s = read_state(tidy)
         do(s)
         own.replace_through_temp(os.path.join(d, "state.json"), json.dumps(s), 0o600, exact_mode=True)
 
 
 def _settle(m: Manifest, s: State, whose: Callable[[Kept, Optional[str], Optional[str]], Set[str]]) -> None:
-    """Adds whose(f, last, now) to the marks of each file that isn't as it was last seen, and sees it as it is now. A
-    file that is again what was copied has nothing on it. A locked one stays as it was last seen: nobody is known to
-    have changed it, and only a step that could have is marked."""
+    """Mark whose change it was on each file that differs from when it was last seen.
+
+    It adds whose(f, last, now) to the file's marks, and sees it as it is now.
+
+    A file that is again what was copied has nothing on it. A locked one stays as it was last seen: nobody is known to
+    have changed it, and only a step that could have is marked.
+    """
     s["heard"] = True
-    for f in files(m):
-        now, marks = look(f["path"])[0], s["files"].get(f["path"], {})
+    for f in list_openable_files(m):
+        now, marks = read_file_now(f["path"])[0], s["files"].get(f["path"], {})
         if now == f["hash"]:
             s["files"].pop(f["path"], None)
             continue
@@ -291,9 +315,9 @@ def _settle(m: Manifest, s: State, whose: Callable[[Kept, Optional[str], Optiona
 
 
 def _event(tidy: str, do: Callable[[Manifest, State], None]) -> None:
-    m = manifest(tidy)
+    m = read_manifest(tidy)
     if m is not None:  # none: the person removed ~/.shabash/tidy-copies, and there's nothing to undo
-        change(tidy, lambda s: do(m, s))
+        change_state(tidy, lambda s: do(m, s))
 
 
 def _could(s: State, path: str) -> bool:
@@ -302,7 +326,10 @@ def _could(s: State, path: str) -> bool:
 
 
 def _others(s: State, path: str) -> Set[str]:
-    """Whose a change is that no step which ended made: the person's, or not known while one that could is running."""
+    """Return whose a change is when no finished step made it.
+
+    It's the person's, or not known while a step that could have made it is running.
+    """
     return {"unsure"} if _could(s, path) else {"yours"}
 
 
@@ -318,13 +345,17 @@ def _forms_of(text: Optional[str], hash_: Optional[str]) -> Set[Tuple[str, str]]
     """The _FORMS in which text is the bytes of that hash. No file and no text are the same in each."""
     if hash_ is None:
         return set() if text else set(_FORMS)
-    return {(c, end) for c, end in _FORMS if text is not None and hashed(text.replace("\n", end).encode(c)) == hash_}
+    return {
+        (c, end) for c, end in _FORMS if text is not None and hash_bytes(text.replace("\n", end).encode(c)) == hash_
+    }
 
 
 def _mixed(tidy: str, f: Kept, last: Optional[str], text: Optional[str]) -> bool:
-    """Whether text is what a file still as it was copied holds. Its lines may end in both ways, so that no one form has
-    its bytes; the copy does."""
-    data = copied(tidy, f) if last is not None and last == f["hash"] else None
+    """Whether a text is what a file still as it was copied holds, whatever its line endings.
+
+    Its lines may end in both ways, so that no one form has its bytes; the copy does.
+    """
+    data = read_copy(tidy, f) if last is not None and last == f["hash"] else None
     if data is None:
         return False
     try:
@@ -334,15 +365,19 @@ def _mixed(tidy: str, f: Kept, last: Optional[str], text: Optional[str]) -> bool
 
 
 def _edited(began: Set[Tuple[str, str]], now: Optional[str], became: str, others: Set[str]) -> Set[str]:
-    """Whose the change to a file an edit names is: the chat's alone when the edit began from what was last seen (began:
-    the forms it did in) and ended in what's there now. From anything else, others changed it first; ended otherwise,
-    the rest can't be told."""
+    """Return whose the change is to a file that an edit names.
+
+    It's the chat's alone when the edit began from what was last seen (began: the forms it did in) and ended in what's
+    there now.
+
+    From anything else, others changed it first; ended otherwise, the rest can't be told.
+    """
     if not began:
         return {"chat"} | others
     return {"chat"} if now is not None and began & _forms_of(became, now) else {"unsure", "chat"}
 
 
-def before(tidy: str, step: str, paths: Optional[List[str]]) -> None:
+def record_before_step(tidy: str, step: str, paths: Optional[List[str]]) -> None:
     """paths: the files the step names; None: a shell step, which names none."""
 
     def do(m: Manifest, s: State) -> None:
@@ -352,8 +387,12 @@ def before(tidy: str, step: str, paths: Optional[List[str]]) -> None:
     _event(tidy, do)
 
 
-def after(tidy: str, step: str, paths: Optional[List[str]], wrote: Optional[Wrote]) -> None:
-    """paths: as before's. wrote: what the step's result says of the one file it edited; None when it doesn't say."""
+def record_after_step(tidy: str, step: str, paths: Optional[List[str]], wrote: Optional[Wrote]) -> None:
+    """Record whose each change was once a step of the tidying session has ended.
+
+    paths is as record_before_step's. wrote is what the step's result says of the one file it edited; None when it
+    doesn't say.
+    """
     real = _real(paths)
 
     def do(m: Manifest, s: State) -> None:
@@ -376,7 +415,7 @@ def after(tidy: str, step: str, paths: Optional[List[str]], wrote: Optional[Wrot
     _event(tidy, do)
 
 
-def turn(tidy: str) -> None:
+def record_turn_end(tidy: str) -> None:
     def do(m: Manifest, s: State) -> None:
         _settle(m, s, lambda f, _last, _now: _others(s, f["path"]))
         s["pending"] = {}
@@ -384,10 +423,16 @@ def turn(tidy: str) -> None:
     _event(tidy, do)
 
 
-def judge(s: State, f: Kept, now: Optional[str]) -> Optional[str]:
-    """What Undo may do with f, which is now as now says: READY; ASK, when whose a change was can't be told (no event of
-    the chat came, or it was made while a step that could have made it was running); NO, when the person changed it too.
-    None: nothing to undo, or only the person changed it."""
+def judge_undo(s: State, f: Kept, now: Optional[str]) -> Optional[str]:
+    """Return what Undo may do with a file, or None when there's nothing of the session's to undo.
+
+    The file is f, which is now as now says:
+    - READY;
+    - ASK, when whose a change was can't be told (no event of the chat came, or it was made while a step that could have
+      made it was running);
+    - NO, when the person changed it too and it's still there, or it can't be opened now (UNSEEN);
+    - None, when it's as it was copied, or only the person changed it.
+    """
     if now == f["hash"]:
         return None
     marks: Mapping[str, object] = s["files"].get(f["path"], {})

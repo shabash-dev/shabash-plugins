@@ -1,7 +1,7 @@
 {
   "name": "shabash-workflow",
-  "version": "0.4.1",
-  "description": "Optional local reminders for checklists and git steps. Receives prompt and shell tool events in memory. Skip if Shabash Mac hooks are active. Disable in Plugins to stop.",
+  "version": "0.4.2",
+  "description": "For people without the Shabash Mac app: reminds your agent to keep a checklist and follow your git steps. Skip it if you have the Mac app, which sends these reminders already.",
   "author": {
     "name": "Shabash",
     "url": "https://shaba.sh"

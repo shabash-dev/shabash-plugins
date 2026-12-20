@@ -6,7 +6,7 @@ Its repos, owner, company, short name, route and what it follows.
 from __future__ import annotations
 
 import re
-import base, kinds, listindex, listread
+import base, kinds, levers, listindex, listread
 from checklist_text import CARRIES_ON, COMPANY, IGNORED, IGNORED_LINE, OWNER, REPOS, ROUTE, SCOPE, SHORT, repo_list
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -78,7 +78,6 @@ def set_short(c: ListFile | None, name: object) -> ListFile | None:
 
     As Claude wrote it, made under the title or put in place of the one it has, cut to levers.SHORT_NAME_CHARS. With
     no list, a list put away, an empty name or the same one, the list comes back unchanged and nothing is written."""
-    import levers
 
     name = base.make_plain_line(name)[: levers.SHORT_NAME_CHARS].strip()
     have = SHORT.search(c["text"]) if c else None

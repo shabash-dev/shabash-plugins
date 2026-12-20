@@ -10,7 +10,7 @@ import agentio, base, chat_lines, kinds, own, threadid, shabash_line  # the hook
 from base import shorten_home_path  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
-import chat_branch, chat_marks, chat_place, commit_stamps, parks, work_level
+import chat_branch, chat_marks, chat_place, commit_stamps, lastbuild, parks, work_level
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ def todo_list(home: str, rec: TookMark, cwd: str | None, place: PlaceFn | None =
         return None  # a mark with no thread: build.py writes its list once a thread holds it
     import listheader, listread, listwrite
 
-    have = listread.find(p["key"], key=kinds.thread_key(tid), thread=tid)
+    have = listread.find_list(p["key"], key=kinds.thread_key(tid), thread=tid)
     if have:
         return have  # its list is its record's (thread_calls.take_task): a note's steps and ticks change nothing there
     before, _, _ = work_level.list_end(w, None, cwd, tid)
@@ -111,7 +111,7 @@ def named_line(sid: str, rec: TookMark) -> threadlog.Event:
 
     e: threadlog.Event = {
         "at": rec["at"],
-        "by": threadlog.agent(agentio.caller()),
+        "by": threadlog.name_agent(agentio.caller()),
         "kind": "named",
         "title": rec["task"],
         "short": rec.get("short"),
@@ -133,14 +133,14 @@ def log_named(home: str, sid: str, rec: TookMark, given: object) -> None:
         return
     import threadlog
 
-    threadlog.note(home, tid, named_line(sid, rec), new=tid != chat_marks.thread_of(given))
+    threadlog.note_event(home, tid, named_line(sid, rec), new=tid != chat_marks.thread_of(given))
 
 
 # What Claude says it's working on. When the conversation moves to different work, Claude writes the new task's name
 # to a one-file mailbox inside the checklists folder (the one folder it may already edit, so no new permission). The
 # next time this hook runs (after that tool), it takes the file, cleans it, and keeps the mark in
 # ~/.shabash/marks/<session>.jsonl, which Claude can't edit. Shabash's build splits the session at the marks (marks.py).
-BOX = ("checklists", "_now")  # a company's folder never starts with "_": checklist_text.slug makes it "-"
+BOX = ("checklists", "_now")  # a company's folder never starts with "_": checklist_text.make_slug makes it "-"
 
 
 def box_path(home: str, sid: str) -> str:
@@ -151,7 +151,7 @@ def box_waiting(home: str, sid: str) -> bool:
     """Whether this session's mailbox holds a mark not yet taken.
 
     Looked for without following a linked folder."""
-    if not own.lexists(box_path(home, sid)):
+    if not own.is_path_or_link_there(box_path(home, sid)):
         return False  # one stat, almost always
     import belowfiles
 
@@ -183,7 +183,7 @@ def _named_by_id(home: str, sid: str, text: str) -> TookMark | None:
 
     tid = chat_marks.thread_of(taskbox.id_of(text))
     names = [task for task, t in chat_marks.session_tasks(home, sid) if tid and t == tid]  # each thread once
-    return taskbox.parse(names[0] + "\n" + text) if names else None
+    return taskbox.parse_mailbox(names[0] + "\n" + text) if names else None
 
 
 def unsaved_note(sid: str) -> str | None:
@@ -224,7 +224,7 @@ def take_mark(
     taken twice. cloud: a Claude cloud session's event, handed on here (cloudinbox.hand_on), whose branch is the
     cloud's (with_branch)."""
     box = box_path(home, sid)
-    if not own.lexists(box):
+    if not own.is_path_or_link_there(box):
         return None  # one stat, almost always: no mailbox
     import belowfiles  # takes the mailbox without following a link (Claude may edit this folder)
 
@@ -237,7 +237,7 @@ def take_mark(
         return None  # the other taker has it
     import taskbox
 
-    got = taskbox.parse(text)  # its "prev_did" is what the task before this one got done, said on leaving it
+    got = taskbox.parse_mailbox(text)  # its "prev_did" is what the task before this one got done, said on leaving it
     if not got:
         got = _named_by_id(home, sid, text)
     if not got:
@@ -272,7 +272,7 @@ def take_note(
 ) -> TookMark | None:
     """Take a task note: keep its mark, start its thread's log, make its list and link its branch.
 
-    Read by taskbox.parse: its mark kept with its thread's ID, its thread's log started or
+    Read by taskbox.parse_mailbox: its mark kept with its thread's ID, its thread's log started or
     added to, its list made, its branch linked. The one taking of a note, whoever read it: the hook, from the mailbox
     an agent wrote (take_mark), and Shabash's helper, in a save_task call that carries `work` (typed: the call's
     work, asks and questions, saved as the thread's record: with_record). cloud: as take_mark's. With typed it raises
@@ -322,7 +322,7 @@ def joined_notes(home: str, rec: TookMark, before: list[tuple[str, str | None]])
     import belowfiles, listindex, listread, threaddocs, threadlog
 
     tid = chat_marks.thread_of(rec.get("id"))
-    if not tid or any(t == tid for _, t in before) or not threadlog.typed(threadlog.read(home, tid)):
+    if not tid or any(t == tid for _, t in before) or not threadlog.is_typed(threadlog.read_events(home, tid)):
         return None
     c = listread.by_id(tid)
     p = threaddocs.notes_path(c["path"]) if c else None
@@ -334,7 +334,8 @@ def mark_ignored(home: str, said: TookMark, rec: TookMark, cwd: str | None, plac
 
     Named with `ignored` or `not ignored`; one with a list gets it in todo_list. Its thread's list gets or loses its
     `Files: ignored by git` line (listheader.set_ignored), or, for a typed thread, a `sized` line of its record that
-    says so (threadfiles.sized), from which its list is written. A failure is written down, and the mark goes on."""
+    says so (threadfiles.save_head_change), from which its list is written. A failure is written down, and the mark goes
+    on."""
     flag = said.get("ignored")
     if flag is None or said.get("todo"):
         return
@@ -343,8 +344,8 @@ def mark_ignored(home: str, said: TookMark, rec: TookMark, cwd: str | None, plac
     with agentio.traced("session_event ignored"):
         w = chat_place.known_place(place, cwd, home)
         tid = chat_marks.thread_of(rec.get("id"))
-        c = listread.find(w.project["key"], thread=tid) if w and tid else None
-        if c and not threadfiles.sized(home, c["path"], ignored=flag):
+        c = listread.find_list(w.project["key"], thread=tid) if w and tid else None
+        if c and not threadfiles.save_head_change(home, c["path"], ignored=flag):
             listheader.set_ignored(c, flag)
 
 
@@ -403,7 +404,7 @@ def linkable(said: TookMark, cwd: str | None, home: str, place: PlaceFn | None =
     import listread
 
     tid = str(said.get("follows") or "")
-    return bool(tid) and tid != said.get("id") and bool(listread.find(w.project["key"], thread=tid))
+    return bool(tid) and tid != said.get("id") and bool(listread.find_list(w.project["key"], thread=tid))
 
 
 def with_thread_id(
@@ -413,9 +414,9 @@ def with_thread_id(
 
     Each thread has its own unique ID, and nothing is matched by name. An `id:` Claude gave names its thread when
     Shabash has that thread (an old ID resolved first); a mark with none, or with one that names no thread, starts a new
-    thread with a new random ID (threadid.mint), never one made from its name, so two tasks of one name are two threads.
-    Outside a folder Shabash knows there's no project to mint in: an ID Shabash has stays, else the mark has none and
-    says, as "unplaced", the folder it was placed by."""
+    thread with a new random ID (threadid.mint_id), never one made from its name, so two tasks of one name are two
+    threads. Outside a folder Shabash knows there's no project to mint in: an ID Shabash has stays, else the mark has
+    none and says, as "unplaced", the folder it was placed by."""
     tid = chat_marks.thread_of(said.get("id"))
     try:
         w = chat_place.list_place(home, said, cwd, place)[0]
@@ -429,7 +430,7 @@ def with_thread_id(
     said.pop("id", None)
     # no project for this folder: the mark keeps no thread, and says the folder it was placed by, so a chat whose tasks
     # Shabash can't track shows why, never naming tasks that get no thread with no trace of why
-    return {**said, "id": threadid.mint(chat_place.project_slug(p))} if p else {**said, "unplaced": cwd or ""}
+    return {**said, "id": threadid.mint_id(chat_place.project_slug(p))} if p else {**said, "unplaced": cwd or ""}
 
 
 def noted(took: TookMark | None) -> bool:
@@ -459,8 +460,8 @@ def noted(took: TookMark | None) -> bool:
 # Claude. Every note in the chat lists it until a mark of this chat names it again.
 
 
-# what a filing keeps of its note, in the order taskbox.parse gives them: after, not offered before that day; owner,
-# someone else's (a part handed to them)
+# what a filing keeps of its note, in the order taskbox.parse_mailbox gives them: after, not offered before that day;
+# owner, someone else's (a part handed to them)
 FILED_KEEPS: tuple[Filed, ...] = (
     "short",
     "id",
@@ -596,7 +597,7 @@ def join_from_prompt(home: str, sid: str, prompt: str) -> TookMark | None:
     task = joined_name(home, root, tid, found)
     import taskbox
 
-    task = taskbox.plain(task or "", 80)
+    task = taskbox.clean_line(task or "", 80)
     if not task:
         return None
     return chat_marks.keep_mark(home, sid, {"task": task, "id": tid})
@@ -606,7 +607,7 @@ def lists_named(root: str, prompt: str) -> set[tuple[str, str]]:
     """Return each checklist file the prompt names by its path, as its company folder and file name."""
     forms = {root, shorten_home_path(root)}
     found: set[tuple[str, str]] = set()
-    for f in forms:  # checklist_text.slug keeps a company folder and a file name to these characters
+    for f in forms:  # checklist_text.make_slug keeps a company folder and a file name to these characters
         found |= set(re.findall(re.escape(f) + r"/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+\.md)", prompt))
     return found
 
@@ -637,7 +638,7 @@ def joined_name(home: str, root: str, tid: str, found: set[tuple[str, str]]) -> 
 
     task = None
     try:  # the task's name as the app shows it
-        projects = chat_place.data_projects(home)
+        projects = lastbuild.data_projects(home)
         task = next(
             (
                 t.get("name")

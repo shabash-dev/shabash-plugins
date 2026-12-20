@@ -1,35 +1,39 @@
-"""The smallest pieces Shabash's other modules share, below both reads.py and common.py: where the data folder is,
-whether the test suite is running, the real ~/.shabash a test never writes, the time stamp Shabash writes in its
-files, the line errors.log gets, a lock that waits a bounded time, and the two ends every thread and process Shabash
-starts keeps (started, waited).
+"""The smallest pieces Shabash's other modules share, such as its data folder and its error log.
 
-Standard library only, and nothing of Shabash's: the hooks (plugin/hooks) and the receipt (plugin/scripts) carry a
-byte copy of this file (mac/build.sh), and every hook imports it, so it stays small and imports nothing at start
-that a hook doesn't need.
+They sit below both reads.py and common.py: where the data folder is, whether the test suite is running, the
+real ~/.shabash a test never writes, the time stamp Shabash writes in its files, the line errors.log gets, a
+lock that waits a bounded time, and the end every thread Shabash starts keeps (start_thread). A process's is
+childprocesses.waited.
+
+Standard library only, and nothing of Shabash's: the hooks (plugin/hooks) and the receipt (plugin/scripts)
+carry a byte copy of this file (mac/build.sh), and every hook imports it, so it stays small and imports
+nothing at start that a hook doesn't need.
 """
 
 from __future__ import annotations
 
-import _thread, os, re, sys, time
+import json, os, re, sys, threading, time
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
-    import datetime, subprocess, threading, types
-    from typing import IO, Callable, Iterable, Iterator, Mapping, TypeVar, Union
+    import datetime, subprocess
+    from typing import IO, Callable, Iterable, Iterator, Mapping, TypeVar
 
     Th = TypeVar("Th", bound=threading.Thread)
-    Ran = Union["subprocess.CompletedProcess[str]", "subprocess.CompletedProcess[bytes]"]  # a run of either kind
 
 # the compiled app (and its hooks) never takes a SHABASH_* setting from the environment (rule 2); tests and a checkout do
 
 
 def root_of(code: str) -> str:
-    """Where the folders Shabash ships beside its code are (web, looks, playbooks, cloud, plugin, CHANGELOG.md), for
-    the module in the folder code: in the app mac/build.sh puts them beside the code itself; in a checkout the code is
-    the repo's engine/ and they're at the repo's root; the plugin's copies sit in plugin/hooks and plugin/scripts.
-    A checkout is told by the page's source, web/, which only a checkout has (the app ships it built, as app.html), so
-    the app's engine copied anywhere, $TMPDIR/engine included, still finds its folders beside it.
-    Each module asks with its own folder, never this file's: a test can import the plugin's copy of this one."""
+    """Return the folder that holds what Shabash ships beside its code, for a module in the given folder.
+
+    Those are web, looks, playbooks, cloud, plugin and CHANGELOG.md, and code is the module's folder: in the app
+    mac/build.sh puts them beside the code itself; in a checkout the code is the repo's engine/ and they're at the
+    repo's root; the plugin's copies sit in plugin/hooks and plugin/scripts. A checkout is told by the page's
+    source, web/, which only a checkout has (the app ships it built, as app.html), so the app's engine copied
+    anywhere, $TMPDIR/engine included, still finds its folders beside it. Each module asks with its own folder,
+    never this file's: a test can import the plugin's copy of this one.
+    """
     up = os.path.dirname(code)
     return up if os.path.basename(code) == "engine" and os.path.isdir(os.path.join(up, "web")) else code
 
@@ -41,18 +45,23 @@ CLAUDE_MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-setti
 
 
 class Misuse(BaseException):
-    """A read made against the record's rules (a file read as a folder's that isn't in it, a person's file read as
-    Shabash's own), found under the test suite only. A BaseException, so a step's own `except Exception` can't hide
-    it from the test that made it."""
+    """A file read that breaks the rules of the read record, raised under the test suite only.
+
+    It's a file read as a folder's that isn't in it, or a person's file read as Shabash's own. A BaseException, so
+    a step's own `except Exception` can't hide it from the test that made it.
+    """
 
 
 class Problem(Exception):
-    """A failure whose words are for the person: what went wrong and what to do, said as it is on the page
-    (failures.said). Never raised itself: a step raises ValueProblem or RuntimeProblem where it raised a ValueError or
-    RuntimeError with words, so every `except` that caught one catches it exactly as before, and an exception class
-    whose words are for the person (account.AccountError, ai.Refused...) names it beside its own base. Anything a
-    step raises that isn't a Problem (Python's own KeyError, a library's ValueError) is a bug: its text is never
-    shown, and failures.said writes it to errors.log."""
+    """A failure whose words are for the person: what went wrong and what to do.
+
+    They're said as they are on the page (failures.explain_failure). Never raised itself: a step raises
+    ValueProblem or RuntimeProblem where it raised a ValueError or RuntimeError with words, so every `except` that
+    caught one catches it exactly as before, and an exception class whose words are for the person
+    (account.AccountError, ai.Refused...) names it beside its own base. Anything a step raises that isn't a
+    Problem (Python's own KeyError, a library's ValueError) is a bug: its text is never shown, and
+    failures.explain_failure writes it to errors.log.
+    """
 
 
 class ValueProblem(Problem, ValueError):
@@ -64,8 +73,11 @@ class RuntimeProblem(Problem, RuntimeError):
 
 
 class ErrorLog:
-    """One of the logs Shabash writes its own failures to: its file in the data folder, the file it rolls over to once
-    it's past cap bytes (so it stays small enough to email), and the part of Shabash that writes it (crashes.PARTS)."""
+    """One of the logs Shabash writes its own failures to.
+
+    It holds the log's file in the data folder, the file it rolls over to once it's past cap bytes (so it stays
+    small enough to email), and the part of Shabash that writes it (crashes.PARTS).
+    """
 
     __slots__ = ("name", "old", "cap", "part")
 
@@ -81,54 +93,72 @@ ERROR_LOGS = (ENGINE_LOG, HOOK_LOG)
 
 
 def data_home(compiled: bool = COMPILED) -> str:
-    """The data folder as the environment names it right now: ~/.shabash, or $SHABASH_HOME in the tests and a
-    checkout (the one environment variable a hook reads, CLAUDE.md rule 2). compiled: the caller's own sign of the
-    compiled app (common's, flags'), which never takes it from the environment."""
+    """Return the path of Shabash's data folder, as the environment names it right now.
+
+    That's ~/.shabash, or $SHABASH_HOME in the tests and a checkout (the one environment variable a hook reads,
+    AGENTS.md rule 2). compiled: the caller's own sign of the compiled app (common's, flags'), which never takes
+    it from the environment.
+    """
     return os.path.expanduser((None if compiled else os.environ.get("SHABASH_HOME")) or "~/.shabash")
 
 
+# where in the data folder standards.write_guide writes the pages Claude reads
 GUIDE_PAGES = (
     "checklists",
     "_guide",
     "standards",
-)  # where in the data folder standards.guide writes the pages Claude reads
+)
 
 
 def tests_way(compiled: bool = COMPILED) -> str:
-    """How Shabash tells Claude to run tests, wherever it does: the way the guide's testing page says (tests.md, or a
-    team's or the person's own page of that name in its place: standards.pages), never a test command of Shabash's.
-    Everyone's tests differ, so Shabash names where theirs are written, not how to run them."""
+    """Return the words that tell the agent how to run tests, pointing at the guide's testing page.
+
+    Shabash says it this way wherever it does: the way that page says (tests.md, or a team's or the person's own
+    page of that name in its place: standards.read_guide_pages), never a test command of Shabash's. Everyone's
+    tests differ, so Shabash names where theirs are written, not how to run them.
+    """
     return f"the way `{shorten_home_path(os.path.join(data_home(compiled), *GUIDE_PAGES, 'tests.md'))}` says"
 
 
 def in_suite() -> bool:
-    """Running under the test suite: unittest is loaded. The sign every process has, the hooks too (they read no
-    environment but SHABASH_HOME); the engine's common.testing adds the suite's own SHABASH_TESTING for the steps a
-    test starts."""
+    """Whether this process is running under the test suite.
+
+    It is when unittest is loaded, and never in the compiled app. The sign every process has, the hooks too (they
+    read no environment but SHABASH_HOME); the engine's common.is_testing adds the suite's own SHABASH_TESTING for
+    the steps a test starts.
+    """
     return not COMPILED and "unittest" in sys.modules
 
 
 def real_data() -> str:
-    """Your real ~/.shabash, from the user database rather than $HOME (tests point HOME at made-up Macs)."""
-    import pwd
+    """Return the path of the person's real data folder, even while a test points elsewhere.
+
+    It's ~/.shabash, from the user database rather than $HOME (tests point HOME at made-up Macs).
+    """
+    import pwd  # lazy: start-up
 
     return os.path.realpath(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".shabash"))
 
 
 def format_local_time(t: float | None = None) -> str:
-    """A time (now, when none is given) the way Shabash writes times in its files: local, to the second,
-    2026-10-04T09:30:00."""
+    """Write a time the way Shabash does in its files: local, to the second.
+
+    It looks like 2026-10-04T09:30:00, and is now when no time is given.
+    """
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() if t is None else t))
 
 
 def append_error(folder: str, where: str, log: ErrorLog = ENGINE_LOG, words: bool = True) -> None:
-    """The exception being handled, appended to folder's log (errors.log, else the hooks' hook-errors.log) headed by the
-    time and where it happened, and the log rolled over to its old file once it's past its cap: the one writer of both
-    logs, so every line has one format (failures.log_error, server.py, reads, agentio.trace). A failure that raised
-    nothing (a hook's step GitHub didn't answer in time) is written with Python's "NoneType: None" for its traceback.
-    words False: the error's own words (a path, a command) are left out, and only its type and Shabash's lines stay.
-    Raises OSError when it can't be written: the caller says what that means."""
-    import traceback
+    """Append the exception being handled to a log in a folder, and roll the log over when it's too big.
+
+    The log is errors.log, else the hooks' hook-errors.log. The entry is headed by the time and where it happened,
+    and the log becomes its old file once it's past its cap. This is the one writer of both logs, so every line
+    has one format (failures.log_error, server.py, reads, agentio.trace). A failure that raised nothing (a hook's
+    step GitHub didn't answer in time) is written with Python's "NoneType: None" for its traceback. words False:
+    the error's own words (a path, a command) are left out, and only its type and Shabash's lines stay. Raises
+    OSError when it can't be written: the caller says what that means.
+    """
+    import traceback  # lazy: start-up
 
     if words:
         said = traceback.format_exc()
@@ -148,8 +178,11 @@ TEMP_ROOTS = ("/private/tmp", "/private/var/folders")
 
 
 def shorten_home_path(path: str) -> str:
-    """A path as Shabash shows one: ~ for your home folder when the path is in it, else as it is (/Users/robin2/x
-    isn't in /Users/robin, so it stays as it is). The one way every screen, report and hook says a path."""
+    """Write a path as Shabash shows one, with a tilde for the person's home folder.
+
+    A path outside the home folder stays as it is (/Users/robin2/x isn't in /Users/robin, so it does too). The one
+    way every screen, report and hook says a path.
+    """
     home = os.path.expanduser("~").rstrip(os.sep)
     return "~" + path[len(home) :] if path and (path == home or path.startswith(home + os.sep)) else path
 
@@ -160,8 +193,11 @@ def shorten_home_path(path: str) -> str:
 
 
 def make_plain_line(t: object) -> str:
-    """One line of plain text, as a list step keeps it: no comment markers (they carry a list file's own flags) and no
-    line breaks, its spaces run together."""
+    """Turn a value into one line of plain text, as a checklist step keeps it.
+
+    It has no comment markers (they carry a list file's own flags) and no line breaks, and its spaces are run
+    together.
+    """
     return re.sub(r"\s+", " ", str(t or "").replace("<!--", "").replace("-->", "")).strip()
 
 
@@ -176,13 +212,15 @@ def maybe_text(v: object) -> str | None:
 
 
 def ensure_object(v: object) -> dict[str, object]:
-    """v when it's an object, else {}."""
+    """Return a value when it's an object, else an empty one."""
     return v if isinstance(v, dict) else {}
 
 
 def message_words(d: dict[str, object]) -> str:
-    """A chat line's words, as Grok Build writes them: its content (or message, or text), a list of parts joined by
-    lines; "" for none."""
+    """Return the words of one message in a Grok Build session, or an empty text when it has none.
+
+    They're its content (or message, or text), where a list of parts is joined by lines.
+    """
     body = d.get("content") if d.get("content") is not None else d.get("message") or d.get("text")
     if isinstance(body, list):
         parts = [b["text"] if isinstance(b, dict) and isinstance(b.get("text"), str) else b for b in body]
@@ -191,44 +229,67 @@ def message_words(d: dict[str, object]) -> str:
 
 
 def grok_reply(d: dict[str, object]) -> bool:
-    """A Grok Build chat line is the agent's reply: its type (or role) assistant or agent_message, or its role assistant."""
+    """Whether a line of a Grok Build session is the agent's reply.
+
+    It is when its type (or role) is assistant or agent_message, or its role is assistant.
+    """
     return (d.get("type") or d.get("role")) in ("assistant", "agent_message") or d.get("role") == "assistant"
 
 
 def ensure_list(v: object) -> list[object]:
-    """A copy of v when it's a list, else []: a reader checks each item it uses."""
+    """Return a copy of a value when it's a list, else an empty list.
+
+    A reader checks each item it uses.
+    """
     return list(v) if isinstance(v, list) else []
 
 
 def filter_dicts(v: object) -> list[dict[str, object]]:
-    """The objects in v when it's a list, each as it is; anything else in it, or a v that isn't a list, names none."""
+    """List the objects in a value that's a list, leaving out anything else in it.
+
+    Each is as it is. A v that isn't a list names none.
+    """
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
 def dicts_by_key(v: object) -> dict[str, dict[str, object]]:
-    """The objects in v when it's an object, by their keys, each as it is; anything else in it, or a v that isn't an
-    object, names none."""
+    """Return the objects inside an object by their keys, leaving out any other value.
+
+    Each is as it is. A v that isn't an object names none.
+    """
     return {k: x for k, x in v.items() if isinstance(x, dict)} if isinstance(v, dict) else {}
 
 
 def filter_texts(v: object) -> list[str]:
-    """The text items in v when it's a list, each as it is; anything else in it, or a v that isn't a list, names none."""
+    """List the text items in a value that's a list, leaving out anything else in it.
+
+    Each is as it is. A v that isn't a list names none.
+    """
     return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
 
 
 def maybe_whole(v: object) -> int | None:
-    """v when it's a whole number (a JSON true is no number), else None."""
+    """Return a value when it's a whole number, else None.
+
+    A JSON true is no number.
+    """
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def maybe_number(v: object) -> float | None:
-    """v when it's a number, whole or not (a JSON true is no number), else None."""
+    """Return a value as a decimal when it's a number, whole or not, else None.
+
+    A JSON true is no number.
+    """
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
 def find_value_at(v: object, *keys: str) -> object:
-    """The value at keys through nested objects: find_value_at(e, "message", "content") is e["message"]["content"]; None where a
-    step isn't an object or lacks its key."""
+    """Follow keys through nested objects to a value, or None where the path breaks.
+
+    find_value_at(e, "message", "content") is e["message"]["content"]. The path breaks where a step isn't an
+    object or lacks its key.
+    """
     for k in keys:
         if not isinstance(v, dict):
             return None
@@ -237,24 +298,31 @@ def find_value_at(v: object, *keys: str) -> object:
 
 
 def cursor_zone(sign: str, hours: str, minutes: str | None) -> datetime.timezone:
-    """The time zone of a time as Cursor writes one, "UTC-4" or "UTC+5:30" (sign, hours, minutes or None); raises
-    ValueError for an offset no zone has (a day or more)."""
-    import datetime
+    """Return the time zone of a time as Cursor writes one, from the parts of its offset.
+
+    Cursor writes "UTC-4" or "UTC+5:30" (sign, hours, minutes or None). Raises ValueError for an offset no zone
+    has (a day or more).
+    """
+    import datetime  # lazy: start-up
 
     off = (int(hours) * 60 + int(minutes or 0)) * (1 if sign == "+" else -1)
     return datetime.timezone(datetime.timedelta(minutes=off))
 
 
 def program_failed(r: subprocess.CompletedProcess[str], program: str) -> RuntimeProblem:
-    """The failure of a program that exited non-zero, in its own words: the end of what it wrote (its errors first),
-    else that it exited with its code."""
+    """Build the error for a program that exited with a failure, in the program's own words.
+
+    They're the end of what it wrote (its errors first), else that it exited with its code.
+    """
     return RuntimeProblem((r.stderr or r.stdout or f"{program} exited {r.returncode}").strip()[-300:])
 
 
 def json_object(line: str | bytes) -> dict[str, object] | None:
-    """A JSONL line's record, or None for a line that holds none: one cut off mid-write (its writer is still at it) or
-    JSON of another shape (a list, a string, null). Its reader skips it and reads on."""
-    import json
+    """Read one line of a log as a JSON object, or None when it doesn't hold one.
+
+    That's a line cut off mid-write (its writer is still at it) or JSON of another shape (a list, a string, null).
+    Its reader skips it and reads on.
+    """
 
     try:
         d = json.loads(line)
@@ -264,10 +332,12 @@ def json_object(line: str | bytes) -> dict[str, object] | None:
 
 
 def file_text(v: object, sort_keys: bool = False) -> str:
-    """A JSON file's text as Shabash hands it to the person's agent to write (srv_job.write_by_agent): indented, every
-    character past ASCII and every "<" and "&" escaped, so the fence around it changes none of it (fences.neutral) and
-    it reads back as the same value."""
-    import json
+    """Write a value as the text of a JSON file the person's agent is asked to save.
+
+    Shabash hands it to the agent in srv_job.write_by_agent. It's indented, with every character past ASCII and
+    every "<" and "&" escaped, so the fence around it changes none of it (fences.neutralize_text) and it reads
+    back as the same value.
+    """
 
     t = json.dumps(v, indent=2, sort_keys=sort_keys, ensure_ascii=True)
     return t.replace("<", "\\u003c").replace("&", "\\u0026") + "\n"
@@ -279,15 +349,19 @@ def is_compaction(d: dict[str, object]) -> bool:
 
 
 def own_turn(d: Mapping[str, object]) -> bool:
-    """Whether a Claude Code transcript's record is one of the chat's own turns: a user or assistant line, never a
-    subagent's (isSidechain), which ran somewhere else."""
+    """Whether a line of a Claude Code transcript is one of the session's own turns.
+
+    That's a user or assistant line, never a subagent's (isSidechain), which ran somewhere else.
+    """
     return d.get("type") in ("user", "assistant") and not d.get("isSidechain")
 
 
 def json_file(opened: Callable[[], IO[str]]) -> object:
-    """The JSON value in the file opened() opens, or None when there's none: no file, one that can't be opened, or one
-    that doesn't parse (cut off mid-write, or not JSON). A file that holds JSON null reads the same."""
-    import json
+    """Read the JSON value in a file, or None when it has none.
+
+    opened() opens the file. None is for no file, one that can't be opened, or one that doesn't parse (cut off
+    mid-write, or not JSON). A file that holds JSON null reads the same.
+    """
 
     try:
         with opened() as fh:
@@ -298,15 +372,21 @@ def json_file(opened: Callable[[], IO[str]]) -> object:
 
 
 def json_file_object(opened: Callable[[], IO[str]]) -> dict[str, object] | None:
-    """The JSON object in the file opened() opens, or None when there's no usable one (json_file), or it holds JSON of
-    another shape (a list, a string), so a file cut off mid-write or written by someone else can't crash its reader."""
+    """Read the JSON object in a file, or None when it has none.
+
+    opened() opens the file. None is for no usable value (json_file), or JSON of another shape (a list, a string),
+    so a file cut off mid-write or written by someone else can't crash its reader.
+    """
     value = json_file(opened)
     return value if isinstance(value, dict) else None
 
 
 def json_records(lines: Iterable[str], has: str | None = None) -> Iterator[dict[str, object]]:
-    """Each line's record (json_object), in order, the lines that hold none skipped and the rest read. has: text every
-    wanted line contains, tested before a line is parsed (a big file whose wanted lines are rare)."""
+    """Yield the JSON object on each line, in order, skipping lines that hold none.
+
+    Each is read by json_object. has: text every wanted line contains, tested before a line is parsed (a big file
+    whose wanted lines are rare).
+    """
     for line in lines:
         if has is not None and has not in line:
             continue
@@ -329,10 +409,12 @@ CUT_MARK = b"#cut\n"
 def append_lines(
     path: str, recs: Iterable[Mapping[str, object]], older: Callable[[bytes, bytes], bytes] | None = None
 ) -> None:
-    """Each record as one line at the end of path, all in one write (append_log_bytes). older: path is a log cut back
-    as it's written, past TRIM_AT bytes to about its last TRIM_TO, and older(the lines a cut drops, those it keeps)
-    gives the dropped lines to keep all the same."""
-    import json
+    """Add records to the end of a log, one JSON line each, and cut the log back if asked.
+
+    They all go in one write (append_log_bytes). older: path is a log cut back as it's written, past TRIM_AT bytes
+    to about its last TRIM_TO, and older(the lines a cut drops, those it keeps) gives the dropped lines to keep
+    all the same.
+    """
 
     append_log_bytes(path, b"".join(json.dumps(dict(r)).encode() + b"\n" for r in recs))
     if older:
@@ -345,10 +427,13 @@ def append_lines(
 
 
 def append_log_bytes(path: str, text: bytes, seen: bool = False) -> bytes:
-    """text, whole lines, at the end of path in one write, which macOS puts whole at the file's end, after whatever
-    another process wrote: nobody waits for a lock, so a hook that hangs holds up no other chat's. A cut (cut) that
-    replaced the log without reading text leaves it in the file it replaced: it's written again in the new one
-    (_held). -> when seen, the log through text, in the file that keeps it; else b""."""
+    """Add whole lines to the end of a log in one write, without waiting for a lock.
+
+    macOS puts the write whole at the file's end, after whatever another process wrote: nobody waits for a lock, so a
+    hook that hangs holds up no other chat's. A cut (trim_log) that replaced the log without reading text leaves it in
+    the file it replaced: it's written again in the new one (_held).
+    -> when seen, the log through text, in the file that keeps it; else b"".
+    """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     while True:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
@@ -361,8 +446,11 @@ def append_log_bytes(path: str, text: bytes, seen: bool = False) -> bytes:
 
 
 def _write_end(fd: int, path: str, text: bytes) -> int:
-    """text in one write at the end of fd's file, path's -> where it ends there. A line cut short before it (by a full
-    disk) leaves text a line of its own."""
+    """Write lines at the end of an open log in one write, and return where they end.
+
+    fd is the open file and path its name. A line cut short before it (by a full disk) leaves text a line of its
+    own.
+    """
     size = os.fstat(fd).st_size
     cut_short = size and os.pread(fd, 1, size - 1) != b"\n"
     data = (b"\n" if cut_short else b"") + text
@@ -373,10 +461,13 @@ def _write_end(fd: int, path: str, text: bytes) -> int:
 
 
 def _held(path: str, fd: int, end: int, seen: bool) -> bytes | None:
-    """Whether what fd's file holds through end is kept in the log at path -> None when it isn't, else (when seen) the
-    log through end. A cut still being made may have read the log before it: taking away its new file stops it (cut).
-    Then either the log is still fd's file, or a cut had already replaced it, and read through end (its mark after end)
-    or not."""
+    """Check that a line just written to a log is still in it, not lost to a cut that replaced the file.
+
+    The line is what fd's file holds through end, and the log is the one at path. -> None when it isn't kept
+    there, else (when seen) the log through end, else b"". A cut still being made may have read the log before it:
+    taking away its new file stops it (trim_log). Then either the log is still fd's file, or a cut had already
+    replaced it, and read through end (its mark after end) or not.
+    """
     remove_if_there(path + ".tmp")  # no cut being made is the usual case
     try:
         now = os.stat(path)
@@ -393,22 +484,29 @@ def _held(path: str, fd: int, end: int, seen: bool) -> bytes | None:
 
 
 def log_lines(raw: bytes) -> Iterator[bytes]:
-    """Each whole line of a log's bytes, its newline kept, in order: a line cut short at the end (still being written)
-    and a cut's mark (CUT_MARK, no part of the log) left out. How every reader of a log a cut makes sees its lines."""
+    """Yield each whole line of a log's bytes in order, its newline kept.
+
+    A line cut short at the end (still being written) and a cut's mark (CUT_MARK, no part of the log) are left
+    out. How every reader of a log a cut makes sees its lines.
+    """
     for x in raw.split(b"\n")[:-1]:
         if x + b"\n" != CUT_MARK:
             yield x + b"\n"
 
 
 def trim_log(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: str | None = None) -> bool:
-    """The log at path replaced by rewrite(its lines), when it's past over bytes, one cut at a time: while another
-    process is making one, or hangs making one, this leaves it to a later call -> whether it was replaced. The new file
-    is there before the mark that says what was read (CUT_MARK), so a line written after the mark finds it and takes
-    it away (_held): the cut is left to a later call, and the line stays. Written whole beside the log and renamed over
-    it, so a reader sees the log before or after, never part of either. A writer that locks the log itself (an older
-    build's) waits from the mark to the rename. said: a cut left to a later call is written to
-    errors.log under it (log_failure), so one put off again and again can be seen there."""
-    import fcntl
+    """Replace a log that's grown too big with a rewritten one, and say whether it was replaced.
+
+    rewrite is given the log's lines and gives the new ones, once the log at path is past over bytes. One cut is
+    made at a time: while another process is making one, or hangs making one, this leaves it to a later call. The
+    new file is there before the mark that says what was read (CUT_MARK), so a line written after the mark finds
+    it and takes it away (_held): the cut is left to a later call, and the line stays. Written whole beside the
+    log and renamed over it, so a reader sees the log before or after, never part of either. A writer that locks
+    the log itself (an older build's) waits from the mark to the rename. said: a cut left to a later call is
+    written to errors.log under it (log_failure), so one put off again and again can be seen there. Only one that failed
+    has a traceback: another process writing or cutting the log is the design working.
+    """
+    import fcntl  # lazy: start-up
 
     try:
         if os.path.getsize(path) <= over:
@@ -435,10 +533,16 @@ def trim_log(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: 
                 return True
             finally:
                 os.close(fd)  # and its flock, once the new file is the log
-    except OSError:  # not a shortcut: the log is whole as it is. Another's cut is being made, a line stopped this one,
-        if said:  # or the disk is full: a later call's cut comes
+    except (BlockingIOError, InterruptedError, FileNotFoundError):  # another's cut is being made, or a line written
+        # meanwhile took the new file away (_held): nothing failed, so it's said below, outside the handler, untraced
+        said = said and f"{said}: another process was using the log, so a later pass does it"
+    except OSError:  # not a shortcut: the log is whole as it is, and a full disk, say, is said with its traceback
+        if said:
             log_failure(said)
         return False
+    if said:
+        log_failure(said)
+    return False
 
 
 # the files (device, inode) a wait past its limit is still parked on, in this process: at most one each
@@ -446,15 +550,18 @@ _LATE: dict[tuple[int, int], bool] = {}
 
 
 def lock_within(fd: int, seconds: float) -> bool:
-    """An exclusive lock on fd, waited for until seconds have gone (0: tried once), never longer: True when held. On
-    False the caller must close fd and never lock it again (a wait past its limit may still take and let go the lock
-    of that open file). The read record's (reads.py), and the checklist index's (listindex.py).
-    A held lock is waited for by a blocking flock, woken as its holder lets go, on a thread of its own beside the limit
-    (a flock can't be given one). Past the limit that thread is parked: it takes the lock when it comes and lets it go
-    at once, on its own copy of fd, which it closes, so nothing it holds outlives the other's hold. While one is parked
-    on a file, a call for that file's lock that can't have it at once says False without waiting: the lock has
-    already stayed held past a whole limit, and the parked threads stay one a file."""
-    import fcntl, threading  # lazily: a process that writes no record never needs them
+    """Take an exclusive lock on an open file, waiting no longer than a limit, and say whether it's held.
+
+    It's waited for until seconds have gone (0: tried once), never longer. On False the caller must close fd and
+    never lock it again (a wait past its limit may still take and let go the lock of that open file). The read
+    record's (reads.py), and the checklist index's (listindex.py). A held lock is waited for by a blocking flock,
+    woken as its holder lets go, on a thread of its own beside the limit (a flock can't be given one). Past the
+    limit that thread is parked: it takes the lock when it comes and lets it go at once, on its own copy of fd,
+    which it closes, so nothing it holds outlives the other's hold. While one is parked on a file, a call for that
+    file's lock that can't have it at once says False without waiting: the lock has already stayed held past a
+    whole limit, and the parked threads stay one a file.
+    """
+    import fcntl  # lazy: start-up, a process that writes no record never needs them
 
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -497,10 +604,13 @@ def lock_within(fd: int, seconds: float) -> bool:
 
 
 def start_thread(thread: Th, undo: Callable[[], object] | None = None) -> Th:
-    """thread (or threading.Timer) started, and given back. When it can't start (RuntimeError: the process is at its
-    thread limit), undo runs first and the error goes on to the caller: whatever was set for the thread to end (a
-    running flag, a held lock, a process it was to follow) never stays as if it ran. The caller sets that state before
-    calling, where no other thread can see it before the start (under its lock), or after this returns."""
+    """Start a thread and return it, undoing what was set up for it if it can't start.
+
+    thread may be a threading.Timer too. When it can't start (RuntimeError: the process is at its thread limit),
+    undo runs first and the error goes on to the caller: whatever was set for the thread to end (a running flag, a
+    held lock, a process it was to follow) never stays as if it ran. The caller sets that state before calling,
+    where no other thread can see it before the start (under its lock), or after this returns.
+    """
     try:
         thread.start()
     except BaseException:
@@ -510,130 +620,13 @@ def start_thread(thread: Th, undo: Callable[[], object] | None = None) -> Th:
     return thread
 
 
-# every started process Shabash waits on now (waited, run_grouped), so the engine's end stops them all (stop_waited)
-_WAITED: set[subprocess.Popen[str] | subprocess.Popen[bytes]] = set()
-_WAITED_LOCK = _thread.allocate_lock()  # _thread: a builtin module, so a hook's start imports nothing more
-
-
-def _waiting(p: subprocess.Popen[str] | subprocess.Popen[bytes], on: bool) -> None:
-    with _WAITED_LOCK:
-        if on:
-            _WAITED.add(p)
-        else:
-            _WAITED.discard(p)
-
-
-def stop_waited() -> None:
-    """Kill every started process this process waits on now.
-
-    Each goes with what it started in a session of its own (kill_process_group). For the engine's end
-    (server.end_on_term), so a background run or an AI call never outlives the app; each waiter then ends as a killed
-    process makes it end."""
-    with _WAITED_LOCK:
-        live = list(_WAITED)
-    for p in live:
-        kill_process_group(p)
-
-
-class waited:
-    """A started process, used as `with waited(p) as p:` (p from own.popen, reads.start_process): at the block's end,
-    on every path, its pipes are closed and it is waited for (Popen's own with), and when the block raises it is killed
-    first, as subprocess.run does, so a step whose output handling fails is never left running or unreaped. While the
-    block runs the engine's end stops it (stop_waited)."""
-
-    def __init__(self, p: subprocess.Popen[str]) -> None:
-        self.p = p
-
-    def __enter__(self) -> subprocess.Popen[str]:
-        _waiting(self.p, True)
-        return self.p
-
-    def __exit__(
-        self, kind: type[BaseException] | None, err: BaseException | None, tb: types.TracebackType | None
-    ) -> None:
-        try:
-            if kind is not None:
-                kill_process_group(self.p)
-            self.p.__exit__(kind, err, tb)
-        finally:
-            _waiting(self.p, False)
-
-
-def stop_process(p: subprocess.Popen[str]) -> None:
-    """A started process ended now: killed (kill_process_group), its pipes closed and waited for (waited's end, on a
-    raise)."""
-    kill_process_group(p)
-    with waited(p):
-        pass
-
-
-def kill_process_group(p: subprocess.Popen[str] | subprocess.Popen[bytes]) -> None:
-    """p killed, and with it every program it started in turn when p leads a process group of its own (started with
-    start_new_session): Popen.kill reaches only p, so a program p started (an agent's tool, a compressor) would keep
-    running and keep p's output open (Python's subprocess docs; os.killpg). Every kill of a started process comes
-    here. A p that already ended has no group to reach: it's killed as Popen.kill does, which does nothing then."""
-    import signal
-
-    if p.returncode is not None:
-        return  # waited for already: its pid may be another program's now (Popen.send_signal's own check)
-    try:
-        if os.getpgid(p.pid) == p.pid:
-            os.killpg(p.pid, signal.SIGKILL)
-            return
-    except OSError:  # gone already (ProcessLookupError): no group left to reach
-        if p.poll() is not None:
-            return
-    p.kill()
-
-
-def run_grouped(
-    argv: list[str],
-    *,
-    timeout: float | None = None,
-    input: str | bytes | None = None,
-    capture_output: bool = False,
-    cwd: str | None = None,
-    env: Mapping[str, str] | None = None,
-    stdin: int | None = None,
-    umask: int = -1,
-    text: bool = False,
-    errors: str | None = None,
-) -> Ran:
-    """subprocess.run(argv, ...) for a run with no terminal to ask at, in a session of its own (start_new_session),
-    so when its time runs out, or the wait for it raises, every program it started goes with it (kill_process_group):
-    subprocess.run kills only the program it started. Raises TimeoutExpired as subprocess.run does. reads.run_process
-    and own's runs come here for a run given start_new_session."""
-    import subprocess
-
-    out_to = subprocess.PIPE if capture_output else None
-    with subprocess.Popen(
-        argv,
-        stdin=subprocess.PIPE if input is not None else stdin,
-        stdout=out_to,
-        stderr=out_to,
-        cwd=cwd,
-        env=env,
-        umask=umask,
-        text=text,
-        errors=errors,
-        start_new_session=True,
-    ) as p:
-        _waiting(p, True)  # the engine's end stops it (stop_waited)
-        try:
-            out, err = p.communicate(input, timeout=timeout)
-        except BaseException:
-            kill_process_group(p)
-            p.wait()
-            raise
-        finally:
-            _waiting(p, False)
-        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
-
-
 def log_failure(where: str) -> None:
-    """The exception being handled, in the data folder's errors.log under where (append_error), never the real one
-    under the suite. Never raises: saying it failed must never become a second failure. For the code that runs
-    without the engine's failures.log_error (the receipt in plugin/scripts, this module's own lock)."""
+    """Write the exception being handled to the data folder's error log, and never raise.
+
+    It goes in errors.log under where (append_error), never the real one under the suite. Saying it failed must
+    never become a second failure. For the code that runs without the engine's failures.log_error (the receipt in
+    plugin/scripts, this module's own lock).
+    """
     try:
         data = data_home()
         if os.path.isdir(data) and not (in_suite() and os.path.realpath(data) == real_data()):
@@ -664,34 +657,46 @@ def parse_iso(text: str) -> datetime.datetime:
     The Z is read as UTC, since this Python's own reader takes only "+00:00"; a time written with no zone stays naive.
     ValueError when the text doesn't read as a time.
     """
-    import datetime
+    import datetime  # lazy: start-up
 
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
-def parse_epoch(iso: str) -> float:
-    """Return an ISO time as epoch seconds; 0 for one that doesn't parse.
+def read_epoch(iso: str) -> float | None:
+    """Return an ISO time as epoch seconds, or None for one that doesn't parse.
 
     Claude Code writes its times in UTC, ending in Z. A time with no zone is read as local time, as Shabash writes
-    them (format_local_time)."""
+    them (format_local_time). For a check that must refuse what it can't read, where parse_epoch's 0 would pass."""
     try:
         t = parse_iso(iso)
     except ValueError:
-        return 0.0
+        return None
     return (t if t.tzinfo else t.astimezone()).timestamp()
 
 
+def parse_epoch(iso: str) -> float:
+    """Return an ISO time as epoch seconds, or 0 for one that doesn't parse.
+
+    read_epoch says None for that, for a caller that must tell the two apart."""
+    return read_epoch(iso) or 0.0
+
+
 def make_thread_key(s: str | None) -> str:
-    """A task's name as its thread key: lower case, every run of other characters one hyphen ("Pitch deck v2" ->
-    "pitch-deck-v2"). marks, the sorter (digest) and build.py match tasks by it, so all must make it the same way."""
-    import re
+    """Turn a task's name into the key that tasks are matched by.
+
+    It's lower case, every run of other characters one hyphen ("Pitch deck v2" -> "pitch-deck-v2"). Marks, the
+    sorter (digest) and build.py match tasks by it, so all must make it the same way.
+    """
 
     return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")
 
 
 def std_check_id(check: Mapping[str, object]) -> str:
-    """A team-standard check's ID as the app stores it: "std:" and the check's own id, or its name as a slug when the
-    team's hand-written .shabash/checks.json gave it none (build.py, srv_checks.py and receipt.py read it alike)."""
+    """Return the ID the app stores a team standard's check under.
+
+    It's "std:" and the check's own id, or its name as a slug when the team's hand-written .shabash/checks.json
+    gave it none (build.py, srv_checks.py and receipt.py read it alike).
+    """
     own = check.get("id")
     if own:
         return "std:" + str(own)
@@ -702,9 +707,12 @@ def std_check_id(check: Mapping[str, object]) -> str:
 
 
 def team_check_id(check: Mapping[str, object]) -> str:
-    """The team check a check is, by ID, so yours and the team's are matched by it and never by name: a team standard's
-    check as the app stores it ("std:…") is itself; one of yours added from a team's keeps the one it came from
-    (`from`); any other of yours is the check a standard made from it holds (srv_checks.post_standard keeps its id).
-    A check the Team page shares (its id from Shabash's server) is "std:" and that id, as a copy of it records."""
+    """Return the ID of the team check that a check is, so it's never matched by name.
+
+    Yours and the team's are matched by it. A team standard's check as the app stores it ("std:…") is itself; one
+    of yours added from a team's keeps the one it came from (`from`); any other of yours is the check a standard
+    made from it holds (srv_checks.post_standard keeps its id). A check the Team page shares (its id from
+    Shabash's server) is "std:" and that id, as a copy of it records.
+    """
     own = str(check.get("id") or "")
     return own if own.startswith("std:") else str(check.get("from") or "std:" + own)

@@ -47,13 +47,13 @@ def ask(home: str, sid: str, project: Project, pr: int | None, claude: bool) -> 
     waits for the person's answer, the person turned down too many, has no open issue it may be suggested, or the
     project names no repo key."""
     repo = project.get("slug")
-    issues = chatlog.state(chatlog.read(home, repo, sid))
-    if chatlog.linked(issues) or issues["suggestion"] or chatlog.too_often(home):
+    issues = chatlog.build_issues(chatlog.read_events(home, repo, sid))
+    if chatlog.is_on_issue(issues) or issues["suggestion"] or chatlog.too_often(home):
         return (
             None  # linked, answered by the person first, or turned down too often: exact keys and Link issue still work
         )
     github = (project.get("git") or {}).get("github")
-    open_ = openissues.for_chat(openissues.read(home), github, issues["declined"])
+    open_ = openissues.for_chat(openissues.read_open_issues(home), github, issues["declined"])
     if not open_ or not repo:
         return None
     listed = "\n".join(note_text.fence(_issue_line(i)) for i in open_[:LISTED])
@@ -84,7 +84,7 @@ def ask(home: str, sid: str, project: Project, pr: int | None, claude: bool) -> 
         )
         + f" If nothing fits, {none}. Don't ask the person: Shabash shows your answer to them, and they link it."
     )
-    return rulebook.always("R-issue-ask").tell(words)
+    return rulebook.get_always_yes("R-issue-ask").tell(words)
 
 
 def linked_note(home: str, sid: str, project: Project, e: Event, into_default: bool) -> Said | None:
@@ -92,7 +92,7 @@ def linked_note(home: str, sid: str, project: Project, e: Event, into_default: b
 
     The note asking the agent to name the chat's key in the PR it just opened, or None: the chat has no key (no
     issue, or a project only), or the PR's command already says Fixes or Part of each one."""
-    issues = chatlog.state(chatlog.read(home, project.get("slug"), sid))
+    issues = chatlog.build_issues(chatlog.read_events(home, project.get("slug"), sid))
     command = tool_call.shell(tool_call.command(e))
     named = {k.upper() for k in openissues.in_pr(command)}  # its Fixes and Part of lines, by whole key
     missing = [k for k in issues["keys"] if k.upper() not in named]
@@ -103,7 +103,7 @@ def linked_note(home: str, sid: str, project: Project, e: Event, into_default: b
         how = f'"Fixes {keys}" for each issue this chat finishes, and "Part of" for one it only helps with'
     else:
         how = f'"Part of {keys}"'
-    return rulebook.always("R-issue-key").tell(
+    return rulebook.get_always_yes("R-issue-key").tell(
         f"Shabash: this chat is on {keys}. Add {how} to the PR's description with `gh pr edit`."
     )
 
@@ -134,13 +134,13 @@ def link_exact(home: str, repo: object, sid: str, text: str, source: str, github
 
     Link chat sid to the open issues text names exactly (its branch, a PR's title, the person's message: source),
     when nothing linked or unlinked it before, so a choice the person made always stands. -> the keys linked."""
-    events = chatlog.read(home, repo, sid)
+    events = chatlog.read_events(home, repo, sid)
     if any(x["kind"] in ("linked", "unlinked") for x in events):
         return []
-    declined = chatlog.state(events)["declined"]
-    keys = keys_in(text, openissues.for_chat(openissues.read(home), github, declined))[:2]
+    declined = chatlog.build_issues(events)["declined"]
+    keys = keys_in(text, openissues.for_chat(openissues.read_open_issues(home), github, declined))[:2]
     if keys:
-        chatlog.note(home, repo, sid, {"by": "shabash", "kind": "linked", "keys": keys, "source": source})
+        chatlog.note_event(home, repo, sid, {"by": "shabash", "kind": "linked", "keys": keys, "source": source})
     return keys
 
 
@@ -168,7 +168,7 @@ def exact_in_prompt(e: Event, home: str, sid: str) -> None:
     import asks, openedchats
 
     said = str(e.get("prompt") or "").strip()
-    if not said or asks.own_entry(said) or openedchats.sent(said):
+    if not said or asks.own_entry(said) or openedchats.is_marked_prompt(said):
         return
     import chat_place
 
@@ -203,7 +203,7 @@ def suggest(home: str, repo: object, sid: object, keys: list[str], pid: str, why
     helper's name_issue (Codex, Cursor, Grok Build, which approve it) or the file Claude Code writes in the checklists
     folder it may write (take_file), since Claude Code's helper tools ask the person each time. Only keys and projects
     of the person's open issues: one the note didn't give is refused, never kept. Raises ValueError saying what to fix."""
-    issues = openissues.read(home)
+    issues = openissues.read_open_issues(home)
     known = {i["key"] for i in issues}
     projects = {i["project"]["id"]: i["project"] for i in issues if i["project"]}
     keys = [k for k in keys if k][:2]
@@ -219,7 +219,7 @@ def suggest(home: str, repo: object, sid: object, keys: list[str], pid: str, why
         "why": why[:200],
         "pr": pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
     }
-    if chatlog.append(home, repo, sid, event) is None:
+    if chatlog.append_event(home, repo, sid, event) is None:
         raise ValueError("Give the session and repo exactly as Shabash's note gave them")
 
 
@@ -246,7 +246,7 @@ def take_file(home: str, sid: str) -> str | None:
     The suggestion Claude Code wrote since this hook last ran, kept as name_issue keeps one, and the file emptied.
     -> what to tell Claude when it can't be kept, else None. One stat when there's none, as the task file's."""
     p = file_path(home, sid)
-    if not own.lexists(p):
+    if not own.is_path_or_link_there(p):
         return None
     import belowfiles, mark_box
 

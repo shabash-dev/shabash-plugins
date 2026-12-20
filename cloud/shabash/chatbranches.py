@@ -10,7 +10,7 @@ The asks a chat has said and been answered are kept beside it. Standalone, so th
 from __future__ import annotations
 
 import json, os, re
-import belowfiles, listindex
+import belowfiles, listindex, threadid
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -31,7 +31,7 @@ def chat_of_thread(company: str, tid: str | None) -> tuple[str, ChatBranch] | No
 
     By the thread's ID. None for a thread no chat started on a branch of its own, one from before chats had branches
     or where the person does git, or whose chat's branch has merged (MERGED)."""
-    return next(((sid, r) for sid, r in listindex.chats(company).items() if _holds_thread(r, tid)), None)
+    return next(((sid, r) for sid, r in listindex.read_chat_branches(company).items() if _holds_thread(r, tid)), None)
 
 
 def _holds_thread(r: ChatBranch, tid: str | None) -> bool:
@@ -57,7 +57,7 @@ def chat_branch(company: str, tid: str | None) -> str | None:
     thread."""
     if not tid:
         return None
-    p = os.path.join(listindex.folder(company), listindex.CHAT_BRANCHES_FILE)
+    p = os.path.join(listindex.find_company_folder(company), listindex.CHAT_BRANCHES_FILE)
     try:
         text, st = belowfiles.read_below(listindex.ROOT, p)
     except OSError:  # no chat has a branch yet: none has one, as chats says
@@ -107,7 +107,7 @@ def _save_chats(company: str, d: dict[str, ChatBranch]) -> None:
     The caller holds the company's lock. Raises OSError."""
     belowfiles.replace_below(
         listindex.ROOT,
-        os.path.join(listindex.folder(company), listindex.CHAT_BRANCHES_FILE),
+        os.path.join(listindex.find_company_folder(company), listindex.CHAT_BRANCHES_FILE),
         json.dumps(d, indent=1, sort_keys=True),
         mode=0o600,
     )
@@ -120,7 +120,7 @@ def chat_home(company: str, sid: str, threads: list[str]) -> str | None:
     in the order it took them up), so a Continue chat joins its thread's session. Its work goes into that chat's
     branch unless the branch has merged (MERGED): then into the default branch, as keep_chat_branch and
     chat_of_thread say."""
-    d = listindex.chats(company)
+    d = listindex.read_chat_branches(company)
     if sid in d:
         return sid
     return next((c for t in threads for c, r in d.items() if t in (r.get("threads") or [])), None)
@@ -133,7 +133,7 @@ def note_chat(company: str, sid: str, asked: dict[str, str]) -> None:
     last asked about. Written under the company's lock. A chat with no record is left as it is. Raises TimeoutError
     or OSError when the lock or the write fails."""
     with listindex.locked(company):
-        d = listindex.chats(company)
+        d = listindex.read_chat_branches(company)
         if sid in d:
             d[sid]["asked"] = asked
             _save_chats(company, d)
@@ -144,7 +144,7 @@ def chat_asks_path(company: str, sid: str) -> str:
 
     Written by design_checks.asks_at_stop. The chat's id is kept to letters, digits and dashes, at most 80."""
     return os.path.join(
-        listindex.folder(company), f"chat-{re.sub(r'[^A-Za-z0-9-]', '', sid)[:80]}.asks.md"
+        listindex.find_company_folder(company), f"chat-{re.sub(r'[^A-Za-z0-9-]', '', sid)[:80]}.asks.md"
     )  # its ID, as marks/ names it
 
 
@@ -172,15 +172,16 @@ def asks_said(company: str, sid: str) -> list[dict[str, str]]:
 
     Each ask is linked to what did it: {"ask", "to": what the check wrote, a thread's ID as it is now, an old ID's
     replacement, else its words: answered, gap, not doing}. [] when the chat was never checked."""
-    import threadid
 
     got = chat_asks(company, sid)
-    return [{"ask": ask, "to": threadid.resolve(to) or to} for ask, to in (got["asks"] if got else [])]
+    return [{"ask": ask, "to": threadid.resolve_any_id(to) or to} for ask, to in (got["asks"] if got else [])]
 
 
 def chat_of_branch_id(company: str, branch: str | None) -> str | None:
     """Return the ID of the chat whose own branch has this name, or None."""
-    return next((sid for sid, r in listindex.chats(company).items() if branch and r["branch"] == branch), None)
+    return next(
+        (sid for sid, r in listindex.read_chat_branches(company).items() if branch and r["branch"] == branch), None
+    )
 
 
 def _ask_line(line: str) -> tuple[str, str] | None:
@@ -201,7 +202,7 @@ def keep_chat_branch(company: str, root: str | None, sid: str, tid: str, short: 
     (free_branch, which can run git). The chats file is written under the company's lock each time. (None, False) for
     a chat whose branch has merged (MERGED), which files nothing more."""
     with listindex.locked(company):
-        d = listindex.chats(company)
+        d = listindex.read_chat_branches(company)
         if MERGED in d.get(sid, {}):
             return None, False
         made = sid not in d
@@ -219,14 +220,14 @@ def keep_chat_branch(company: str, root: str | None, sid: str, tid: str, short: 
 def drop_cloud_chats(companies: Iterable[str], is_cloud: Callable[[str], bool]) -> int:
     """Remove the chat branch kept for each Claude cloud session, and return how many were removed.
 
-    A cloud session is told by its ID (is_cloud: cloudrecord.path is there), in each company's chats. The prompt hook
-    once kept a `session/<short>` name for a cloud chat's first thread as for a local one; the cloud never made it,
-    so its chat said Branch deleted. Run as Shabash opens; a company's chats file is written under its lock only when
-    something was removed. Raises TimeoutError or OSError when the lock or the write fails."""
+    A cloud session is told by its ID (is_cloud: cloudrecord.find_record_path is there), in each company's chats. The
+    prompt hook once kept a `session/<short>` name for a cloud chat's first thread as for a local one; the cloud never
+    made it, so its chat said Branch deleted. Run as Shabash opens; a company's chats file is written under its lock
+    only when something was removed. Raises TimeoutError or OSError when the lock or the write fails."""
     gone = 0
     for company in companies:
         with listindex.locked(company):
-            d = listindex.chats(company)
+            d = listindex.read_chat_branches(company)
             keep = {sid: r for sid, r in d.items() if not is_cloud(sid)}
             if len(keep) != len(d):
                 gone += len(d) - len(keep)
@@ -239,7 +240,7 @@ def release_chat_thread(company: str, tid: str) -> None:
 
     For a task routed independently. The chats file is written under the company's lock only when a record changed."""
     with listindex.locked(company):
-        d = listindex.chats(company)
+        d = listindex.read_chat_branches(company)
         changed = False
         for rec in d.values():
             threads = rec.get("threads") or []
@@ -256,7 +257,7 @@ def note_merged(company: str, branch: str, pr: int) -> bool:
     Written under the company's lock. Returns whether it was written now: False when no chat has this branch or it
     was already marked merged."""
     with listindex.locked(company):
-        d = listindex.chats(company)
+        d = listindex.read_chat_branches(company)
         sid = next((k for k, r in d.items() if r["branch"] == branch), None)
         if sid is None or MERGED in d[sid]:
             return False

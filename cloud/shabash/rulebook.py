@@ -1,40 +1,48 @@
-"""Every rule Shabash gives a coding agent, as one record each: how strict it is (its level), the moments it applies
-at, the one control the person turns it on with, and where its words live today. A hold, a note and a guide page
-read the same rule, so they can't disagree about it: a rule kept in three places gets said three ways, said too late
-(a PR size first told once the branch is already over), or worded at the wrong level (a size limit worded like a
-safety rule).
+"""Hold every rule Shabash gives a coding agent, and decide which of them are on.
+
+Each rule is one record: how strict it is (its level), the moments it applies at, the one control the person
+turns it on with, and where its words live today. A hold, a note and a guide page read the same rule, so
+they can't disagree about it: a rule kept in three places gets said three ways, said too late (a PR size
+first told once the branch is already over), or worded at the wrong level (a size limit worded like a safety
+rule).
 
   P0  safety and the person's own choices: held, no way past for the agent; the only level worded "never"
   P1  how work ships: said at the earliest moment it can be met, held until the agent writes why it goes past
   P2  the craft: said at the moment the work touches it, never held, never sends the agent back at a turn's end
 
-The higher level wins; a team can only make a rule stricter (repo_rules works the same way); the person's own words in
-the chat beat a P1 or P2 rule, never a P0. A level says how strict a rule is once it runs; its control says whether it
-runs at all. A Status is a fact the notes report (a list's path, how many steps are done), not a rule.
+The higher level wins; a team can only make a rule stricter (repo_rules works the same way); the person's
+own words in the chat beat a P1 or P2 rule, never a P0. A level says how strict a rule is once it runs; its
+control says whether it runs at all. A Status is a fact the notes report (a list's path, how many steps are
+done), not a rule.
 
-Whether a rule is on is decided here and nowhere else: a rule the person turned off is never told to their agent
-either. Rule.control names what the person turns it on with:
+Whether a rule is on is decided here and nowhere else: a rule the person turned off is never told to their
+agent either. Rule.control names what the person turns it on with:
 
   block:<id>    a block added for the repo (blocks.IDS)
   switch:<key>  a switch in Settings or on Workflow (choices.CHOICES)
   pick:merges   a merge is the person's in the repo (blocks.person_merges)
   always        nothing turns it off
 
-  Due(choices).rule(id)   the rule's Yes where its control is on in the repo's choices (repochoices.get_choices), else None;
-                          the hooks ask repotop.due(folder), the Due of the repo a folder is in
-  always(id)              the Yes of a rule nothing turns off; raises for one with a control
+  Due(choices).rule(id)   the rule's Yes where its control is on in the repo's choices
+                          (repochoices.get_choices), else None; the hooks ask repotop.due(folder),
+                          the Due of the repo a folder is in
+  get_always_yes(id)      the Yes of a rule nothing turns off; raises for one with a control
   Yes.tell, Yes.refuse    its words to the agent (a Said): only a Yes makes them
 
-So a number or a command kept for a rule can't say it: the words need the Yes, and only the control gives one. A
-refusal and a note ask the same control, so a step is never held for what no note could have said. Each opens with its
-level (tag: the agent reads how strict a rule is before it reads the order).
-`source` names where each rule's words live now. Imports only the standard library, kinds and agents (where each
-agent's hooks carry a note at an event it lacks) until a rule is asked for; the hooks carry a copy (mac/build.sh)."""
+So a number or a command kept for a rule can't say it: the words need the Yes, and only the control gives
+one. A refusal and a note ask the same control, so a step is never held for what no note could have said.
+Each opens with its level (write_rule_tag: the agent reads how strict a rule is before it reads the order).
+
+`source` names where each rule's words live now. Imports only the standard library, kinds, flags and agents
+(where each agent's hooks carry a note at an event it lacks) until a rule is asked for; the hooks carry a
+copy (mac/build.sh).
+"""
 
 from __future__ import annotations
 
 import agents  # where each agent's hooks carry a note at an event it lacks
 from kinds import AGENTS  # the agents Shabash works with, in their one home
+import flags
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
@@ -70,15 +78,20 @@ EVENT: dict[str, str] = {
 
 
 def event_for(agent: str, moment: str) -> str | None:
-    """The hook event that says a rule at this moment to this agent, or None when this agent has no way to hear it."""
+    """Return the hook event that tells an agent a rule at a given moment, or None when it can't hear it."""
     ev = EVENT[moment]
     return agents.get_profile(agent).hook_fallback.get(ev, ev)
 
 
 class _Frozen:
-    """A record no one changes once made, as a frozen dataclass is, without loading dataclasses: the hooks load this
-    module whenever a note or hold is said, and dataclasses added about 7 ms (27 ms cold) to each of those steps
-    (ENGINEERING.md's exception for hook records). Setting a field after it's made raises, as frozen=True did."""
+    """A record that can't be changed once it's made.
+
+    It's as a frozen dataclass is, without loading dataclasses: the hooks load this module whenever a note or
+    hold is said, and dataclasses added about 7 ms (27 ms cold) to each of those steps (ENGINEERING.md's
+    exception for hook records).
+
+    Setting a field after it's made raises, as frozen=True did.
+    """
 
     __slots__ = ()
 
@@ -122,7 +135,10 @@ class Rule(_Frozen):
 
 
 class Status(_Frozen):
-    """A fact a note reports, with no level and no way past; checklist words in it stay fenced (note_text.fence)."""
+    """A fact that a note reports to the agent, rather than a rule it has to follow.
+
+    It has no level and no way past; checklist words in it stay fenced (note_text.fence).
+    """
 
     __slots__ = ("id", "says", "source")
     id: str
@@ -134,7 +150,7 @@ class Status(_Frozen):
 
 
 # One rule a line: id | level | moments | where its words live | the module that holds it | its control | its agents
-# (all, or those it's for: claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads (rows()).
+# (all, or those it's for: claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads.
 TABLE = """
 R-settings-files | P0 | chat_start command | chatlock:REFUSED | chatlock | always | all | A chat Shabash opened never opens Claude Code's settings files
 R-docs-copy | P0 | command | chatlock:COPY_ONLY | chatlock | always | all | A chat Shabash opens to write one file writes only that file
@@ -175,7 +191,7 @@ R-ask-thread | P1 | prompt | work_note:ask_note | - | always | all | Ask which t
 R-read-guides | P1 | prompt | prompt_note:repos_part | - | always | all | Read each repo's guides first
 R-git-reminders | P1 | list_made | work_level:branch_rules | - | switch:git_standards | all | How work goes in git here, step by step
 R-no-git | P1 | prompt | prompt_note:nogit_part | - | switch:git_standards | all | A folder without git: offer git and a private GitHub repo
-R-thread-commands | P1 | command_typed | thread_cmd:note | - | always | all | The thread commands' steps
+R-thread-commands | P1 | command_typed | thread_cmd:build_note | - | always | all | The thread commands' steps
 R-done-said | P1 | prompt | prompt_note:done_part | - | always | all | When the person says it's done
 R-fix-cause | P1 | prompt step_ticked | fixcheck:fix_note | - | switch:design_checks | all | See a bug's cause before fixing
 R-repo-ships | P1 | list_made file_edited | repo_rules:ship_tail | - | switch:repo_rules | all | How this repo ships
@@ -208,7 +224,7 @@ def _none(cell: str) -> str:
     return "" if cell == "-" else cell
 
 
-def rows(table: str) -> tuple[Rule, ...]:
+def parse_rules(table: str) -> tuple[Rule, ...]:
     """TABLE's lines as records."""
     out = []
     for line in table.strip().splitlines():
@@ -228,11 +244,11 @@ def rows(table: str) -> tuple[Rule, ...]:
     return tuple(out)
 
 
-RULES = rows(TABLE)
+RULES = parse_rules(TABLE)
 
 # What an agent is told of each rule that can refuse a step, before it refuses one: the rules a line is for | the git
 # level it needs | its words, said once a chat where one of them is on (hold_words.py on the Mac; the cloud hook's HOLDS
-# is this, held equal by tests/test_cloud_hook.py). A line that needs "push" or "pr" is about GitHub: it's said where
+# is this, held equal by tests/test_cloud_git_rules.py). A line that needs "push" or "pr" is about GitHub: it's said where
 # the agent takes git that far and the repo is on GitHub, since elsewhere the step can't happen; one that needs "local"
 # is about making a commit or a branch, and is said where the agent may; "-" is said anywhere.
 # A {name} is filled from the repo's choices, and a line whose value is empty there says nothing. A rule nothing turns
@@ -262,8 +278,11 @@ R-plan-first R-step-first | - | Call `save_plan` before a task passes {plan} cha
 """
 
 
-def holds() -> tuple[tuple[tuple[str, ...], str, str], ...]:
-    """HOLDS's lines: ((the rules each is for), the git level it needs or "", its words)."""
+def read_holds() -> tuple[tuple[tuple[str, ...], str, str], ...]:
+    """List each refusal's words, with the rules it's for and how far the agent must take git for it.
+
+    They're HOLDS's lines: ((the rules each is for), the git level it needs or "", its words).
+    """
     cut = (line.split(" | ", 2) for line in HOLDS.strip().splitlines())
     return tuple((tuple(ids.split()), "" if needs == "-" else needs, words) for ids, needs, words in cut)
 
@@ -272,7 +291,7 @@ def holds() -> tuple[tuple[tuple[str, ...], str, str], ...]:
 # HOLDS lines for these rules) and its notes and sends (its RULE_LEVELS and the prompt note). The rest need what the
 # cloud doesn't have: a thread record, which only the Mac keeps (plan-approval, own-branch, right-base, thread-order, an agent's push;
 # none is sent to the cloud), the Mac's own files (a repo's rules, PR receipts: choices' cloud "none"), or a step only
-# the Mac's hooks take (Plan before coding's stop, Auto-continue's other sends). tests/test_cloud_hook.py holds the hook
+# the Mac's hooks take (Plan before coding's stop, Auto-continue's other sends). tests/test_cloud_git_rules.py holds the hook
 # to it
 CLOUD = frozenset(
     """
@@ -294,9 +313,12 @@ CLOUD_RUNS: dict[str, tuple[str, ...]] = {
 
 
 def in_cloud(id: str, place: str) -> bool:
-    """Whether rule id holds, or is said, in a session in the cloud place (CLOUD_RUNS' key): one CLOUD has, of the kind
-    the place's hook runs, for its agent (a server runs Claude Code's hook)."""
-    r = next((r for r in every() if r.id == id), None)
+    """Whether a rule applies in a session running in a given cloud.
+
+    It holds, or is said, there (place is CLOUD_RUNS' key) when it's one CLOUD has, of the kind the place's hook
+    runs, for its agent (a server runs Claude Code's hook).
+    """
+    r = next((r for r in list_rules() if r.id == id), None)
     if r is None or id not in CLOUD:
         return False
     agent = "claude" if place == "server" else place
@@ -326,19 +348,19 @@ STANDARDS = tuple(_standard(i, lv) for lv, ids in _STD.items() for i in ids.spli
 
 STATUS = (
     Status("S-list", "This work's list, how many steps are done and the next one", "work_note:work_context"),
-    Status("S-stage", "Where the row stands: in progress, in review, its PR", "nextmove:said"),
+    Status("S-stage", "Where the row stands: in progress, in review, its PR", "nextmove:say_row_state"),
     Status("S-task", "This session's task and its id", "work_note:task_note"),
     Status("S-threads", "The repo's open threads, most recently active first", "work_note:ask_note"),
     Status("S-branch", "This task's branch, when it isn't the one checked out", "chat_branch:task_branch_note"),
 )
 
 
-def every() -> tuple[Rule, ...]:
+def list_rules() -> tuple[Rule, ...]:
     """Every rule: the notes' and holds', then the standards'."""
     return RULES + STANDARDS
 
 
-BY_ID: dict[str, Rule] = {r.id: r for r in every()}
+BY_ID: dict[str, Rule] = {r.id: r for r in list_rules()}
 
 
 SHABASH = "Shabash: "  # how a note opened before it said its level: the tag takes its place (tag)
@@ -349,7 +371,10 @@ def _tag(level: str) -> str:
 
 
 def write_rule_tag(rule: Rule) -> str:
-    """The words a hold or note opens with: who says it and how strict it is, "Shabash (P1, how work ships): "."""
+    """Return the words a refusal or note opens with: who says it and how strict the rule is.
+
+    For example, "Shabash (P1, how work ships): ".
+    """
     return _tag(rule.level)
 
 
@@ -357,9 +382,13 @@ TAGS = tuple(_tag(level) for level in LEVEL_WORDS)  # every level's tag: what a 
 
 
 class Said(str):
-    """A hold's or note's words as the agent is told them, opening with their rule's level (tag), carrying the rule
-    (.rule). A gate returns one for each refusal, so its type names the rule: a plain string returned in its place
-    fails mypy (lint). Words that open with "Shabash: " have the tag in its place, so it's said once."""
+    """The words of a refusal or note as the agent is told them, carrying the rule they're for.
+
+    They open with their rule's level (write_rule_tag), and the rule is .rule.
+
+    A gate returns one for each refusal, so its type names the rule: a plain string returned in its place fails mypy
+    (lint). Words that open with "Shabash: " have the tag in its place, so it's said once.
+    """
 
     rule: Rule
 
@@ -376,7 +405,9 @@ class Said(str):
 
 
 class Yes(_Frozen):
-    """A rule that's on for the person, here: the one thing its words are made from. Only Due.rule and always give one."""
+    """A rule that's on for the person, here: the one thing its words are made from.
+
+    Only Due.rule and get_always_yes give one."""
 
     __slots__ = ("rule",)
     rule: Rule
@@ -389,15 +420,22 @@ class Yes(_Frozen):
         return Said(self.rule, words)
 
     def refuse(self, words: str) -> Said:
-        """Words a hold refuses a step with for this rule: the same Said as a note's, so each level is worded in one
-        place for both."""
+        """Return the words that refuse a step for this rule, opening with how strict it is.
+
+        It's the same Said as a note's, so each level is worded in one place for both.
+        """
         return Said(self.rule, words)
 
 
 class Due:
-    """Which rules are on, from the choices of each repo a step or a note is about (repochoices.get_choices): on when one of
-    their repos has the control on, since one command can merge in several. With none, only the rules a switch turns on
-    and those nothing turns off. A control is read once here, however many rules ask it."""
+    """Which rules are on, by the person's choices for each repo a step or a note is about.
+
+    The choices are repochoices.get_choices'. A rule is on when one of their repos has the control on, since one
+    command can merge in several.
+
+    With none, only the rules a switch turns on and those nothing turns off. A control is read once here, however many
+    rules ask it.
+    """
 
     def __init__(self, *choices: Mapping[str, object]) -> None:
         self._repos = choices
@@ -418,11 +456,9 @@ class Due:
         if kind == "block":
             return any(isinstance(b, list) and key in b for b in (c.get("blocks") for c in self._repos))
         if kind == "switch":
-            import flags
-
             return flags.person_on(key)
         if control == "pick:merges":
-            import blocks
+            import blocks  # lazy: start-up
 
             return any(blocks.person_merges(c) for c in self._repos)
         if control == ALWAYS:
@@ -430,7 +466,7 @@ class Due:
         raise ValueError(f"no control {control}")
 
 
-def always(id: str) -> Yes:
+def get_always_yes(id: str) -> Yes:
     """The Yes of a rule nothing turns off; ValueError for one that has a control, which Due asks."""
     rule = BY_ID[id]
     if rule.control != (ALWAYS,):

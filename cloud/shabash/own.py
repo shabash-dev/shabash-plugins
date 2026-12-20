@@ -1,25 +1,29 @@
-"""Shabash's own files: its data folder (~/.shabash, or $SHABASH_HOME in the tests) and its own code beside this file
-(the page, the playbooks it ships, its scripts). What's done to them is never recorded in the read record, since
-nothing of the person's is read (reads.py records the rest). Every look, read, listing and run of Shabash's own goes
-through here, so the check on the code (tools/reads_check.py) is a ban on the standard library's own calls anywhere
-else: a read is either reads.*, which records it, or own.*, which says it's Shabash's.
+"""Open, list and run Shabash's own files and programs, checking that each one really is Shabash's.
 
-Each call checks its path is Shabash's own (strictly_ours: the data folder, Shabash's code, the app it ships in or a
-temp folder Shabash made), and each run that it starts one of Shabash's own programs. Under the test suite a path of
-the person's fails (ours); in the app, one that isn't Shabash's is recorded as a read with no reason and written to
-errors.log, so it shows in the privacy report and can't pass unseen. writes_here=True: the folder a write of
-Shabash's goes to, which can be the person's own (a file written into their repo: filewrites.write_their_file), looked
-at only for that write (its mode, Shabash's own unfinished temp files), never read; it isn't checked.
+They're its data folder (~/.shabash, or $SHABASH_HOME in the tests) and its own code beside this file (the
+page, the playbooks it ships, its scripts). What's done to them is never recorded in the read record, since
+nothing of the person's is read (reads.py records the rest). Every look, read, listing and run of Shabash's
+own goes through here, so the check on the code (tools/reads_check.py) is a ban on the standard library's
+own calls anywhere else: a read is either reads.*, which records it, or own.*, which says it's Shabash's.
 
-Standard library only, and only base of Shabash's: the hooks (plugin/hooks) and the receipt (plugin/scripts) carry a
-byte copy of this file (mac/build.sh).
+Each call checks its path is Shabash's own (strictly_ours: the data folder, Shabash's code, the app it ships
+in or a temp folder Shabash made), and each run that it starts one of Shabash's own programs. Under the test
+suite a path of the person's fails (is_own_path); in the app, one that isn't Shabash's is recorded as a read
+with no reason and written to errors.log, so it shows in the privacy report and can't pass unseen.
+
+writes_here=True is for the folder a write of Shabash's goes to, which can be the person's own (a file
+written into their repo: filewrites.write_their_file), looked at only for that write (its mode, Shabash's
+own unfinished temp files), never read; it isn't checked.
+
+Imports the standard library, and only base, childprocesses and reads of Shabash's: the hooks (plugin/hooks) and the receipt
+(plugin/scripts) carry a byte copy of this file (mac/build.sh).
 """
 
 from __future__ import annotations
 
-import functools, os
+import builtins, functools, json, os, stat, sys, time
 
-import base
+import base, childprocesses, reads
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
@@ -38,10 +42,13 @@ def _under(p: str, roots: Sequence[str]) -> bool:
     return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
 
 
-def ours(path: str) -> bool:
-    """Under the suite, where the person's files are those of a made-up home (tests/safe_home.py moves HOME): path
-    isn't in that home, or it's in the data folder or Shabash's own code (as given, or after following links). A
-    path in the home outside them is the person's."""
+def is_own_path(path: str) -> bool:
+    """Whether a path is safe for a test to touch: Shabash's own, or outside the made-up home.
+
+    It's asked under the suite, where the person's files are those of a made-up home (tests/safe_home.py moves
+    HOME): path isn't in that home, or it's in the data folder or Shabash's own code (as given, or after
+    following links). A path in the home outside them is the person's.
+    """
     p = os.path.normpath(os.path.abspath(os.fspath(path)))
     if _under(p, [os.path.normpath(r) for r in (base.data_home(), SHIPPED)]):
         return True  # in the data folder or the code as given: the answer below, without following links
@@ -69,7 +76,10 @@ def _both(paths: Sequence[str]) -> list[str]:
 
 
 def _given_roots(data: str, shipped: str, app: str) -> list[str]:
-    """The data folder, Shabash's code and the app it ships in (Shabash.app, the folder above Contents), as given."""
+    """List the folders that are Shabash's own, as given, without following links.
+
+    They're the data folder, Shabash's code and the app it ships in (Shabash.app, the folder above Contents).
+    """
     return [os.path.normpath(r) for r in (data, shipped, os.path.dirname(app) if app else "") if r]
 
 
@@ -82,11 +92,14 @@ _APP_PATH: list[str] = []  # the app the hooks were installed by, read once a pr
 
 
 def _installed_app() -> list[str]:
-    """In a hook (its code in the data folder): the app that installed it, as it wrote ~/.shabash/bin/app-path
-    (hooks._copy_bin). Read only when a path is in none of the other roots."""
-    if not _APP_PATH:
-        import builtins
+    """Return where the Mac app that installed this hook is, or nothing in a plain checkout.
 
+    It's for a hook, whose code is in the data folder: the app as it wrote ~/.shabash/bin/app-path
+    (hooks._copy_bin).
+
+    Read only when a path is in none of the other roots.
+    """
+    if not _APP_PATH:
         try:
             with builtins.open(os.path.join(base.data_home(), "bin", "app-path")) as fh:
                 _APP_PATH.append(fh.read().strip())
@@ -96,8 +109,11 @@ def _installed_app() -> list[str]:
 
 
 def _temp(p: str) -> bool:
-    """p is in a temp folder Shabash made (tempfile.mkdtemp(prefix="shabash-…"): tools/soak.py's), under
-    the folders macOS keeps temp files in (base.TEMP_ROOTS: fixed, nothing read from the environment)."""
+    """Whether a path is in a temp folder that Shabash made.
+
+    That's one from tempfile.mkdtemp(prefix="shabash-…") (tools/soak.py's), under the folders macOS keeps temp
+    files in (base.TEMP_ROOTS: fixed, nothing read from the environment).
+    """
     for r in base.TEMP_ROOTS:
         if _under(p, (r,)):
             return any(part.startswith("shabash-") for part in p[len(r) :].split(os.sep))
@@ -107,17 +123,23 @@ def _temp(p: str) -> bool:
 # the paths a build of All work checks: thousands, each checked many times
 @functools.lru_cache(maxsize=16384)
 def _given_ours(path: str, data: str, shipped: str, app: str) -> bool:
-    """path (absolute) is in the data folder data, Shabash's code or the app as given, or in a temp folder of
-    Shabash's: a question of these strings alone, looking at nothing on disk, so its answer is kept by all of them
-    (the suite and a checkout's SHABASH_HOME move the data folder within a process, and a test moves SHIPPED). The
-    checks a build makes would each normalise the path and the roots again, tens of thousands of calls a build."""
+    """Whether a path is Shabash's own going by its text alone, without looking at the disk.
+
+    path (absolute) is in the data folder data, Shabash's code or the app as given, or in a temp folder of
+    Shabash's. It's a question of these strings alone, so its answer is kept by all of them (the suite and a
+    checkout's SHABASH_HOME move the data folder within a process, and a test moves SHIPPED).
+
+    The checks a build makes would each normalise the path and the roots again, tens of thousands of calls a build.
+    """
     p = os.path.normpath(path)
     return _under(p, _given_roots(data, shipped, app)) or _temp(p)
 
 
 def strictly_ours(path: str) -> bool:
-    """path is in the data folder, Shabash's code, the app it ships in or a temp folder Shabash made, as given or after
-    following links."""
+    """Whether a path is Shabash's own, as given or after following links.
+
+    That's in the data folder, Shabash's code, the app it ships in or a temp folder Shabash made.
+    """
     given = os.fspath(path)
     # the path as given in a root as given, or a temp folder of Shabash's: the answer below, without resolving any
     # links (realpath walks the path a folder at a time, paid per file by a listing's looks).
@@ -134,8 +156,11 @@ def strictly_ours(path: str) -> bool:
 
 
 def _stray(what: str, record: Callable[[], object]) -> None:
-    """In the app: something not Shabash's went through own. It's recorded (record(), with no reason, so the privacy
-    report shows it) and written to errors.log; a log that can't be written leaves the record."""
+    """Record that something not Shabash's was opened or run as if it were, and let it go on.
+
+    It's for the app: something not Shabash's went through own. It's recorded (record(), with no reason, so the
+    privacy report shows it) and written to errors.log; a log that can't be written leaves the record.
+    """
     record()
     try:
         raise base.Misuse(f"{what} went through own.py but isn't Shabash's: read it through reads.py, with why")
@@ -147,42 +172,49 @@ def _stray(what: str, record: Callable[[], object]) -> None:
 
 
 def _mine(path: str, writes_here: bool = False) -> str:
-    """path, checked to be Shabash's own (writes_here: not checked, see the module's docstring)."""
+    """Return a path after checking that it's Shabash's own.
+
+    With writes_here it isn't checked (see the module's docstring).
+    """
     if writes_here or isinstance(path, int):
         return path
     if base.in_suite():
-        if not ours(path):
+        if not is_own_path(path):
             raise base.Misuse(f"{path!r} isn't in Shabash's data folder or code: read it through reads.py, with why")
     elif not strictly_ours(path):
-        import reads
-
-        _stray(repr(path), lambda: reads.read(os.fspath(path), None))
+        _stray(repr(path), lambda: reads.record_read(os.fspath(path), None))
     return path
 
 
 def _program(argv: Sequence[str], cwd: str | None = None) -> None:
-    """argv starts one of Shabash's own programs: a script or program in its code or the app it ships in (after a
-    launcher such as taskpolicy or the Python running it)."""
-    import sys
+    """Check that a command starts one of Shabash's own programs.
+
+    That's a script or program in its code or the app it ships in (after a launcher such as taskpolicy or the
+    Python running it).
+    """
 
     roots = _roots() + _both([sys.executable] if base.COMPILED else [])  # the data folder holds Shabash's bin
     paths = [a for a in argv if isinstance(a, str) and os.path.isabs(a) and "\n" not in a]
     if base.in_suite():  # a test's stand-in step (sh -c, python -c) is fine; a path of the person's never is
-        if any(not ours(a) for a in paths):
+        if any(not is_own_path(a) for a in paths):
             raise base.Misuse(f"{list(argv)!r} names a path of the person's: run it through reads.py, with why")
         return
     if any(_under(os.path.realpath(a), roots) for a in paths):
         return
-    import reads
 
     _stray(repr(list(argv)[:2]), lambda: reads.record_run(list(argv), None, cwd))
 
 
 class held:
-    """with held(lock, wait): the lock file at lock (one of Shabash's own, made 0600 and never through a link) held
-    for the block, so a read, change and write of a file beside it is one writer's at a time and none is lost to
-    another's. Waited for at most wait seconds (base.lock_within): raises TimeoutError past it, OSError when the
-    lock can't be opened, and then the block never runs."""
+    """Hold a lock file for the length of a block, so only one writer changes a file at a time.
+
+    `with held(lock, wait):` holds the lock file at lock (one of Shabash's own, made 0600 and never through a
+    link), so a read, change and write of a file beside it is one writer's at a time and none is lost to
+    another's.
+
+    Waited for at most wait seconds (base.lock_within): raises TimeoutError past it, OSError when the lock can't be
+    opened, and then the block never runs.
+    """
 
     def __init__(self, lock: str, wait: float) -> None:
         self.lock, self.wait, self.fd = lock, wait, -1
@@ -199,18 +231,23 @@ class held:
 
 
 def write_json(path: str, value: object) -> None:
-    """One of Shabash's JSON files written whole (replace_through_temp): a reader sees the old file or the new one,
-    and two writers, in one process or two, never share a temp file."""
-    import json
+    """Write one of Shabash's JSON files whole, so a reader sees the old file or the new one.
+
+    Two writers, in one process or two, never share a temp file (replace_through_temp).
+    """
 
     replace_through_temp(_mine(path), json.dumps(value), 0o666)
 
 
 def temp_beside(path: str, mode: int, suffix: str = ".tmp") -> tuple[int, str]:
-    """A new file beside path for an all-at-once rewrite, made by this call alone: created new (O_EXCL), never
-    through a link (O_NOFOLLOW), with mode cut by the umask. -> (its fd, its path). Its name is hidden (a dot first, so
-    a folder's readers that skip dot files skip it, as work_sig does) and random, so two writers of one file never
-    share a temp file and one can't rename the other's half-written text into place."""
+    """Create a new temp file next to a file that's about to be rewritten all at once.
+
+    It's made by this call alone: created new (O_EXCL), never through a link (O_NOFOLLOW), with mode cut by the
+    umask. Returns its fd and its path.
+
+    Its name is hidden (a dot first, so a folder's readers that skip dot files skip it, as work_sig does) and random,
+    so two writers of one file never share a temp file and one can't rename the other's half-written text into place.
+    """
     folder, name = os.path.split(path)
     sweep_stale_temps(folder, name, suffix)
     while True:
@@ -225,15 +262,18 @@ STALE_TEMP_SECONDS = 600  # a temp file this old was left by a write that never 
 
 
 def sweep_stale_temps(folder: str, name: str, suffix: str) -> None:
-    """Removes what writes of name that never finished left beside it (a process killed mid-write): regular files
-    named as temp_beside names them, older than STALE_TEMP_SECONDS. Never a link, never anything else. In a repo
-    they would be committed with everything else, and in ~/.claude or ~/.codex each holds a whole copy of the
-    settings."""
-    import stat, time
+    """Remove old temp files left beside a file by writes that never finished.
+
+    A process killed mid-write leaves one. They're regular files named as temp_beside names them for name, older
+    than STALE_TEMP_SECONDS: never a link, never anything else.
+
+    In a repo they would be committed with everything else, and in ~/.claude or ~/.codex each holds a whole copy of
+    the settings.
+    """
 
     head, cut = f".{name[:200]}.", time.time() - STALE_TEMP_SECONDS
     try:
-        names = listdir(folder or ".", writes_here=True)  # the folder a write goes to, for its own temp files
+        names = list_folder(folder or ".", writes_here=True)  # the folder a write goes to, for its own temp files
     except OSError:
         return  # can't list the folder: the write itself will say what's wrong
     for n in names:
@@ -242,7 +282,7 @@ def sweep_stale_temps(folder: str, name: str, suffix: str) -> None:
             continue
         p = os.path.join(folder, n)
         try:
-            st = lstat(p, writes_here=True)  # Shabash's own unfinished temp files, by name
+            st = read_link_stat(p, writes_here=True)  # Shabash's own unfinished temp files, by name
             if stat.S_ISREG(st.st_mode) and st.st_mtime < cut:
                 os.unlink(p)
         except OSError:
@@ -250,10 +290,15 @@ def sweep_stale_temps(folder: str, name: str, suffix: str) -> None:
 
 
 class through_temp:
-    """`with own.through_temp(path, mode) as fh:` a new temp file beside path (temp_beside), opened to write bytes, and
-    renamed over path when the block ends. A block that raises, or a write that fails, raises; the old file stays and
-    the temp file is removed, so no failure leaves one behind. exact_mode sets mode whatever the umask. The one writer through a temp file: replace_through_temp writes
-    text through it, and a stream (archive's gzip copies) writes into fh."""
+    """Write a file through a temp file that replaces it only once the whole write has worked.
+
+    `with own.through_temp(path, mode) as fh:` gives a new temp file beside path (temp_beside), opened to write
+    bytes, and renamed over path when the block ends.
+
+    A block that raises, or a write that fails, raises; the old file stays and the temp file is removed, so no failure
+    leaves one behind. exact_mode sets mode whatever the umask. The one writer through a temp file:
+    replace_through_temp writes text through it, and a stream (archive's gzip copies) writes into fh.
+    """
 
     def __init__(self, path: str, mode: int, suffix: str = ".tmp", exact_mode: bool = False) -> None:
         self.path, self.mode, self.suffix, self.exact_mode = path, mode, suffix, exact_mode
@@ -294,26 +339,33 @@ def replace_through_temp(
     exact_mode: bool = False,
     last_look: Callable[[], None] | None = None,
 ) -> None:
-    """Writes text into a new temp file beside path, then renames it over path (through_temp). A write that fails
-    raises, the old file stays, and the temp file is removed. last_look: run just before the rename, and raises to
-    stop it."""
+    """Replace a file's contents all at once, leaving the old file as it was if the write fails.
+
+    It writes text into a new temp file beside path, then renames it over path (through_temp). A write that
+    fails raises, and the temp file is removed. last_look is run just before the rename, and raises to stop it.
+    """
     with through_temp(path, mode, suffix, exact_mode) as fh:
         fh.write(text if isinstance(text, bytes) else text.encode())
         if last_look:
             last_look()
 
 
-def open(path: str, mode: Literal["w", "a"], encoding: str | None = None) -> IO[str]:
-    """A file of Shabash's opened to write text, as the builtin open(path, mode) does. A read uses open_text or
-    open_bytes, and a file whose bytes are rewritten in place open_update_bytes."""
-    import builtins
+def open_text_to_write(path: str, mode: Literal["w", "a"], encoding: str | None = None) -> IO[str]:
+    """Open one of Shabash's own files to write or add text.
+
+    It's as the builtin open(path, mode) does.
+
+    A read uses open_text or open_bytes, and a file whose bytes are rewritten in place open_update_bytes.
+    """
 
     return builtins.open(_mine(path), mode, encoding=encoding)
 
 
 def open_update_bytes(path: str) -> IO[bytes]:
-    """A file of Shabash's opened to read and rewrite its bytes in place, as the builtin open(path, "r+b") does."""
-    import builtins
+    """Open one of Shabash's own files to read and rewrite its bytes in place.
+
+    It's as the builtin open(path, "r+b") does.
+    """
 
     return builtins.open(_mine(path), "r+b")
 
@@ -321,34 +373,50 @@ def open_update_bytes(path: str) -> IO[bytes]:
 def open_text(
     path: str, *, encoding: str | None = None, errors: str | None = None, newline: str | None = None
 ) -> IO[str]:
-    """A file of Shabash's opened to read as text, as the builtin open(path, "r", ...) does."""
-    import builtins
+    """Open one of Shabash's own files to read as text.
+
+    It's as the builtin open(path, "r", ...) does.
+    """
 
     return builtins.open(_mine(path), "r", encoding=encoding, errors=errors, newline=newline)
 
 
 def read_dict(path: str) -> dict[str, object] | None:
-    """The JSON object in one of Shabash's own files, or None when there's no usable one (base.json_file_object)."""
+    """Return the JSON object in one of Shabash's own files, or None when there's no usable one.
+
+    It's read by base.json_file_object.
+    """
     return base.json_file_object(lambda: open_text(path))
 
 
 def open_bytes(path: str) -> IO[bytes]:
-    """A file of Shabash's opened to read its bytes, as the builtin open(path, "rb") does."""
-    import builtins
+    """Open one of Shabash's own files to read its bytes.
+
+    It's as the builtin open(path, "rb") does.
+    """
 
     return builtins.open(_mine(path), "rb")
 
 
 def os_open(path: str, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
-    """os.open; a path relative to a folder's descriptor (dir_fd=) is that folder's, checked where it was opened."""
+    """Open one of Shabash's own files at the system level, and return its file descriptor.
+
+    It's os.open; a path relative to a folder's descriptor (dir_fd=) is that folder's, checked where it was
+    opened.
+    """
     return os.open(path if dir_fd is not None else _mine(path), flags, mode, dir_fd=dir_fd)
 
 
 def folder_fd(top: str, names: list[str], make: bool = False, mode: int = 0o777) -> int:
-    """An open fd for the folder top/names..., each name below top opened without following a link; made (with mode,
-    as os.makedirs would) when make. Raises OSError for a link or anything that isn't a folder. The caller closes it.
-    The one walk down from a folder of Shabash's own: the checklists folder's files (listindex.py) and each thread's
-    log (threadlog.py) are reached by it."""
+    """Open a folder inside one of Shabash's own, never following a link on the way down.
+
+    It returns an open fd for the folder top/names..., each name below top opened without following a link; made
+    (with mode, as os.makedirs would) when make.
+
+    Raises OSError for a link or anything that isn't a folder. The caller closes it. The one walk down from a folder
+    of Shabash's own: the checklists folder's files (listindex.py) and each thread's log (threadlog.py) are reached by
+    it.
+    """
     if make:
         os.makedirs(top, exist_ok=True)
     fd = os_open(top, os.O_RDONLY | os.O_DIRECTORY)  # top is Shabash's own, wherever it lives
@@ -367,10 +435,12 @@ def folder_fd(top: str, names: list[str], make: bool = False, mode: int = 0o777)
 
 
 def open_file(d: int, name: str, flags: int, mode: int = 0o666) -> int:
-    """os.open(name, flags, mode) in the folder d (folder_fd's), for a plain file only: never through a link
-    (O_NOFOLLOW), and never left waiting on a pipe (opened O_NONBLOCK, which is cleared once it's known to be a plain
-    file)."""
-    import errno, fcntl, stat  # here: most hook runs open no file this way
+    """Open a plain file in a folder that's already open, refusing a link, a pipe or anything else.
+
+    It's os.open(name, flags, mode) in the folder d (folder_fd's): never through a link (O_NOFOLLOW), and never
+    left waiting on a pipe (opened O_NONBLOCK, which is cleared once it's known to be a plain file).
+    """
+    import errno, fcntl  # lazy: start-up, most hook runs open no file this way
 
     fd = os_open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode, dir_fd=d)
     try:
@@ -384,8 +454,11 @@ def open_file(d: int, name: str, flags: int, mode: int = 0o666) -> int:
 
 
 def one_file(fd: int) -> os.stat_result:
-    """The open file's stat, when it's a plain file with one name; raises OSError for a hard link or anything else."""
-    import errno, stat
+    """Return an open file's details, refusing one that isn't a plain file with a single name.
+
+    They're its stat; it raises OSError for a hard link or anything else.
+    """
+    import errno  # lazy: start-up
 
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
@@ -394,18 +467,22 @@ def one_file(fd: int) -> os.stat_result:
 
 
 def open_made(d: int, name: str, flags: int, mode: int = 0o666) -> int:
-    """open_file for a file that is made when it isn't there (flags with O_CREAT, without O_EXCL): opened as it is,
-    which is the usual case and one open; made (O_EXCL) only when it isn't there; and, when another writer made it in
-    between, opened as theirs. On macOS an open that may make a file at a folder's fd, without O_EXCL, can raise
-    FileNotFoundError while another process is making that same file (racing writers on a new thread's log lose a
-    line); one that only opens, or only makes, can't. The one shape for
-    every such open: a thread's log and its lock (threadlog), a company's index lock and a file written below a folder
-    (checklist).
+    """Open a file, making it when it isn't there, safely while other processes do the same.
+
+    It's open_file for a file that is made when it isn't there (flags with O_CREAT, without O_EXCL): opened as
+    it is, which is the usual case and one open; made (O_EXCL) only when it isn't there; and, when another
+    writer made it in between, opened as theirs. On macOS an open that may make a file at a folder's fd, without
+    O_EXCL, can raise FileNotFoundError while another process is making that same file (racing writers on a new
+    thread's log lose a line); one that only opens, or only makes, can't. The one shape for every such open: a
+    thread's log and its lock (threadlog), a company's index lock (listindex) and a file written below a folder
+    (belowfiles).
+
     What can happen between its steps: two writers both find nothing, one makes it, the other's make says it's there
-    and it opens that one; a writer finds nothing while another has just made it, and its make says so the same way;
-    a file there at the first open is opened, whoever made it. Only a file taken away after another writer made it
+    and it opens that one; a writer finds nothing while another has just made it, and its make says so the same way; a
+    file there at the first open is opened, whoever made it. Only a file taken away after another writer made it
     (between this writer's make and its last open) raises FileNotFoundError: a list put away in that instant; a lock
-    is never removed while it's a plain file."""
+    is never removed while it's a plain file.
+    """
     if not flags & os.O_CREAT or flags & os.O_EXCL:
         return open_file(d, name, flags, mode)
     try:
@@ -419,101 +496,116 @@ def open_made(d: int, name: str, flags: int, mode: int = 0o666) -> int:
 
 
 def gzip_open(path: str) -> gzip.GzipFile:
-    """A gzipped file of Shabash's (an archived transcript) opened to read its bytes."""
-    import gzip
+    """Open one of Shabash's own gzipped files to read its bytes, such as an archived transcript."""
+    import gzip  # lazy: start-up
 
     return gzip.open(_mine(path), "rb")
 
 
 def tarfile_open(path: str) -> tarfile.TarFile:
-    import tarfile
+    import tarfile  # lazy: start-up
 
     return tarfile.open(_mine(path))
 
 
-def copy(src: str, dst: str, keep_stat: bool = False) -> str:
-    """src copied to dst (shutil.copy2 when keep_stat, else copyfile)."""
-    import shutil
+def copy_file(src: str, dst: str, keep_stat: bool = False) -> str:
+    """Copy one of Shabash's own files to another path, keeping its dates and permissions if asked.
+
+    It's shutil.copy2 when keep_stat, else copyfile, from src to dst.
+    """
+    import shutil  # lazy: start-up
 
     return shutil.copy2(_mine(src), dst) if keep_stat else shutil.copyfile(_mine(src), dst)
 
 
-def copytree(
+def copy_folder(
     src: str, dst: str, *, symlinks: bool = False, ignore: Callable[[str, list[str]], Iterable[str]] | None = None
 ) -> str:
-    """shutil.copytree: dst, a copy of src's folder."""
-    import shutil
+    """Copy one of Shabash's own folders, with everything in it, and return the copy's path.
+
+    It's shutil.copytree, from src to dst.
+    """
+    import shutil  # lazy: start-up
 
     shutil.copytree(_mine(src), dst, symlinks=symlinks, ignore=ignore)
     return dst  # what shutil.copytree gives back
 
 
-def exists(path: str) -> bool:
+def is_path_there(path: str) -> bool:
     return os.path.exists(_mine(path))
 
 
-def lexists(path: str, writes_here: bool = False) -> bool:
+def is_path_or_link_there(path: str, writes_here: bool = False) -> bool:
     return os.path.lexists(_mine(path, writes_here))
 
 
-def isdir(path: str) -> bool:
+def is_folder(path: str) -> bool:
     return os.path.isdir(_mine(path))
 
 
-def isfile(path: str) -> bool:
+def is_file(path: str) -> bool:
     return os.path.isfile(_mine(path))
 
 
-def islink(path: str, writes_here: bool = False) -> bool:
+def is_link(path: str, writes_here: bool = False) -> bool:
     return os.path.islink(_mine(path, writes_here))
 
 
-def getmtime(path: str) -> float:
+def read_modified_time(path: str) -> float:
     return os.path.getmtime(_mine(path))
 
 
-def getsize(path: str) -> int:
+def read_file_size(path: str) -> int:
     return os.path.getsize(_mine(path))
 
 
-def stat(
+def read_stat(
     path: str, writes_here: bool = False, *, dir_fd: int | None = None, follow_symlinks: bool = True
 ) -> os.stat_result:
-    """os.stat; a name relative to a folder's descriptor (dir_fd=) is that folder's, checked where it was opened."""
+    """Return the size, times and other details the system keeps for one of Shabash's own files.
+
+    It's os.stat; a name relative to a folder's descriptor (dir_fd=) is that folder's, checked where it was
+    opened.
+    """
     return os.stat(
         path if dir_fd is not None else _mine(path, writes_here), dir_fd=dir_fd, follow_symlinks=follow_symlinks
     )
 
 
-def lstat(path: str, writes_here: bool = False) -> os.stat_result:
+def read_link_stat(path: str, writes_here: bool = False) -> os.stat_result:
     return os.lstat(_mine(path, writes_here))
 
 
-def listdir(path: str | int = ".", writes_here: bool = False) -> list[str]:
+def list_folder(path: str | int = ".", writes_here: bool = False) -> list[str]:
     return os.listdir(path if isinstance(path, int) else _mine(path, writes_here))
 
 
-def scandir(path: str) -> Iterator[os.DirEntry[str]]:
+def scan_folder(path: str) -> Iterator[os.DirEntry[str]]:
     return os.scandir(_mine(path))
 
 
-def walk(top: str) -> Iterator[tuple[str, list[str], list[str]]]:
+def walk_folder(top: str) -> Iterator[tuple[str, list[str], list[str]]]:
     return os.walk(_mine(top))
 
 
-def glob(pattern: str) -> list[str]:
-    import glob as _glob
+def find_matching_paths(pattern: str) -> list[str]:
+    import glob as _glob  # lazy: start-up
 
     return _glob.glob(_mine(pattern))
 
 
 def run_process(
     argv: Sequence[str], *, cwd: str | None = None, timeout: float | None = None, capture_output: bool = False
-) -> base.Ran:
-    """One of Shabash's own programs or steps run: it records what it reads itself. It has no terminal to ask at, so
-    it runs in a session of its own and its time limit ends what it started too (base.run_grouped)."""
+) -> childprocesses.Ran:
+    """Run one of Shabash's own programs and wait for it to end.
+
+    It records what it reads itself.
+
+    It has no terminal to ask at, so it runs in a session of its own and its time limit ends what it started too
+    (childprocesses.run_grouped).
+    """
     _program(argv, cwd)
-    return base.run_grouped(list(argv), cwd=cwd, timeout=timeout, capture_output=capture_output)
+    return childprocesses.run_grouped(list(argv), cwd=cwd, timeout=timeout, capture_output=capture_output)
 
 
 def run_text(
@@ -524,15 +616,17 @@ def run_text(
     timeout: float | None = None,
     env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """run_process, given input and giving back its output, as text (subprocess.run(capture_output=True,
-    text=True))."""
-    import subprocess
+    """Run one of Shabash's own programs with the input given, and return its output as text.
+
+    It's as subprocess.run(capture_output=True, text=True) does.
+    """
+    import subprocess  # lazy: start-up
 
     _program(argv, cwd)
     return subprocess.run(list(argv), input=input, cwd=cwd, timeout=timeout, env=env, capture_output=True, text=True)
 
 
-def popen(
+def start_process(
     argv: Sequence[str],
     *,
     stdin: int | None = None,
@@ -542,8 +636,11 @@ def popen(
     env: Mapping[str, str] | None = None,
     start_new_session: bool = False,
 ) -> subprocess.Popen[str]:
-    """One of Shabash's own steps started (subprocess.Popen, its output as text): it records what it reads itself."""
-    import subprocess
+    """Start one of Shabash's own programs without waiting for it to end.
+
+    It's subprocess.Popen, its output as text; the program records what it reads itself.
+    """
+    import subprocess  # lazy: start-up
 
     _program(argv, cwd)
     return subprocess.Popen(
@@ -558,12 +655,14 @@ def popen(
     )
 
 
-def detached(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
-    """One of Shabash's own programs started on its own (popen): no input or output, in a session of its own, so it
-    outlives the hook that starts it."""
-    import subprocess
+def start_detached_process(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
+    """Start one of Shabash's own programs so that it goes on after the hook that started it ends.
 
-    return popen(
+    It's started by start_process with no input or output, in a session of its own.
+    """
+    import subprocess  # lazy: start-up
+
+    return start_process(
         argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

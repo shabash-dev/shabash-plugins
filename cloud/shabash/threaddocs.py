@@ -9,7 +9,7 @@ and plan parts cite. Read through a cache keyed by each file's identity, as the 
 from __future__ import annotations
 
 import os, re
-import base, belowfiles, endsteps, listchecks, listindex
+import base, belowfiles, endsteps, flags, levers, listchecks, listindex, standards
 from checklist_text import ITEM, Line, STEP_ID, FENCE
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -27,7 +27,7 @@ NOTES = ".notes.md"
 MOVED_WITH = (*DOC_FILES, PR, NOTES)  # the files beside a list that go where it goes (_move_doc)
 
 
-def beside(p: str, suffix: str) -> str:
+def build_sibling_path(p: str, suffix: str) -> str:
     """Return the path of a file kept beside the list at p: its name without .md, then suffix.
 
     The suffix is such as `.spec.md` or `.plan.md`."""
@@ -36,14 +36,14 @@ def beside(p: str, suffix: str) -> str:
 
 def notes_path(p: str) -> str:
     """Return where the agent keeps its own notes for the list at p."""
-    return beside(p, NOTES)
+    return build_sibling_path(p, NOTES)
 
 
 def doc_paths(p: str) -> list[str]:
     """Return the paths of the list at p's spec and plan, in that order.
 
     Found from the list's path, which the index finds by the thread's id; never read as lists."""
-    return [beside(p, x) for x in DOC_FILES]
+    return [build_sibling_path(p, x) for x in DOC_FILES]
 
 
 def doc_path(p: str) -> str:
@@ -131,7 +131,6 @@ def _doc_reads(p: str) -> list[tuple[str, os.stat_result] | None]:
 
     Each is read up to levers.DOC_READ_MAX; its parts after that aren't shown. A file that can't be read counts as
     not there."""
-    import levers
 
     out: list[tuple[str, os.stat_result] | None] = []
     for f in doc_paths(p):
@@ -180,7 +179,6 @@ def read_doc(p: str) -> DocRead | None:
 
     None with no spec. {"read": the rule ids its `Standards read:` line names, which an old spec has, "parts":
     [{"id", "title", "lines", "done", "total"}]}."""
-    import standards
 
     text = doc_texts(p)[0]
     if text is None:
@@ -202,12 +200,11 @@ def read_plan(p: str) -> PlanRead | None:
     part serving itself, its opening the lines above its first part with their headings left out, as the drawer never
     showed them, and no design part: it was written before plans had one. A newer spec with no plan file yet has no
     plan: None. None also with neither file."""
-    import standards
 
     spec, plan = doc_texts(p)
     if plan is not None:
         before, parts, design, notes = doc_parts(plan, PLAN_PART)
-        serving(parts)
+        set_served_ids(parts)
         top = next((k for k, x in enumerate(before) if x.startswith("#")), len(before))
         known = standards.guide_rules()
         read = standards.doc_named(plan, known)
@@ -219,7 +216,7 @@ def read_plan(p: str) -> PlanRead | None:
             "rules": rules_said(read, known),
             "parts": parts,
             "notes": notes,
-            "risks": risks(notes),
+            "risks": read_risks(notes),
             "path": plan_path(p),
         }
     if spec is None or not holds_plan(spec):
@@ -243,7 +240,7 @@ def read_plan(p: str) -> PlanRead | None:
     }
 
 
-def serving(parts: list[DocPart]) -> None:
+def set_served_ids(parts: list[DocPart]) -> None:
     """Set each plan part's spec ids from the end of its title, cut from the title; returns nothing.
 
     The parts are changed in place. A part whose title names no ids serves none: []."""
@@ -291,7 +288,7 @@ def design_choice(design: list[str] | None) -> DesignChoice:
     at its first ` — `, each option on its own line with its reason; an old line with no dash is all its way, its why
     "". Each is [] when it has none. "design_rest": its other lines, for the drawer's fold, so the page never reads
     the format itself; "choices": the same lines as the Work tab's Decisions shows them, each in the way's own words
-    (choices). With no Design part, all are empty."""
+    (read_choices). With no Design part, all are empty."""
     lines = [x.strip() for x in design or []]
     downs = [m.group(1).strip().partition(WHY_NOT) for x in lines if (m := TURNED_DOWN.match(x))]
     picked = [m.group(1).strip() for x in lines if (m := PICKED.match(x))]
@@ -300,7 +297,7 @@ def design_choice(design: list[str] | None) -> DesignChoice:
         "picked": picked,
         "turned_down": turned,
         "design_rest": [x for x in lines if not (PICKED.match(x) or TURNED_DOWN.match(x))],
-        "choices": choices(picked, turned, ways(lines)),
+        "choices": read_choices(picked, turned, read_ways(lines)),
     }
 
 
@@ -326,7 +323,7 @@ WHY_PICKED = ", because "
 _NEXT_WAY = re.compile(r";\s+(\((?:[A-Za-z]|\d{1,2})\)|[A-Z]|\d{1,2})\s+[—–]\s+")
 
 
-def ways(lines: list[str]) -> dict[str, str]:
+def read_ways(lines: list[str]) -> dict[str, str]:
     """Return the ways a Design part weighed, by their label in small letters; empty for unlabelled ways.
 
     Read from its `Ways weighed:` line, split at ";", else, in a plan with no such line, its first lines lettered A,
@@ -366,12 +363,12 @@ def _named(said: str, weighed: dict[str, str]) -> tuple[str, str] | None:
     return (next(g for g in m.groups() if g).lower(), _AFTER_LABEL.sub("", said[m.end() :])) if m else None
 
 
-def choices(picked: list[str], turned: list[TurnedDown], weighed: dict[str, str]) -> list[Choice]:
+def read_choices(picked: list[str], turned: list[TurnedDown], weighed: dict[str, str]) -> list[Choice]:
     """Return a Design part's Picked and Turned down lines as the Decisions rows, the picked first.
 
     Each row is {"picked", "way", "why"}. A line that names its way only by a label said nothing with the numbered
     ways not on screen, and many plans name their way so. A line that names its way in words is as written. One that
-    names it by a label (_named) says the way's own words from `Ways weighed:` (ways), with the line's own words as
+    names it by a label (_named) says the way's own words from `Ways weighed:` (read_ways), with the line's own words as
     its why; with no words for the label there, its own words after the label, unless they only give a reason
     ("because …") or name another way by its label; and with neither, it isn't a row: the plan's file has it. A
     Picked line in its own words is split at its form's first ", because " (WHY_PICKED) into the choice and its why,
@@ -424,7 +421,7 @@ RISK_OWN = re.compile(r"^Risk:\s+(\S.*)$")
 RISK_CHECK = re.compile(r"^Check:\s+(\S.*)$")
 
 
-def risks(notes: list[DocPart]) -> list[Risk]:
+def read_risks(notes: list[DocPart]) -> list[Risk]:
     """Return a plan's Review Focus lines as risks, each with what's expected and what checks it.
 
     Each is {"text": the input or failure it names, "expects": what a person expects then, "covered": the check that
@@ -512,7 +509,6 @@ def doc_files(p: str) -> list[tuple[str, str]]:
     """Return the path and text of the list's spec and plan, those written; empty with design checks off.
 
     Design checks are the person's switch in Settings."""
-    import flags
 
     if not flags.person_on("design_checks"):
         return []
@@ -535,7 +531,6 @@ def with_doc_tests(p: str, tests: list[TestLine]) -> list[TestLine]:
     The testing plan is part of the implementation plan: the doc's checks are its spec's and its plan's, under each
     part and in a `## Testing` part, read as the list's are. A check on both, by its words, is the list's. With
     design checks off the doc's are hidden, as doc_files hides them; the list's are copied either way."""
-    import flags
 
     return and_doc_tests(p, tests) if flags.person_on("design_checks") else tests + []
 
@@ -574,7 +569,6 @@ def doc_open(c: ListFile | None) -> list[str]:
     after the PR. [] with no list or doc, or with design checks off, which hide the doc. A spec with no plan yet
     gives one item, to write the plan, while the work is open, and [] once its steps are done. Otherwise a list's doc
     could have boxes open under Follow-up while its list was all ticked and be called finished."""
-    import flags
 
     if not (c and c.get("path") and flags.person_on("design_checks")):
         return []  # with design checks off the doc is hidden, and holds nothing back (doc_files)
@@ -587,9 +581,8 @@ def doc_open(c: ListFile | None) -> list[str]:
             return []
         if c.get("recorded"):  # its plan is saved through the helper, and Shabash writes its file from the record
             return ["Save its plan with save_plan"]
-        import standards
 
-        return [f"Write its implementation plan at `{standards.shown(plan_path(c['path']))}`"]
+        return [f"Write its implementation plan at `{standards.shorten_shown_path(plan_path(c['path']))}`"]
     return list(worked[0])
 
 
@@ -608,14 +601,14 @@ def open_parts(spec: str | None, plan: str | None) -> list[tuple[str, str]] | No
     None when the doc isn't written. Each is (its part's id, its words). A person's `You:` step and `Test (you)` or
     `Test (team)` lines are left out. A spec step no plan part builds is no longer open work: the plan is the design
     doc, with no build parts, so a task is never held to write one. The plan parts built here are changed in place."""
-    import threadlog  # lazily: a hook that reads no doc's parts never loads the log reader
+    import threadlog  # lazy: start-up, a hook that reads no doc's parts never loads the log reader
 
     if not _written(spec, plan):
         return None
     steps = doc_parts(spec or "", DOC_PART)[1]
     if plan is not None:
         parts = doc_parts(plan, PLAN_PART)[1]
-        serving(parts)
+        set_served_ids(parts)
     else:
         parts = _self_served(steps)
     return [
@@ -623,6 +616,6 @@ def open_parts(spec: str | None, plan: str | None) -> list[tuple[str, str]] | No
         for part in parts
         for ln in part["lines"]
         if ln.get("done") is False
-        and not threadlog.yours(ln["text"])
+        and not threadlog.is_persons_step(ln["text"])
         and not re.match(r"\s*test\s*\((you|team)", ln["text"], re.I)
     ]

@@ -6,7 +6,7 @@ and keeps no state, so it holds nothing a test sets. Standalone (kinds.py alone)
 from __future__ import annotations
 
 import datetime, re
-import kinds
+import kinds, levers
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -50,8 +50,10 @@ MERGED_IN = re.compile(r"(?m)^Merged in #(\d+) on \d{4}-\d\d-\d\d\.[ \t]*$")
 # whose work it is when it's someone else's: a part handed to another engineer (docs/HOW-EACH-REPO-SHIPS.md)
 # what shows a finished task's goal is met, in Claude's words: the commit, the test that passed, the page
 # (docs/HOW-EACH-REPO-SHIPS.md piece 6). Shown on the row; done never waits for it
-PROOF = re.compile(r"(?im)^Proof:[ \t]*(\S[^\n]*)$")  # the rest of the line: words(), cut to levers.PROOF_SHOWN_MAX
-# a header line's name is levers.HEADER_CHARS at most, here and in COMPANY and SHORT (threadrecord.missing refuses
+PROOF = re.compile(
+    r"(?im)^Proof:[ \t]*(\S[^\n]*)$"
+)  # the rest of the line: read_matched_words(), cut to levers.PROOF_SHOWN_MAX
+# a header line's name is levers.HEADER_CHARS at most, here and in COMPANY and SHORT (threadrecord.list_missing refuses
 # a longer one by that number; tests/test_threadrecord_missing.py holds the two together)
 OWNER = re.compile(r"(?im)^Owner:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
 # the work only changes files git ignores: no branch, no PR, Done once ticked with its Proof line
@@ -61,7 +63,7 @@ IGNORED_LINE = "Files: ignored by git"
 # picks it up knows: a chat that moves to a new thread finishes or hands off the last one
 HANDOFF = re.compile(
     r"(?im)^Hand-off:[ \t]*(\S[^\n]*)$"
-)  # the rest of the line: words(), cut to levers.HANDOFF_SHOWN_MAX
+)  # the rest of the line: read_matched_words(), cut to levers.HANDOFF_SHOWN_MAX
 # which of the person's own companies the work is in, as Claude picked it (companies.py; D55): only where
 # the person has named companies
 COMPANY = re.compile(r"(?im)^Company:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
@@ -87,7 +89,7 @@ TEST_RESULTS = kinds.TEST_RESULTS
 TEST_BOX = re.compile(r"(?i)^[-*][ \t]+\[[ xX]\][ \t]+(?=Test(?:[ \t]*\([^)\n]{1,60}\))?[ \t]+(?:passed|failed):)")
 
 
-def words(m: re.Match[str] | None, group: int = 1) -> str:
+def read_matched_words(m: re.Match[str] | None, group: int = 1) -> str:
     """Return a matched line's words, its trailing spaces and tabs off.
 
     The patterns above take the rest of the line."""
@@ -111,7 +113,7 @@ def item_line(text: str, done: object = False) -> str:
     return f"- [{'x' if done else ' '}] {text}"
 
 
-def slug(x: object, n: int = 80) -> str:
+def make_slug(x: object, n: int = 80) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", str(x)).strip("-")[:n] or "work"
 
 
@@ -154,7 +156,7 @@ def step_line(item: ListStep, line: str) -> None:
             item["result"] = _RESULT_LOOKUP[result]
 
 
-def parse(text: str) -> tuple[list[ListStep], list[str]]:
+def parse_checklist(text: str) -> tuple[list[ListStep], list[str]]:
     """Parse a list's text into its steps and its follow-ups not yet started.
 
     The steps are those above Follow-up, each with the lines indented under it (step_line)."""
@@ -249,7 +251,6 @@ def repo_list(names: object) -> list[str]:
     """Return repo names as one list keeps them: cleaned, each once, in order, up to the maximum.
 
     At most levers.REPOS_NAMED_MAX. Empty names are left out; anything but a list or tuple gives []."""
-    import levers
 
     given = names if isinstance(names, (list, tuple)) else []  # a list of names (one string is no list)
     out = [n for n in dict.fromkeys(repo_name(x) for x in given if isinstance(x, str)) if n]

@@ -1,9 +1,13 @@
-"""Cursor, as Shabash knows it: its folder, its hooks, commands and helper files, its command line tool and Mac app,
-the files of its own in a repo, and what its hooks can and can't do. Plain data, read and copied as agent_claude.py
-says; its commands are Claude Code's kind and it runs where Codex runs, so it reads those pieces of agent_shared.py."""
+"""What Shabash knows about Cursor, kept as plain data.
+
+It holds its folder, its hooks, commands and helper files, its command line tool and Mac app, the files of its own in
+a repo, and what its hooks can and can't do. It's read and copied as agent_claude.py says; its commands are Claude
+Code's kind and it runs where Codex runs, so it reads those pieces of agent_shared.py.
+"""
 
 from __future__ import annotations
 
+import json
 import agent_shared  # its commands are typed, named and filed as Claude Code's, and it runs where Codex runs
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
@@ -12,20 +16,22 @@ if TYPE_CHECKING:
 
 
 def read_step_result(e: Mapping[str, object]) -> bool | None:
-    """Whether the shell step this hook event (in Claude Code's names: agentio.normalize) reports passed: True, False,
-    or None when the event doesn't say. Seen with cursor-agent (tools/hook_probe.py; docs/SETTINGS.md §4.9):
-    a step that exits 0 comes as postToolUse, tool_name `Shell`, its tool_output a JSON object written as text with
-    `output` and `exitCode`; one that exits non-zero comes as postToolUseFailure only, failure_type `error`,
-    is_interrupt false, with error_message and no exit code. A postToolUse whose exitCode isn't 0 is a fail too. A
-    timeout or a denied step (failure_type `timeout`, `permission_denied`), an interrupt and an event without the
-    fields seen say nothing."""
+    """Return whether the shell step a hook event reports passed, or None when the event doesn't say.
+
+    The event is in Claude Code's names (agentio.normalize).
+
+    Seen with cursor-agent (tools/hook_probe.py; docs/SETTINGS.md §4.9): a step that exits 0 comes as postToolUse,
+    tool_name `Shell`, its tool_output a JSON object written as text with `output` and `exitCode`; one that exits
+    non-zero comes as postToolUseFailure only, failure_type `error`, is_interrupt false, with error_message and no
+    exit code. A postToolUse whose exitCode isn't 0 is a fail too. A timeout or a denied step (failure_type `timeout`,
+    `permission_denied`), an interrupt and an event without the fields seen say nothing.
+    """
     kind = e.get("hook_event_name")
     if kind == "PostToolUseFailure":
         return False if e.get("failure_type") == "error" and e.get("is_interrupt") is False else None
     out = e.get("tool_response") if kind == "PostToolUse" else None
     if not isinstance(out, str):
         return None
-    import json  # only for a shell step's end
 
     try:
         got = json.loads(out)

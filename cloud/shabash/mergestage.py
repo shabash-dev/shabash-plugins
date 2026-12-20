@@ -3,8 +3,9 @@
 The person decides whether Claude may merge PRs into a feature branch as one choice, and feature branches into the
 default branch as another; Shabash decides from the stage of the thread and its PR whether this merge may go now.
 
-A chat is one feature branch, its threads the PRs into it (listindex.chats). Each `gh pr merge` is one of these, by
-the PR's base and head as GitHub has them and the chat branches Shabash keeps, matched by name only as git names them:
+A chat is one feature branch, its threads the PRs into it (listindex.read_chat_branches). Each `gh pr merge` is one of
+these, by the PR's base and head as GitHub has them and the chat branches Shabash keeps, matched by name only as git
+names them:
 
   kind     the PR                                   the person's choice  its stage, before Claude merges it
   thread   into a chat's branch                     merge_feature        the thread's list is finished, and the thread
@@ -88,7 +89,10 @@ def _chat_branch_held(
     company: str,
     pr: Mapping[str, object],
 ) -> tuple[str, Said] | None:
-    """Say why a chat's branch may not merge into the default branch yet, or None when its threads are ready."""
+    """Say why a feature branch may not merge into the default branch yet, or None when it may.
+
+    It's a chat's branch, and it may once its threads are ready.
+    """
     import chatmerge_gate
 
     def read(a: list[str]) -> tuple[str | None, str]:
@@ -111,7 +115,7 @@ def held(
     added its block for the repo (blocks.py): a thread's list and order and a chat's branch's threads under
     thread-order, a teammate's approval under teammate-approves, the checks before a merge into the default branch under main-checks; with no
     merge theirs and none of them added, nothing is read (R-merge-choices' control)."""
-    import blocks, chat_place, ghrepo, listindex, repotop, rulebook, chatmerge_gate  # chat_place: one of the prompt hook's parts
+    import blocks, chat_place, default_branch, ghrepo, listindex, repotop, rulebook, chatmerge_gate  # chat_place: one of the prompt hook's parts
 
     w = chat_place.repo_at(cwd, home) if cwd else None
     chosen = repotop.choices(w.folder or "") if w else None
@@ -137,11 +141,11 @@ def held(
         return _as(yes, _said(UNREAD, named=named, why=why or "gh gave no answer"))
     # the default branch as git has it now, by the remotes that fetch the PR's repo, else the last build's
     local = chatmerge_gate.Local(w.folder or cwd, deadline, "chat-tracking")  # a git that can't say: the build's
-    remotes = chat_place.fetching(ghrepo.parse_github(str(pr.get("url") or "")), local.git)
-    names = chat_place.default_now(p, remotes, local.git)
+    remotes = default_branch.fetching(ghrepo.parse_github(str(pr.get("url") or "")), local.git)
+    names = default_branch.default_now(p, remotes, local.git)
     default = base if base in names else min(names, default=None)  # a name that isn't the base: the PR goes elsewhere
-    chats = listindex.chats(p["key"])
-    k = chatmerge_gate.kind(base, head, default, {r["branch"] for r in chats.values()})
+    chats = listindex.read_chat_branches(p["key"])
+    k = chatmerge_gate.classify_merge(base, head, default, {r["branch"] for r in chats.values()})
     if k == "unknown":
         return _as(yes, _said(NO_DEFAULT, (chat_lines.NEXT, chat_lines.NO_DEFAULT_NEXT), base=base))
     into_main = k in ("session", "main")
@@ -193,7 +197,7 @@ def _thread_held(
 
     tid = chat_marks.thread_of(prmarks.of_pr(key, pr, home))
     c = listread.by_id(tid) if tid else None
-    if not listprogress.ready(c):
+    if not listprogress.is_work_finished(c):
         import fixcheck
 
         said = fixcheck.still_open(c)
@@ -227,7 +231,7 @@ def _person(
     The waits are gates.person_waits' (docs/SETTINGS.md §4.6), each with gates.PAST: where the person added the
     teammate-approves block for the repo (held), a team's or their own. A thread PR in it that went over the size never
     makes it wait: the size is no hard stop on merging. A reviewDecision gh didn't give holds a team's repo (gates.WAITS "unread"); an own repo goes on
-    by its checks. In a team's repo it also waits until a teammate approves its head commit (gates.approved), its
+    by its checks. In a team's repo it also waits until a teammate approves its head commit (gates.is_head_approved), its
     reviews read through read (gh_read) only where GitHub's own decision doesn't already ask for a person."""
     import choices, gates
 
@@ -276,7 +280,7 @@ def _approval(pr: Mapping[str, object], read: Callable[[list[str]], tuple[str | 
     if reviews is None:
         said = why or "an answer that isn't JSON"
         return [("reviews", f"{gates.WAITS['reviews']} ({said})")]
-    if gates.approved(reviews, login, str(pr.get("headRefOid") or "")):
+    if gates.is_head_approved(reviews, login, str(pr.get("headRefOid") or "")):
         return []
     # no one but its author can approve it on GitHub: an approval that can never come isn't waited for, and the merge
     # goes on by its checks, as in the person's own repo. A list not read keeps the wait
@@ -317,7 +321,7 @@ def _is_ancestor(cwd: str | None, a: object, b: object, deadline: float) -> bool
 
     False for a commit this checkout doesn't have, which a branch made here can't hold. GitSilent when git doesn't
     answer in the hook's time."""
-    import subprocess, flags, reads
+    import subprocess, programpaths, programruns
 
     if not (isinstance(a, str) and a and isinstance(b, str) and b):
         return False
@@ -325,8 +329,8 @@ def _is_ancestor(cwd: str | None, a: object, b: object, deadline: float) -> bool
     if left <= 0:
         raise GitSilent()
     try:
-        argv = [flags.program("git"), "-C", cwd or ".", "merge-base", "--is-ancestor", a, b]
-        r = reads.run_captured(argv, "chat-tracking", timeout=min(2.0, left))
+        argv = [programpaths.require_program("git"), "-C", cwd or ".", "merge-base", "--is-ancestor", a, b]
+        r = programruns.run_captured(argv, "chat-tracking", timeout=min(2.0, left))
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitSilent() from e
     return r.returncode == 0  # 1: not in its history; 128: a commit this checkout doesn't have
@@ -348,7 +352,7 @@ def after(
 
     Claude's own merges keep the order the app's Merge keeps (review.waits_on). The thread before is the one its list
     follows up on (`Carries on:`), else the one
-    whose open PR its head holds (builton.below, as the app asks when it opens a PR, and written to its list the same
+    whose open PR its head holds (builton.find_pr_below, as the app asks when it opens a PR, and written to its list the same
     way). It goes through once that thread's PR merged on GitHub, its list is put away as done, the person closed it,
     or it has no PR open and none stamped for it (prmarks.of_thread). What can't be read holds it with the reason. GitHub is
     asked only what the answer depends on: the repo's open PRs, and only when the thread before has none open but one
@@ -384,8 +388,8 @@ def after(
     if not before:
         return None
     # built on its open PR: it merges after it, as the app writes it (review.one_pr); a typed thread's as a line of
-    # its record, which writes its list (threadfiles.sized)
-    if c and under and not c.get("follows") and not threadfiles.sized(home, c["path"], follows=before):
+    # its record, which writes its list (threadfiles.save_head_change)
+    if c and under and not c.get("follows") and not threadfiles.save_head_change(home, c["path"], follows=before):
         listheader.set_follows(c, before)
     return _before_merged(gh, cwd, deadline, key, home, named, before, live, of)
 
@@ -420,7 +424,7 @@ def _built_on(
             raise GitSilent() from None  # can't be told: held, as the ancestor check holds it
         return bool(copy) and _is_ancestor(cwd, copy, head, deadline)
 
-    return builton.below(
+    return builton.find_pr_below(
         live,
         lambda x: of.get(x.get("number")),
         tid,
@@ -448,7 +452,7 @@ def _before_merged(
     b = listread.by_id(before)
     # no list, put away as done, or closed by the person (its row dropped, its list left in place): nothing to wait
     # for, as review.waits_on reads it, so a closed thread with no PR (its work all in ignored files) never holds one
-    if b is None or b.get("archived") or chatmerge_gate.closed(home, before):
+    if b is None or b.get("archived") or chatmerge_gate.is_thread_closed(home, before):
         return None
     name = base.make_plain_line(b.get("title") or before)
     nums = ", ".join(f"#{x['number']}" for x in live if of.get(x.get("number")) == before)

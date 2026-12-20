@@ -200,4 +200,4 @@ def note(e: Event) -> Said | None:
         return None
     import rulebook
 
-    return own_note(rulebook.always("R-wait-own"))
+    return own_note(rulebook.get_always_yes("R-wait-own"))

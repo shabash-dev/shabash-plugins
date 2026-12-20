@@ -11,8 +11,8 @@ Standalone, so the hook can use it as is.
 from __future__ import annotations
 
 import fcntl, json, os, stat
-import base, belowfiles, kinds, own
-from checklist_text import slug
+import base, belowfiles, kinds, levers, own, programpaths, programruns
+from checklist_text import make_slug
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -28,18 +28,18 @@ DATA = base.data_home("__compiled__" in globals())
 ROOT = os.path.join(DATA, "checklists")
 
 
-def folder(company: str) -> str:
+def find_company_folder(company: str) -> str:
     """Return the company's folder of lists under the checklists folder, its name made safe as a slug.
 
     Builds the path only: nothing is read, made or checked."""
-    return os.path.join(ROOT, slug(company, 60))
+    return os.path.join(ROOT, make_slug(company, 60))
 
 
-def path(company: str, key: str | None) -> str:
+def make_list_path(company: str, key: str | None) -> str:
     """Return where the list for this key lives in the company's folder: the key as a slug, ending in .md.
 
     Builds the path only: nothing is read or made."""
-    return os.path.join(folder(company), slug(key) + ".md")
+    return os.path.join(find_company_folder(company), make_slug(key) + ".md")
 
 
 def is_file(p: str, top: str | None = None) -> bool:
@@ -56,7 +56,7 @@ def in_folder(company: str, rel: object) -> str | None:
 
     None for an entry that leaves the folder, by "../" or an absolute path, or that isn't a .md list. Nothing is read
     here: links are refused when the file is opened."""
-    top = os.path.normpath(folder(company))
+    top = os.path.normpath(find_company_folder(company))
     p = os.path.normpath(os.path.join(top, str(rel)))
     return p if p.endswith(".md") and p.startswith(top + os.sep) else None
 
@@ -71,7 +71,7 @@ def write_file(p: str, text: str, new: bool = False) -> None:
     belowfiles.write_below(ROOT, p, text, new)
 
 
-# index.json path -> (its identity, file_identity; what it parsed to; each list file's thread names): find() reads it for
+# index.json path -> (its identity, file_identity; what it parsed to; each list file's thread names): find_list() reads it for
 # every row and step
 _INDEXES: dict[str, tuple[tuple[int, ...], dict[str, str], dict[str, set[str]]]] = {}
 INDEXES_MAX = 64  # companies; the server runs for days
@@ -84,7 +84,7 @@ def read_index(company: str) -> tuple[dict[str, str], dict[str, set[str]]]:
     empty when there's no index or it doesn't parse, and an index that isn't an object reads as empty. Read as
     read_below reads, again only when it changed, and worked out again only when it's a different file or changed:
     writers replace it with a new file, so a new inode."""
-    p = os.path.join(folder(company), "index.json")
+    p = os.path.join(find_company_folder(company), "index.json")
     try:
         text, st = belowfiles.read_below(ROOT, p)
         key = belowfiles.file_identity(st)  # of the text read, so the key and the contents always match
@@ -116,7 +116,7 @@ def _company_fd(company: str) -> int:
     """Open the company's folder, making it if need be, and return its fd for the caller to close.
 
     Opened as own.folder_fd does, never through a link out of the checklists folder. Raises OSError."""
-    return own.folder_fd(ROOT, [slug(company, 60)], make=True)
+    return own.folder_fd(ROOT, [make_slug(company, 60)], make=True)
 
 
 def save_index(company: str, idx: dict[str, str]) -> None:
@@ -124,7 +124,7 @@ def save_index(company: str, idx: dict[str, str]) -> None:
 
     The caller holds the company's lock. A folder standing at the index's name is moved aside and the write tried
     again. Raises OSError otherwise."""
-    p, text = os.path.join(folder(company), "index.json"), json.dumps(idx, indent=1, sort_keys=True)
+    p, text = os.path.join(find_company_folder(company), "index.json"), json.dumps(idx, indent=1, sort_keys=True)
     try:
         belowfiles.replace_below(ROOT, p, text, mode=0o600)  # 0600, as mkstemp's was
     except IsADirectoryError:  # a folder planted where the index goes: set aside, and the index written in its place
@@ -169,7 +169,7 @@ class locked:
 
         A lock file that can't be opened is put right first. Raises TimeoutError when another writer still holds the
         lock after levers.INDEX_LOCK_WAIT_SECONDS, and OSError when there's no lock to have."""
-        d = own.folder_fd(self.top, [slug(self.company, 60)], make=True) if self.top else _company_fd(self.company)
+        d = own.folder_fd(self.top, [make_slug(self.company, 60)], make=True) if self.top else _company_fd(self.company)
         try:
             try:
                 # never truncated: a lock has no contents. Opened as it is, made only when it isn't there
@@ -195,7 +195,6 @@ class locked:
         never removed or moved by the next. Without it, two writers held the lock at once in many rounds with a link
         or a folder planted there. A writer that waited finds the lock the one before it made, and opens it. Raises
         TimeoutError when the folder's lock can't be had in time, and OSError when there's no lock to have."""
-        import levers
 
         if not base.lock_within(d, levers.INDEX_LOCK_WAIT_SECONDS):
             raise TimeoutError("the folder is held: the lock's name can't be mended now")
@@ -203,7 +202,7 @@ class locked:
             try:
                 return own.open_made(d, ".index.lock", os.O_RDWR | os.O_CREAT)  # mended by the writer before this one
             except OSError:
-                mode = own.stat(".index.lock", dir_fd=d, follow_symlinks=False).st_mode
+                mode = own.read_stat(".index.lock", dir_fd=d, follow_symlinks=False).st_mode
                 if stat.S_ISREG(mode):
                     os.chmod(".index.lock", 0o600, dir_fd=d, follow_symlinks=False)
                 elif stat.S_ISDIR(mode):
@@ -219,7 +218,6 @@ class locked:
         """Whether the lock on fd was taken within the lock wait; False when it's still held then.
 
         The wait is levers.INDEX_LOCK_WAIT_SECONDS. On an error fd is closed and the error raised."""
-        import levers
 
         try:
             return base.lock_within(fd, levers.INDEX_LOCK_WAIT_SECONDS)
@@ -236,7 +234,7 @@ class locked:
 def replace_changed(p: str, made: Callable[[], Mapping[str, str | None]]) -> list[str]:
     """Write a list's files as one set under the company's lock, and return the paths replaced.
 
-    Used by threadfiles.write. Each path made gives, all in the folder of p's company, is replaced whole with its
+    Used by threadfiles.write_files. Each path made gives, all in the folder of p's company, is replaced whole with its
     text, never through a link, when it doesn't hold that text already; one whose text is None is left as it is, and
     one whose text is "" is removed when it's there (a file the record no longer makes: a new thread's spec). made
     is called once the lock is held, so what it reads is never older than what the writer before it wrote: of two
@@ -251,7 +249,7 @@ def replace_changed(p: str, made: Callable[[], Mapping[str, str | None]]) -> lis
     with locked(names[0]):
         for p, text in made().items():
             try:
-                if text == "" and own.lexists(p, writes_here=True):
+                if text == "" and own.is_path_or_link_there(p, writes_here=True):
                     belowfiles.unlink_below(ROOT, p)
                     wrote.append(p)
                 elif text and not _holds(p, text):
@@ -263,11 +261,11 @@ def replace_changed(p: str, made: Callable[[], Mapping[str, str | None]]) -> lis
     return wrote
 
 
-def held(company: str, top: str | None = None) -> locked:
+def make_company_lock(company: str, top: str | None = None) -> locked:
     """Return the company's lock, not yet taken, for a writer of several of its files at once.
 
-    For the move of an old thread into its log, oldthreads.move, which isn't replace_changed. With top, the lock of
-    the company's file in that folder, for oldthreads._save_entry."""
+    For the move of an old thread into its log, oldthreads.move_thread, which isn't replace_changed. With top, the lock
+    of the company's file in that folder, for oldthreads._save_entry."""
     return locked(company, top)
 
 
@@ -285,7 +283,7 @@ def lists_of(company: str) -> list[str]:
     return sorted(p for p in found if p)
 
 
-def listed(p: object) -> str | None:
+def find_listed_path(p: object) -> str | None:
     """Return the real path of the to-do list at p when its company's index names it; else None.
 
     A thread's doc next to its list, the standards guide or any other .md in the folder is never read as a list. A
@@ -317,7 +315,7 @@ def index_names(**ids: Unpack[ListNames]) -> list[str]:
     return [x for x in out if x]
 
 
-def register(company: str, file: str, **ids: Unpack[ListNames]) -> None:
+def register_list(company: str, file: str, **ids: Unpack[ListNames]) -> None:
     """Point all of this work's names at its list file in the company's index, saving it on change.
 
     file is relative to the company's folder; the index is written under the company's lock. A chat's own branch is
@@ -326,7 +324,7 @@ def register(company: str, file: str, **ids: Unpack[ListNames]) -> None:
     and nothing is written: its names are the ones it had when it merged (archive moves them), so a merged thread
     never takes on a new chat, branch or key, as a prompt in a folder still on a merged thread's branch would. Raises
     TimeoutError or OSError when the lock or the write fails."""
-    rel = os.path.relpath(file, folder(company))
+    rel = os.path.relpath(file, find_company_folder(company))
     if rel.startswith("done" + os.sep):
         return
     if is_chat_branch(company, ids.get("branch")):
@@ -350,7 +348,7 @@ def unregister_branch(company: str, branch: str, file: str) -> bool:
     when the link was there. Raises TimeoutError or OSError when the lock or the write fails."""
     with locked(company):
         idx = index_of(company)
-        rel = os.path.relpath(file, folder(company))
+        rel = os.path.relpath(file, find_company_folder(company))
         link = kinds.name_key("branch", branch)
         if idx.get(link) != rel:
             return False
@@ -388,18 +386,18 @@ def keep_branch(company: str, root: str | None, tid: str, path_: str, short: str
     if held:
         return (held[0], False) if len(held) == 1 else ("", False)
     name = free_branch(root, company, short)
-    register(company, path_, branch=name)
+    register_list(company, path_, branch=name)
     return name, True
 
 
 def branches_of_thread(company: str, tid: str | None) -> list[str]:
     """Return the branches the index links to a thread, by its ID, in name order; empty for no thread.
 
-    An old ID is resolved to the new one (threadid.resolve). One at most for a thread started since every thread got
-    a new branch of its own, possibly more in data from before."""
-    import threadid
+    An old ID is resolved to the new one (threadid.resolve_any_id). One at most for a thread started since every thread
+    got a new branch of its own, possibly more in data from before."""
+    import threadid  # lazy: start-up
 
-    return sorted(b for b, t in threads_of_branches(company).items() if tid and threadid.resolve(t) == tid)
+    return sorted(b for b, t in threads_of_branches(company).items() if tid and threadid.resolve_any_id(t) == tid)
 
 
 def free_branch(root: str | None, company: str, short: str, prefix: str = "") -> str:
@@ -410,14 +408,13 @@ def free_branch(root: str | None, company: str, short: str, prefix: str = "") ->
     can't start or times out. A name pushed to GitHub since the last fetch isn't seen: that push is refused by git.
     prefix: what the name will be given after it ("session/" for a chat's branch), checked with it. An empty short
     name gives "work"."""
-    import flags, levers, reads
 
-    base = slug(short.lower(), levers.BRANCH_NAME_MAX).strip("-.") or "work"
+    base = make_slug(short.lower(), levers.BRANCH_NAME_MAX).strip("-.") or "work"
     taken = set(threads_of_branches(company)) | chat_branches(company)
     if root:
         refs = ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"]
-        argv = [flags.program("git"), "-C", root, *refs]
-        r = reads.run_process(argv, "git", capture_output=True, text=True, timeout=3)
+        argv = [programpaths.require_program("git"), "-C", root, *refs]
+        r = programruns.run_process(argv, "git", capture_output=True, text=True, timeout=3)
         for ref in r.stdout.split():
             taken.add(ref.split("/", 3)[3] if ref.startswith("refs/remotes/") else ref[len("refs/heads/") :])
     n = 1
@@ -439,13 +436,13 @@ def names_chat_branch(v: object) -> TypeGuard[ChatBranch]:
     return isinstance(v, dict) and isinstance(v.get("branch"), str)
 
 
-def chats(company: str) -> dict[str, ChatBranch]:
+def read_chat_branches(company: str) -> dict[str, ChatBranch]:
     """Return the company's chats that have a branch of their own; empty with none or a bad file.
 
     A fresh dict the caller may change, read from sessions.json (CHAT_BRANCHES_FILE); empty when there's none, it can't be read
     or it doesn't parse."""
     try:
-        text, _ = belowfiles.read_below(ROOT, os.path.join(folder(company), CHAT_BRANCHES_FILE))
+        text, _ = belowfiles.read_below(ROOT, os.path.join(find_company_folder(company), CHAT_BRANCHES_FILE))
         d = json.loads(text)
     except (OSError, ValueError):  # no chat has a branch yet, or a broken file: none has one
         return {}
@@ -454,7 +451,7 @@ def chats(company: str) -> dict[str, ChatBranch]:
 
 def chat_branches(company: str) -> set[str]:
     """Return the company's chats' own branches, never a thread's."""
-    return {r["branch"] for r in chats(company).values()}
+    return {r["branch"] for r in read_chat_branches(company).values()}
 
 
 def is_chat_branch(company: str, branch: str | None) -> bool:
@@ -469,7 +466,7 @@ def sessions_of(company: str, c: ListFile | None) -> list[str]:
     (asks.py)."""
     if not c or not c.get("path"):
         return []
-    rel_p = os.path.relpath(c["path"], folder(company))
+    rel_p = os.path.relpath(c["path"], find_company_folder(company))
     return [
         sid for k, v in index_of(company).items() if (sid := kinds.key_value(k, "session")) is not None and v == rel_p
     ]
@@ -481,7 +478,7 @@ def thread_of_branch(company: str, branch: str | None, among: Container[object] 
     The hook links them when the chat makes the branch or commits on it: the one sure link from a branch with no
     commits yet to its thread. None for no branch, a chat's own branch, no link, or a list that isn't exactly one
     thread's. among: the project's thread IDs, for a list several threads share (_one_thread)."""
-    if is_chat_branch(company, branch):  # never a thread's, whatever an older index says (register)
+    if is_chat_branch(company, branch):  # never a thread's, whatever an older index says (register_list)
         return None
     idx, threads = read_index(company)
     return _one_thread(threads, idx.get(kinds.name_key("branch", branch)) if branch else None, among)
@@ -493,7 +490,7 @@ def threads_of_branches(company: str, among: Container[object] | None = None) ->
     For building every row of a repo at once. A chat's own branch, and a branch whose list isn't exactly one
     thread's, are left out."""
     idx, threads = read_index(company)
-    own = chat_branches(company)  # a chat's own branch is never a thread's (register)
+    own = chat_branches(company)  # a chat's own branch is never a thread's (register_list)
     out = {}
     for k, v in idx.items():
         branch = kinds.key_value(k, "branch")
@@ -521,7 +518,7 @@ def threads_of_file(p: str) -> set[str]:
 
 def find_list_path(company: str, c: ListFile | None) -> str | None:
     """Return the list's path relative to its company's folder, or None with no list."""
-    return os.path.relpath(c["path"], folder(company)) if c else None
+    return os.path.relpath(c["path"], find_company_folder(company)) if c else None
 
 
 def branches_of(p: str) -> list[str]:
@@ -529,5 +526,5 @@ def branches_of(p: str) -> list[str]:
 
     Never a guess: only the links the index holds."""
     company = os.path.basename(os.path.dirname(p))
-    rel = os.path.relpath(p, folder(company))
+    rel = os.path.relpath(p, find_company_folder(company))
     return [b for n, r in index_of(company).items() if r == rel and (b := kinds.key_value(n, "branch")) is not None]

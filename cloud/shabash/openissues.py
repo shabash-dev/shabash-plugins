@@ -39,7 +39,7 @@ FILE = "open-issues.json"
 CLOSED = ("completed", "canceled")  # Linear's state types for work that's over; Jira's and GitHub's are mapped to them
 
 
-def shaped(issues: Iterable[TrackerIssue]) -> dict[str, object]:
+def shape_open_issues(issues: Iterable[TrackerIssue]) -> dict[str, object]:
     """Return the file's contents from the engine's merged issues.
 
     The file's contents from the engine's merged issues: the open ones, the person's first, each key once (the
@@ -71,7 +71,7 @@ def _is_issue(d: dict[str, object]) -> TypeGuard[OpenIssue]:
     return isinstance(d.get("key"), str) and isinstance(d.get("title"), str) and isinstance(d.get("mine"), bool)
 
 
-def read(home: str) -> list[OpenIssue]:
+def read_open_issues(home: str) -> list[OpenIssue]:
     """Return the open issues the engine last wrote.
 
     The open issues the engine last wrote; [] before it wrote any, or for a file that can't be read."""

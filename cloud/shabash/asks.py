@@ -1,4 +1,6 @@
-"""What the person typed in every chat on a thread, for the PR review: it checks the PR did all they asked.
+"""Read what the person typed in every session on a task, for the PR review.
+
+The review checks the PR did all they asked.
 
 These are the person's own messages, read from transcripts. Not a thread's asks (threadlog's `ask` lines and
 threadrecord.Ask, the steps an agent saved) nor commit_asks (which ask each commit was for).
@@ -14,10 +16,11 @@ threadrecord.Ask, the steps an agent saved) nor commit_asks (which ask each comm
                           Claude Code history off in Settings, only the transcript of the chat the review starts in is
                           read, and the others have what the hooks had already kept (design_checks._keep_typed)
 
-Read at /pr, not kept as each prompt comes: a transcript of hundreds of MB reads in under a second with
-the line test below, so nothing has to be stored between reviews, and a message sent before the switch was on is there
-too. Reads only Claude Code's own projects folder (CLAUDE.md rule 1), through reads.at. Standard library only: the
-hooks carry a copy (mac/build.sh)."""
+Read at /pr, not kept as each prompt comes: a transcript of hundreds of MB reads in under a second with the
+line test below, so nothing has to be stored between reviews, and a message sent before the switch was on is
+there too. Reads only Claude Code's own projects folder (AGENTS.md rule 1), through reads.at. Standard
+library only: the hooks carry a copy (mac/build.sh).
+"""
 
 from __future__ import annotations
 
@@ -36,8 +39,11 @@ HEADING = "## Chat {}"  # each chat's part, by its session id (E1: the id the so
 
 
 def typed_by_person(d: Mapping[str, object]) -> bool:
-    """A prompt a person typed. Older and non-terminal apps may not mark origin, so fall back to the entrypoint. An
-    origin that isn't an object marks no one."""
+    """Whether a person typed this prompt, going by the origin Claude Code marks on it.
+
+    Older and non-terminal apps may not mark origin, so fall back to the entrypoint. An origin that isn't an
+    object marks no one.
+    """
     origin = d.get("origin")
     if origin is not None:
         return ensure_object(origin).get("kind") == "human"
@@ -45,17 +51,23 @@ def typed_by_person(d: Mapping[str, object]) -> bool:
 
 
 def own_row(d: Mapping[str, object]) -> bool:
-    """A user entry Claude Code marks as its own: a meta line, or the summary it writes when it compacts a chat, which
-    has no origin and the chat's own entrypoint, as an older Claude Code's typed prompt does."""
+    """Whether Claude Code marks this user entry as its own, not the person's.
+
+    That's a meta line, or the summary it writes when it compacts a chat, which has no origin and the chat's own
+    entrypoint, as an older Claude Code's typed prompt does.
+    """
     return bool(d.get("isMeta") or d.get("isCompactSummary"))
 
 
 def from_person(line: object) -> tuple[str, object] | None:
-    """A message the person sent, as Claude Code's record marks it: ("typed", its content) for a prompt, ("queued", its
-    content) for one sent while Claude was working and delivered into its turn; None for any other entry (a tool's
-    result, a background task's notice, another session's message, a scheduled wake-up, a Stop hook's feedback, a
-    subagent's). The content is a string, or parts where it has an image or pasted text. The one rule for whose message
-    an entry is: said reads its words, turns.turn_facts when it was sent."""
+    """Return a message the person sent and how it was sent, or None for any other transcript entry.
+
+    As Claude Code's record marks it: ("typed", its content) for a prompt, ("queued", its content) for one sent
+    while Claude was working and delivered into its turn. Any other entry is a tool's result, a background task's
+    notice, another session's message, a scheduled wake-up, a Stop hook's feedback or a subagent's. The content
+    is a string, or parts where it has an image or pasted text. The one rule for whose message an entry is:
+    read_typed_words reads its words, turns.turn_facts when it was sent.
+    """
     d = ensure_object(line)
     if d.get("isSidechain"):
         return None
@@ -71,9 +83,12 @@ def from_person(line: object) -> tuple[str, object] | None:
 
 
 def read_typed_words(line: object) -> str | None:
-    """The words the person typed in this transcript entry (a line as JSON gives it; its text parts where it has an
-    image or pasted parts: words), or None. A slash command's entry (`<command-name>…`) and a subagent's (isSidechain)
-    are not the person's ask, nor a line of another shape (not an object, or its message or origin not one)."""
+    """Return the words the person typed in this transcript entry, or None when they typed none.
+
+    line is an entry as JSON gives it; its text parts are joined where it has an image or pasted parts
+    (join_text_blocks). A slash command's entry (`<command-name>…`) and a subagent's (isSidechain) are not the
+    person's ask, nor a line of another shape (not an object, or its message or origin not one).
+    """
     got = from_person(line)
     if not got:
         return None
@@ -82,8 +97,11 @@ def read_typed_words(line: object) -> str | None:
 
 
 def join_text_blocks(content: object) -> str:
-    """The text blocks of a message with an image or pasted parts (a list of blocks), joined; never a tool's result,
-    which is a block of its own kind. "" for anything else."""
+    """Join the text blocks of a message that has an image or pasted parts.
+
+    content is its list of blocks. A tool's result is a block of its own kind, and never joined. "" for anything
+    else.
+    """
     return "\n".join(
         t
         for b in ensure_list(content)
@@ -93,14 +111,20 @@ def join_text_blocks(content: object) -> str:
 
 
 def typed_by_origin(d: Mapping[str, object]) -> bool:
-    """An entry Claude Code marks as the person's by its origin, never by typed_by_person's fallback."""
+    """Whether Claude Code marks this entry as the person's by its origin.
+
+    It never uses typed_by_person's fallback.
+    """
     return ensure_object(d.get("origin")).get("kind") == "human"
 
 
 def own_entry(text: str) -> bool:
-    """A message Claude Code wrote into the chat itself, not words the person typed: a slash command's entry
-    (`<command-name>…`), a background task's notification, a command's output. Each starts `<`. The one rule for the
-    transcript's reader (said) and the prompt hook's line in a thread's log (turns.log_said)."""
+    """Whether Claude Code wrote this message into the session itself, not the person.
+
+    That's a slash command's entry (`<command-name>…`), a background task's notification or a command's output.
+    Each starts `<`. The one rule for the transcript's reader (read_typed_words) and the prompt hook's line in a
+    thread's log (turns.log_said).
+    """
     return text.lstrip().startswith("<")
 
 
@@ -110,8 +134,10 @@ def could_be(line: str) -> bool:
 
 
 def find_transcript(projects: reads.at, sid: str) -> str | None:
-    """The chat's transcript in Claude Code's projects folder (one folder per project, the file named by the session
-    id), or None when there's none."""
+    """Find a session's transcript in Claude Code's projects folder, or return None when there's none.
+
+    The folder has one folder per project, the file named by the session id.
+    """
     if not projects.isdir():
         projects.looked()
         return None
@@ -123,8 +149,10 @@ def find_transcript(projects: reads.at, sid: str) -> str | None:
 
 
 def _read(projects: reads.at, rel: str, until: float, cap: int) -> list[tuple[str, str]] | None:
-    """The person's messages in one transcript, each cut at cap characters, with when it was sent as the entry says
-    ("" when it doesn't), or None when the time ran out first."""
+    """List the person's messages in one transcript with when each was sent, or None when time ran out.
+
+    Each is cut at cap characters, and its time is as the entry says ("" when it doesn't).
+    """
     out = []
     with projects.open_text(rel, errors="ignore") as fh:
         for line in fh:
@@ -144,8 +172,11 @@ def _read(projects: reads.at, rel: str, until: float, cap: int) -> list[tuple[st
 
 
 def typed_at(transcript: str, seconds: float, cap: int = 1 << 20) -> list[tuple[str, str]] | None:
-    """Every message the person typed in one Claude Code transcript (its full path, read whole), with when each was
-    sent, or None when it can't be read within seconds; [] when it's gone or can't be opened (no message of theirs can be seen)."""
+    """List every message the person typed in one Claude Code transcript, with when each was sent.
+
+    transcript is its full path, read whole. None when it can't be read within seconds; [] when it's gone or
+    can't be opened (no message of theirs can be seen).
+    """
     chats = reads.at(os.path.dirname(transcript), "chat-tracking")
     try:
         return _read(chats, os.path.basename(transcript), time.monotonic() + seconds, cap)
@@ -166,20 +197,28 @@ CODEX_INJECTED = (
 
 
 def codex_text(content: object) -> str:
-    """The words in a Codex response item's content: input_text / output_text blocks, or a plain string."""
+    """Return the words in the content of a Codex message.
+
+    The content is a response item's: input_text / output_text blocks, or a plain string.
+    """
     if isinstance(content, str):
         return content
     return "\n".join(t for b in ensure_list(content) for t in [ensure_object(b).get("text")] if isinstance(t, str))
 
 
 def codex_said(text: str) -> str | None:
-    """A Codex user message's words when the person typed them, else None (blank, or one of CODEX_INJECTED)."""
+    """Return a Codex user message's words when the person typed them, else None.
+
+    None is for a blank one, or one of CODEX_INJECTED.
+    """
     return text.strip() if text.strip() and not text.lstrip().startswith(CODEX_INJECTED) else None
 
 
 def codex_lines(path: str, why: str) -> Iterator[tuple[object, str, dict[str, object]]]:
-    """(its timestamp as written, type, payload) for each line of a Codex session file, old and new layouts alike.
-    Recorded by its folder, for why."""
+    """Yield the time, type and payload of each line of a Codex session file, old and new layouts alike.
+
+    The time is the line's timestamp as written. Recorded by its folder, for why.
+    """
     sessions = reads.at(os.path.dirname(path), why)
     with sessions.open_text(path, errors="ignore") as fh:
         for i, line in enumerate(fh):
@@ -198,9 +237,11 @@ def codex_lines(path: str, why: str) -> Iterator[tuple[object, str, dict[str, ob
 
 
 def codex_typed_line(kind: str, p: Mapping[str, object]) -> tuple[str, bool] | None:
-    """The words the person typed in one line of a Codex session file (codex_lines' kind and payload), and whether it
-    is a user_message event (True) or, as a file with none of those has them, a user message (False); None for any
-    other line."""
+    """Return the words the person typed in one line of a Codex session file, or None for any other line.
+
+    kind and p are codex_lines' kind and payload. With the words comes whether the line is a user_message event
+    (True) or, as a file with none of those has them, a user message (False).
+    """
     msg = p.get("message")
     if kind == "event_msg" and p.get("type") == "user_message" and isinstance(msg, str):
         said = codex_said(msg)
@@ -212,8 +253,12 @@ def codex_typed_line(kind: str, p: Mapping[str, object]) -> tuple[str, bool] | N
 
 
 def codex_typed_at(path: str, seconds: float, cap: int) -> list[tuple[str, str]] | None:
-    """typed_at for a Codex session file: its user_message events, or, in a file with none, its user messages (as
-    codex.read_rollout reads them), or None when it can't be read within seconds; [] when it can't be opened."""
+    """List every message the person typed in one Codex session file, with when each was sent.
+
+    It's typed_at for Codex: the file's user_message events, or, in a file with none, its user messages (as
+    codex.read_rollout reads them), each cut at cap characters. None when it can't be read within seconds; []
+    when it can't be opened.
+    """
     until = time.monotonic() + seconds
     typed: list[tuple[str, str]] = []
     items: list[tuple[str, str]] = []
@@ -253,10 +298,13 @@ def write_asks_file(
     cap: int,
     alone: tuple[str | None, Mapping[str, str]] | None = None,
 ) -> str:
-    """<list>.asks.md for the chats sids (oldest first), read from Claude Code's folder (claude) within seconds; each
-    message cut at cap characters. alone, with Claude Code history off in Settings: (the transcript of the chat the
-    review starts in, where it's Claude Code's; what the hooks kept of each chat, by its session id), and no other
-    chat's transcript is looked for or opened. Returns the file's path."""
+    """Write what the person typed in a task's sessions beside its checklist, and return the file's path.
+
+    The file is <list>.asks.md, for the chats sids (oldest first), read from Claude Code's folder (claude) within
+    seconds; each message cut at cap characters. alone, with Claude Code history off in Settings: (the transcript
+    of the chat the review starts in, where it's Claude Code's; what the hooks kept of each chat, by its session
+    id), and no other chat's transcript is looked for or opened.
+    """
     until = time.monotonic() + seconds
     parts, missed = [], []
     chat, kept = alone or (None, {})

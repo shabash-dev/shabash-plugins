@@ -1,24 +1,25 @@
 """Read a thread's list into one record, and find its file by any name the thread goes by.
 
-Everyone who reads or writes a checklist finds it through find(): the app, the jobs Shabash starts, and the prompt
+Everyone who reads or writes a checklist finds it through find_list(): the app, the jobs Shabash starts, and the prompt
 hook. Reads are cached by the file's identity, so an unchanged list is parsed once.
 
 The readers, by what they're given and what they return:
 
-  find        any of the work's names (session, branch, ticket, thread)  -> its list, the index updated
-  read        a company and one index key                                -> its list, the index updated
+  find_list   any of the work's names (session, branch, ticket, thread)  -> its list, the index updated
+  find_list_by_key  a company and one index key                          -> its list, the index updated
   by_id       a thread ID alone, in any company                          -> its list
   by_file     a file named inside the company's folder, as the app does  -> its list
   file_of     a file named inside the company's folder                   -> its real path
   read_file   a path                                                     -> its list, kept from before if unchanged
   read_text   a path                                                     -> its list as its text says, never the record
-  listindex.listed  a path                                               -> its real path, when an index names it
-"""
+  listindex.find_listed_path  a path                                               -> its real path, when an index names
+it"""
 
 from __future__ import annotations
 
 import datetime, os, re
-import base, belowfiles, endsteps, kinds, listchecks, listindex, own, threaddocs
+import base, belowfiles, endsteps, flags, kinds, levers, listchecks, listindex, own, threaddocs, threadid
+import threadlog, threadrecord
 from checklist_text import (
     CARRIES_ON,
     COMPANY,
@@ -35,10 +36,10 @@ from checklist_text import (
     SEEDED,
     shorten_text,
     follow_text,
-    parse,
+    parse_checklist,
     review_in,
     title_of,
-    words,
+    read_matched_words,
     STEP_ID,
     repo_list,
     repo_names,
@@ -49,7 +50,6 @@ from checklist_text import (
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
-    import threadlog, threadrecord
     from typing import Iterable
     from records_carried import ListFile, ListSpec, ListStep, TestLine
 
@@ -58,7 +58,7 @@ def read_text(p: str) -> ListFile | None:
     """Return the list at p as its file's text says, recorded thread or not; None for no list.
 
     As an older build reads it: for the move of an old thread, which reads a list an agent edited after it was moved,
-    oldthreads.recheck. None also when the file can't be read."""
+    oldthreads.move_again. None also when the file can't be read."""
     try:
         text, st = belowfiles.read_below(listindex.ROOT, p)
     except OSError:
@@ -73,7 +73,7 @@ def by_id(thread: str) -> ListFile | None:
     when the checklists folder can't be listed, only the first."""
     first = thread.split("/", 1)[0]
     try:
-        rest = sorted(d for d in own.listdir(listindex.ROOT) if d != first and not d.startswith(("_", ".")))
+        rest = sorted(d for d in own.list_folder(listindex.ROOT) if d != first and not d.startswith(("_", ".")))
     except OSError:  # no lists yet
         rest = []
     for company in [first, *rest]:
@@ -85,7 +85,7 @@ def by_id(thread: str) -> ListFile | None:
     return None
 
 
-def find(
+def find_list(
     company: str,
     branch: str | None = None,
     sessions: Iterable[str] = (),
@@ -102,7 +102,7 @@ def find(
 
     chat: the list of the chat asking (sessions), on its task's thread when it has one. A list another thread holds,
     or one put away in done/, is the chat's only by its thread or the chat's own session, named before it was put
-    away (register), never by the branch the chat is on, a ticket or a key: otherwise a chat in a folder still on a
+    away (register_list), never by the branch the chat is on, a ticket or a key: otherwise a chat in a folder still on a
     merged thread's branch read that thread's list as its own, was told its new task was all ticked and its work
     merged, and was filed under it."""
     idx, filed = listindex.read_index(company)
@@ -139,7 +139,11 @@ def find(
     for k in [key, branch, thread and kinds.thread_key(thread)] + [
         kinds.session_key(s) for s in reversed(list(sessions or []))
     ]:
-        c = read_file(listindex.path(company, k)) if k and listindex.is_file(listindex.path(company, k)) else None
+        c = (
+            read_file(listindex.make_list_path(company, k))
+            if k and listindex.is_file(listindex.make_list_path(company, k))
+            else None
+        )
         if c:
             return c
     return None
@@ -180,8 +184,8 @@ def file_of(company: str, rel: object) -> str | None:
 
     How the app names a list. Never outside the folder, and never an agent's notes beside a list (NOTES), which the
     app neither reads nor writes; None too for a file that isn't .md."""
-    p = os.path.realpath(os.path.join(listindex.folder(company), str(rel)))
-    inside = p.startswith(os.path.realpath(listindex.folder(company)) + os.sep)
+    p = os.path.realpath(os.path.join(listindex.find_company_folder(company), str(rel)))
+    inside = p.startswith(os.path.realpath(listindex.find_company_folder(company)) + os.sep)
     return p if inside and p.endswith(".md") and not p.endswith(threaddocs.NOTES) else None
 
 
@@ -191,12 +195,12 @@ def by_file(company: str, rel: object) -> ListFile | None:
     return read_file(p) if p else None
 
 
-def read(company: str, key: str | None) -> ListFile | None:
+def find_list_by_key(company: str, key: str | None) -> ListFile | None:
     """Return the list for this key, by the index first; may update the index; None when there's none.
 
     The archived list wins over an open copy archive couldn't remove, then a file named after the key is tried. When
     the list the index names has moved into done/, the index is rewritten to point at it there."""
-    return find(company, key=key)
+    return find_list(company, key=key)
 
 
 # each list as read_file last read it, by its folder and path: (every input of that read, _list_inputs; its answer), so
@@ -208,7 +212,7 @@ _LISTS_MAX = 20_000  # lists kept, as _DOCS
 def _ident(p: str) -> tuple[int, ...] | None:
     """Return a file's identity from one lstat, or None when nothing is there or it can't be looked at."""
     try:
-        return belowfiles.file_identity(own.lstat(p))
+        return belowfiles.file_identity(own.read_link_stat(p))
     except OSError:  # not there (no spec yet), or unreachable: read_file's own read says which
         return None
 
@@ -219,9 +223,8 @@ def _list_inputs(p: str) -> tuple[object, ...]:
     The list's identity, its spec and plan by identity (with_doc_tests), the Plan checks switch, and its thread's log
     by identity, since a recorded thread's list is read from it; the log's part is None for a list that isn't one
     thread's own or has no log."""
-    import threadlog
 
-    log = threadlog.path(listindex.DATA, _own_thread(p))
+    log = threadlog.build_log_path(listindex.DATA, _own_thread(p))
     return (_ident(p), *doc_inputs(p), log and _ident(log))
 
 
@@ -230,13 +233,12 @@ def _own_thread(p: str) -> str | None:
 
     None for a list that is no one thread's own, or whose index can't be read: it's read as an old thread's, as
     before its log was read here."""
-    import threadid
 
     try:
         tids = listindex.threads_of_file(p)
     except OSError:
         return None
-    return threadid.resolve(next(iter(tids))) if len(tids) == 1 else None
+    return threadid.resolve_only_id(tids)
 
 
 def _events(p: str) -> list[threadlog.Event]:
@@ -244,10 +246,9 @@ def _events(p: str) -> list[threadlog.Event]:
 
     Empty for a list that is no one thread's own, a thread with no log, or a log that can't be read, such as a link
     in its place, which is said in errors.log: its list reads as an old thread's, as threadfiles.thread_of reads it."""
-    import threadlog
 
     try:
-        return threadlog.read(listindex.DATA, _own_thread(p))
+        return threadlog.read_events(listindex.DATA, _own_thread(p))
     except OSError:
         base.log_failure(f"listread._events {p}")
         return []
@@ -257,7 +258,6 @@ def doc_inputs(p: str) -> tuple[object, ...]:
     """Return what the list at p's doc gives a reader: spec and plan by identity, and the checks switch.
 
     For with_doc_tests and doc_open. A missing spec or plan is None."""
-    import flags
 
     return (*(_ident(d) for d in threaddocs.doc_paths(p)), flags.person_on("design_checks"))
 
@@ -271,7 +271,7 @@ def read_file(p: str) -> ListFile | None:
     kept only when none changed while it was read, such as a hook writing the list or its log meanwhile, so a kept
     answer is never older than its key. None also when the file can't be read. Each caller gets its own copy. Writes
     no files; a log that can't be read is said in errors.log."""
-    import copy
+    import copy  # lazy: start-up
 
     if not p.endswith(".md") or not belowfiles.names_below(listindex.ROOT, p):
         return None  # not a list inside the checklists folder: nothing at p is looked at, as read_below refuses it
@@ -294,11 +294,12 @@ def _read_file_now(p: str) -> ListFile | None:
         text, st = belowfiles.read_below(listindex.ROOT, p)
     except OSError:  # gone, unreadable, or not a plain list file inside the folder: no list
         return None
-    import threadlog, threadrecord
 
     events = _events(p)
-    if threadlog.typed(events):  # a recorded (typed or moved) thread's list, from its record (threadrecord.fold)
-        return from_record(threadrecord.fold(events), p, text, st.st_mtime)
+    if threadlog.is_typed(
+        events
+    ):  # a recorded (typed or moved) thread's list, from its record (threadrecord.fold_events)
+        return from_record(threadrecord.fold_events(events), p, text, st.st_mtime)
     return _from_text(p, text, st, events)
 
 
@@ -377,7 +378,6 @@ def _set_header(
     Both readers call this, a list's file (_from_text) and a recorded thread's record (from_record), so a key added
     here reads the same from either. The hand-off and proof are cut to what a row shows; a route counts only when
     it's a task's (kinds.is_task_route). out is changed in place."""
-    import levers  # lazily, as elsewhere here: what a row shows of the Proof and Hand-off lines
 
     if follows:
         out["follows"] = follows
@@ -411,21 +411,21 @@ def from_record(record: threadrecord.Record, p: str, text: str, mtime: float) ->
     """Return the list at p of a recorded thread, built from its record rather than its file's words.
 
     A typed or moved thread; text and mtime are its file's, kept for its writers. Every key a reader takes is filled
-    as reading back the file threadfiles.render writes would give it, with each step's ID and flags
-    (threadview.steps), whether the list is a recorded thread's, and its plan's open boxes (threadview.plan_boxes).
+    as reading back the file threadfiles.render_files writes would give it, with each step's ID and flags
+    (threadview.list_steps), whether the list is a recorded thread's, and its plan's open boxes (threadview.plan_boxes).
     Its handoff and proof are cut to what's shown. Its checks are the spec's `Test:` lines, so they're there only
     with design checks on, as a doc's are (with_doc_tests), and one whose words open with "none" is no check
     (tests_in). A list put away in done/ says the PR it shipped in by the line Shabash wrote there when it put it
     away (archive)."""
-    import flags, threadview
+    import threadview  # lazy: start-up
 
-    items = threadview.steps(record)
+    items = threadview.list_steps(record)
     dropped = [a for a in record["asks"] if a["dropped"]]
     lines = [d for d in record["dropped_lines"] if not d["decided"]]
     follow = [f for f in record["follow_up"] if not f["started"]]
     # a moved thread's steps taken off that can be no ask after its asks, so dropped_ids, the asks', keeps its places
     said = (
-        [threadview.naming(a["text"], a["id"]) for a in dropped] + [d["text"] for d in lines],
+        [threadview.add_spec_id(a["text"], a["id"]) for a in dropped] + [d["text"] for d in lines],
         [base.make_plain_line(f["text"]) for f in follow],
     )
     title, task = (
@@ -435,10 +435,10 @@ def from_record(record: threadrecord.Record, p: str, text: str, mtime: float) ->
     out = list_read(p, text, mtime, title, items, *said, False, task, repo_list(record["repos"]))
     _pressed_by(out, dropped, lines, follow)
     follows, spec = base.make_plain_line(record["follows"]), record["spec"]
-    tests = [t for t in threadview.tests(record) if not listchecks.RISK_NONE.match(t["text"])]
+    tests = [t for t in threadview.list_file_checks(record) if not listchecks.RISK_NONE.match(t["text"])]
     # checks under their steps are the list's own, shown whatever the design checks switch says, as its file reads
     # them (with_doc_tests); an older thread's are its spec's, hidden with it
-    shown = threadview.under(record) or flags.person_on("design_checks")
+    shown = threadview.puts_checks_under_steps(record) or flags.person_on("design_checks")
     _set_header(
         out,
         follows=follows if FOLLOWS_ID.fullmatch(follows) else "",
@@ -450,7 +450,7 @@ def from_record(record: threadrecord.Record, p: str, text: str, mtime: float) ->
         short=base.make_plain_line(record["short"]),
         route=record["route"],
         scope=base.make_plain_line(record["scope"]),
-        proof=threadview.proof(record) or "",
+        proof=threadview.build_proof_line(record) or "",
         spec=_spec_shown(spec),
         tests=tests if shown else [],
         review=[{"text": base.make_plain_line(x["text"]), "done": x["done"]} for x in record["review"]],
@@ -557,7 +557,7 @@ def _from_text(p: str, text: str, st: os.stat_result, events: Iterable[threadlog
     thread's own. A Shabash draft or a list put away has no steps taken off. Each step's waiting day is set on it.
     read_text passes no log: the move reads an old list's steps taken off itself (oldthreads). Its checks include its
     doc's when design checks are on, which reads the doc's files and Settings."""
-    items, follow = parse(text)
+    items, follow = parse_checklist(text)
     today = datetime.date.today()
     for i in items:  # the day a step waits for, as a recorded step carries it (stop_sends.later_day reads only this)
         day = waits_until(i["text"], today)
@@ -577,12 +577,12 @@ def _from_text(p: str, text: str, st: os.stat_result, events: Iterable[threadlog
         merged_in=int(merged.group(1)) if merged else None,
         owner=o.group(1) if (o := OWNER.search(text)) else "",
         ignored=bool(IGNORED.search(text)),
-        handoff=words(HANDOFF.search(text)),
+        handoff=read_matched_words(HANDOFF.search(text)),
         company=k.group(1) if (k := COMPANY.search(text)) else "",
         short=short_of(text),  # the name rows show: Claude's `Short:` line; without one, the full name
         route=route.group(1).lower() if route else "",
         scope=g.group(1) if (g := SCOPE.search(text)) else "",
-        proof=words(PROOF.search(text)),
+        proof=read_matched_words(PROOF.search(text)),
         spec=spec_of(text),
         tests=threaddocs.with_doc_tests(p, listchecks.tests_in(text, steps=True)),
         review=review_in(text),

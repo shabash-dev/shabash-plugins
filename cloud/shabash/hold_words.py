@@ -1,6 +1,11 @@
-"""What each block and pick of the person's holds a step to in a repo, told once a chat before it refuses one and again
-only when it changes, with a to-do list or without and whether Git reminders are on or off. The words are the
-rulebook's (rulebook.HOLDS), so a rule that can refuse can't go untold. Part of the session-event hook (session_event.py)."""
+"""Tell a session what each of the person's blocks and picks holds a step to in a repo.
+
+It's told once a chat before it refuses one and again only when it changes, with a to-do list or without
+and whether Git reminders are on or off.
+
+The words are the rulebook's (rulebook.HOLDS), so a rule that can refuse can't go untold. Part of the session-event
+hook (session_event.py).
+"""
 
 from __future__ import annotations
 
@@ -14,11 +19,18 @@ if TYPE_CHECKING:
 RUNS = " A run counts on its own or with only `&&` after it; put `set -o pipefail;` before one you pipe."
 HELD = "held here: "  # what each level's lines open with
 BRING_IN = {"merge": "a merge, not a rebase", "rebase": "a rebase, not a merge, until the branch is on GitHub"}
+# the rules whose hold names one of the helper's calls, and that call: each holds only where the chat's agent may make
+# it without asking (before_tool._plan_first, _step_first; "": the helper set up at all, as approve_plan asks the
+# person), so its line is said only there and never names a call the agent hasn't got
+CALLS = {"R-plan-first": "save_plan", "R-step-first": "start_ask", "R-plan-approved": ""}
 
 
 def values(root: str, level: str) -> dict[str, str]:
-    """What fills the rulebook's words for the repo at root, where the agent takes git to level; "" where there is
-    nothing to say: no check saved, or a git step or a merge that is the agent's."""
+    """Return what fills the blanks in the rulebook's words for one repo.
+
+    The repo is at root, where the agent takes git to level; "" where there is nothing to say: no check
+    saved, or a git step or a merge that is the agent's.
+    """
     import blocks, gates, gitwho, levers, repotop
 
     c = repotop.choices(root)
@@ -36,16 +48,18 @@ def values(root: str, level: str) -> dict[str, str]:
 
 
 def lines(root: str, agent: str, github: bool) -> list[tuple[rulebook.Yes, str]]:
-    """Each line of rulebook.HOLDS that's on for this agent in the repo at root (on GitHub or not), filled, with the
-    rule it's told for."""
+    """List each hold that's on for this agent in a repo, in words, with the rule it's told for.
+
+    They're the lines of rulebook.HOLDS, filled, for the repo at root (on GitHub or not).
+    """
     import kinds, repotop, string, work_level
 
     due = repotop.due(root)
     on = [
         (yes, needs, words)
-        for ids, needs, words in rulebook.holds()
+        for ids, needs, words in rulebook.read_holds()
         if (github or needs in ("", "local"))
-        and (yes := next((y for y in map(due.rule, ids) if y and agent in y.rule.agents), None))
+        and (yes := next((y for y in map(due.rule, ids) if y and agent in y.rule.agents and _holds(y, agent)), None))
     ]
     if not on:
         return []
@@ -62,9 +76,20 @@ def lines(root: str, agent: str, github: bool) -> list[tuple[rulebook.Yes, str]]
     return out
 
 
+def _holds(yes: rulebook.Yes, agent: str) -> bool:
+    """Say whether a rule that's on can hold this agent's step.
+
+    One whose hold names a helper call (CALLS) holds only where the agent may make that call without asking
+    (agentio.helper_ready, as the hold asks it)."""
+    call = CALLS.get(yes.rule.id)
+    return call is None or agentio.helper_ready(agent, call or None)
+
+
 def roots(n: Prompt) -> dict[str, bool]:
-    """The repos this chat's steps can be held in, and whether each is on GitHub: the one it's in, or each of the folder
-    of repos it started in."""
+    """Return the repos this session's steps can be held in, and whether each is on GitHub.
+
+    That's the one it's in, or each of the folder of repos it started in.
+    """
     import gitwho
 
     at = {r["path"]: bool(r.get("github")) for r in n.start["known"]} if n.start else {}
@@ -72,8 +97,10 @@ def roots(n: Prompt) -> dict[str, bool]:
 
 
 def part(n: Prompt) -> str | None:
-    """The note's part: each line this chat hasn't been told, by level, the repos held to the same ones named together
-    where the chat has several."""
+    """Write the note's lines about holds that this session hasn't been told, or None when there are none.
+
+    They go by level, the repos held to the same ones named together where the chat has several.
+    """
     agent, at = agentio.profile(n.e).id, roots(n)
     by: dict[tuple[str, ...], tuple[list[rulebook.Yes], list[str]]] = {}
     for root, github in at.items():

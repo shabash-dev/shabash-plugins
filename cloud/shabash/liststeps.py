@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-import base, endsteps, listchecks, listindex, listread, threaddocs
+import base, endsteps, listchecks, listindex, listread, standards, threaddocs
 from checklist_text import FOLLOW, ITEM, REVIEW, TEST_RESULTS, follow_text, item_line
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -23,7 +23,7 @@ def mark_test(p: str, text: str, result: str | None, problem: str = "", by: str 
     if not c or result not in TEST_RESULTS + (None,):
         return None
     for where, now in [(p, c["text"]), *threaddocs.doc_files(p)]:
-        got = listchecks.marked(now, text, result, problem, by, where == p)
+        got = listchecks.mark_check(now, text, result, problem, by, where == p)
         if got is not None:
             listindex.write_file(where, got)
             return listread.read_file(p)
@@ -105,7 +105,6 @@ def add_step(p: str, text: object) -> ListFile | None:
     k = endsteps.git_step(c)
     # just above the git step, and above the production check and the clean-up step right before it, which stay
     # next to the commit
-    import standards
 
     while (
         k is not None

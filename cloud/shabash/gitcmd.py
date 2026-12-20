@@ -1,6 +1,9 @@
-"""How a shell command Claude ran is read for its git steps: one pattern each, shared by the hooks and the engine
-(plugin/hooks/session_event.py, gitsteps.py), so they never read one command two ways.
-Standalone (the standard library only): the hooks carry a copy, made by mac/build.sh."""
+"""Read the git steps in a shell command an agent ran.
+
+One pattern each, shared by the hooks (plugin/hooks/after_tool.py and others) and the engine (gitsteps.py,
+marks.py), so they never read one command two ways. Standalone (the standard library only): the hooks carry a
+copy, made by mac/build.sh.
+"""
 
 from __future__ import annotations
 
@@ -17,8 +20,10 @@ GIT_VALUED = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-e
 
 
 def _git(sub: str) -> re.Pattern[str]:
-    """A command that runs `git <sub>`: git, its own options (GIT_VALUED's with their next word), then sub as the
-    subcommand."""
+    """Build the pattern that finds a command running one git subcommand.
+
+    It matches `git <sub>`: git, its own options (GIT_VALUED's with their next word), then sub as the subcommand.
+    """
     option = (
         r"(?:" + "|".join(re.escape(o) for o in GIT_VALUED) + r")\s+" + _VALUE + r"|--?[\w.-]+(?:=" + _VALUE + r")?"
     )
@@ -26,12 +31,15 @@ def _git(sub: str) -> re.Pattern[str]:
 
 
 def git_args(words: list[str], here: str) -> tuple[list[str], str] | None:
-    """(git's subcommand and its arguments, the folder of the repo it works on) for a git command's words (the
-    command's own, wrappers such as `env` and VAR=value already off: cmdwords.plain), else None. git's own options are
-    passed over, GIT_VALUED's with their value. The folder: here after each -C, then the work tree --work-tree names,
-    else the folder holding the `.git` --git-dir names (the repo whose index a commit takes), a relative one from the
-    folder after every -C, wherever it stands among them, as git reads them (it keeps both as given and finds them
-    once every -C has moved it). The one reading of a git step's words every hook shares."""
+    """Split a git command into its subcommand with arguments and the folder of the repo it works on.
+
+    words are the command's own, wrappers such as `env` and VAR=value already off (cmdwords.plain). None when it
+    isn't a git command, or names no subcommand. git's own options are passed over, GIT_VALUED's with their
+    value. The folder: here after each -C, then the work tree --work-tree names, else the folder holding the
+    `.git` --git-dir names (the repo whose index a commit takes), a relative one from the folder after every -C,
+    wherever it stands among them, as git reads them (it keeps both as given and finds them once every -C has
+    moved it). The one reading of a git step's words every hook shares.
+    """
     if not words or words[0].rsplit("/", 1)[-1] != "git":
         return None
     rest, tree, gitdir = words[1:], None, None
@@ -57,11 +65,14 @@ PUSH_CMD = _git("push")  # `git push`: sends a branch to the remote
 _PUSH_SENDS_NONE = {"--delete", "-d", "--tags", "--all", "--mirror", "--branches"}  # no one branch's commit
 # git push's options that take the next word as their value (`-o ci.skip`): neither is a refspec
 PUSH_VALUED = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
-UNREAD = "unread"  # pushed(): a refspec the shell makes ($VAR, $(...), backticks): which branch went can't be read
+UNREAD = "unread"  # read_pushed_branches: a refspec the shell makes ($VAR, $(...), backticks): unknowable which branch
 
 
 def _without_redirects(words: list[str]) -> list[str]:
-    """The words without the shell's redirects (`2>`, `> log`, `<in`) and their targets: none is a refspec."""
+    """Drop the shell's redirects and the files they name from a command's words.
+
+    They're `2>`, `> log` or `<in`, and none is a refspec.
+    """
     out, target = [], False
     for w in words:
         if target:
@@ -75,13 +86,16 @@ def _without_redirects(words: list[str]) -> list[str]:
     return out
 
 
-def pushed(cmd: str, m: re.Match[str]) -> list[tuple[str, str]] | str | None:
-    """What the `git push` PUSH_CMD matched at m in cmd sends, as (local branch or HEAD, the remote branch it lands
-    on) pairs from its refspecs (`origin feat`, `origin HEAD:main`, `+a:refs/heads/b`), or None when it names none
-    (`git push`, `git push -u origin`): the branch checked out. [] for a push no one branch's checks run for (a
-    delete, tags, --all). Read from the command's words up to the next ; & | or line; a redirect (`2>&1`, `> log`)
-    isn't a refspec, and a refspec the shell makes (`$(...)`, `$VAR`, backticks) can't be read: UNREAD then, never a
-    guess that it's the branch checked out."""
+def read_pushed_branches(cmd: str, m: re.Match[str]) -> list[tuple[str, str]] | str | None:
+    """List the branches a push sends and where each lands, or None when it names none.
+
+    The push is the `git push` PUSH_CMD matched at m in cmd. Each is a (local branch or HEAD, the remote branch
+    it lands on) pair from its refspecs (`origin feat`, `origin HEAD:main`, `+a:refs/heads/b`). None (`git push`,
+    `git push -u origin`) means the branch checked out. [] for a push no one branch's checks run for (a delete,
+    tags, --all). Read from the command's words up to the next ; & | or line; a redirect (`2>&1`, `> log`) isn't
+    a refspec, and a refspec the shell makes (`$(...)`, `$VAR`, backticks) can't be read: UNREAD then, never a
+    guess that it's the branch checked out.
+    """
     words = _without_redirects(re.split(r"[;&|\n]", cmd[m.end() :], maxsplit=1)[0].split())
     if any(w in _PUSH_SENDS_NONE for w in words):
         return []
@@ -114,8 +128,11 @@ HEREDOC_WORD = re.compile(r"\w+")
 
 
 def heredoc_word(cmd: str, q: int) -> re.Match[str] | None:
-    """The word a `<<` at q names, as `<<-?\\s*['"]?(\\w+)` reads it: after an optional -, spaces or line breaks and
-    an optional quote. None when no word follows."""
+    """Find the word that ends a heredoc, or return None when no word follows.
+
+    It's the word a `<<` at q names, as `<<-?\\s*['"]?(\\w+)` reads it: after an optional -, spaces or line breaks
+    and an optional quote.
+    """
     i = q + 2 + cmd.startswith("-", q + 2)
     while i < len(cmd) and cmd[i].isspace():
         i += 1

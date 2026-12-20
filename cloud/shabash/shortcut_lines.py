@@ -66,14 +66,21 @@ KINDS: dict[str, str] = {
 
 
 def names_only(code: str) -> bool:
-    """A line of names and commas, as in a long import's list (`    Any,`): no type is used on it."""
+    """Whether a line of code is only names and commas, as in a long import's list.
+
+    Such as `    Any,`: no type is used on it.
+    """
     words = code.strip().rstrip(")").replace(",", " ").split()
     return bool(words) and all(w.isidentifier() for w in words)
 
 
 def kind_of(a: Added) -> str | None:
-    """The shortcut one added line takes in its file, by the file's language, or None. A test file may assert and
-    sleep; a comment line counts only for a silenced checker, which lives in comments."""
+    """Return the shortcut one added line takes, or None when it takes none.
+
+    It's judged in its file, by the file's language.
+
+    A test file may assert and sleep; a comment line counts only for a silenced checker, which lives in comments.
+    """
     ext = os.path.splitext(a.path)[1].lower()
     if ext not in PY and ext not in JS:
         return None
@@ -110,9 +117,13 @@ def kind_of(a: Added) -> str | None:
 
 
 def changed(diff: str) -> tuple[list[Added], set[tuple[str, str]]]:
-    """Each added line with its file, new line number and the added line before it, and each removed line's stripped
-    text with the removed line before it in its hunk. File headers are read only between `diff --git` and its first
-    hunk, so an added line that starts `++ ` isn't one."""
+    """Read a diff into its added lines and its removed ones.
+
+    Each added line has its file, new line number and the added line before it, and each removed line's stripped
+    text has the removed line before it in its hunk.
+
+    File headers are read only between `diff --git` and its first hunk, so an added line that starts `++ ` isn't one.
+    """
     added: list[Added] = []
     removed: set[tuple[str, str]] = set()
     path, at, header, prev, gone = "", 0, False, "", ""
@@ -144,9 +155,13 @@ def changed(diff: str) -> tuple[list[Added], set[tuple[str, str]]]:
 
 
 def found(diff: str) -> Iterator[Found]:
-    """Each added line of the diff that takes a shortcut, in order; a line moved within the change isn't one. A
-    dropped error found on Python's `pass` is named at its `except`, one line up, and was moved only if that `except`
-    and `pass` were removed together: a `pass` alone is in too many places to say."""
+    """Yield each added line of a diff that takes a shortcut, in order.
+
+    A line moved within the change isn't one.
+
+    A dropped error found on Python's `pass` is named at its `except`, one line up, and was moved only if that
+    `except` and `pass` were removed together: a `pass` alone is in too many places to say.
+    """
     added, removed = changed(diff)
     texts = {t for _, t in removed}
     for a in added:

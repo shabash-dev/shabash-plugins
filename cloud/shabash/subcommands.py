@@ -1,9 +1,11 @@
-"""Every git and gh subcommand Shabash runs, and how the read record names a program run: the closed lists Setup's
-Folders and GitHub steps show before you allow them, which say exactly what Shabash searches
-for and reads (trust rule 7), and the one rule that turns a command into the words the record keeps ("git status", "gh pr list"),
-never anything the person's text could be in. reads.record_run names each run here and fails the suite on a git or gh
-subcommand not in RUNS; tools/runs_check.py checks the list against the code both ways. Plain Python with no imports
-of Shabash's, as reads.py is: mac/build.sh copies both beside the hooks and the receipt.
+"""List every git and gh subcommand Shabash runs, and say how the read record names a program run.
+
+They're the closed lists Setup's Folders and GitHub steps show before you allow them, which say exactly what
+Shabash searches for and reads (trust rule 7), and the one rule that turns a command into the words the
+record keeps ("git status", "gh pr list"), never anything the person's text could be in. reads.record_run
+names each run here and fails the suite on a git or gh subcommand not in RUNS; tools/runs_check.py checks
+the list against the code both ways. Plain Python with no imports of Shabash's, as reads.py is: mac/build.sh
+copies both beside the hooks and the receipt.
 """
 
 from __future__ import annotations
@@ -77,10 +79,14 @@ if TYPE_CHECKING:
     from typing import Sequence
 
 
-def subcommand(name: str, rest: Sequence[str]) -> tuple[int, list[str]]:
-    """Where a git or gh command's subcommand starts in rest (the words after the program's name), past git's -C
-    <folder> and -c <setting>, and its words there: the plain words, at most the program's SUBCOMMAND_WORDS. The one
-    reading program_of and tools/runs_check.py both make."""
+def find_subcommand(name: str, rest: Sequence[str]) -> tuple[int, list[str]]:
+    """Find the subcommand in a git or gh command's words, and where it starts.
+
+    rest is the words after the program's name. It's looked for past git's -C <folder> and -c <setting>, and its
+    words are the plain words there, at most the program's SUBCOMMAND_WORDS.
+
+    The one reading program_of and tools/runs_check.py both make.
+    """
     i = 0
     while name == "git" and len(rest) > i + 1 and rest[i] in GIT_GLOBALS:
         i += 2  # git's folder and one-off settings: not the subcommand
@@ -93,20 +99,26 @@ def subcommand(name: str, rest: Sequence[str]) -> tuple[int, list[str]]:
 
 
 def program_of(argv: Sequence[str]) -> str:
-    """A program as the record names it: its name and its subcommand ("git status", "gh pr list", "launchctl
-    print"), past git's -C <folder> and -c <setting>: for git and gh the plain words after it (RUNS checks them in the
-    suite), for the programs in NAMED only a word in its list, for any other program its name alone. Never a path, a
-    flag's value or anything else the person's text could be in."""
+    """Return a command's name for the read record: the program and its subcommand, nothing private.
+
+    Such as "git status", "gh pr list" or "launchctl print", past git's -C <folder> and -c <setting>: for git
+    and gh the plain words after it (RUNS checks them in the suite), for the programs in NAMED only a word in
+    its list, for any other program its name alone. Never a path, a flag's value or anything else the person's
+    text could be in.
+    """
     name = os.path.basename(str(argv[0]))
     rest = [str(a) for a in argv[1:]]
     if name in NAMED:
         return f"{name} {rest[0]}" if rest and rest[0] in NAMED[name] else name
     if name not in RUNS:
         return name
-    return " ".join([name, *subcommand(name, rest)[1]])
+    return " ".join([name, *find_subcommand(name, rest)[1]])
 
 
-def unlisted(program: str) -> bool:
-    """A git or gh run named (program_of) with a subcommand that isn't in RUNS."""
+def is_unlisted(program: str) -> bool:
+    """Whether a git or gh run has a subcommand that isn't on Shabash's list.
+
+    program is as program_of names it, and the list is RUNS.
+    """
     name, _, sub = program.partition(" ")
     return bool(sub) and name in RUNS and sub not in RUNS[name]  # not a shortcut: RUNS is the closed list, by name

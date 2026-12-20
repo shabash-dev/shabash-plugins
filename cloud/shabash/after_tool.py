@@ -6,7 +6,7 @@ push or PR is written to events.jsonl. Part of the session-event hook (session_e
 from __future__ import annotations
 
 import os, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, flags, own, gitcmd, gitplace  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, flags, own, gitcmd, gitplace, programpaths  # the hooks' shared modules, most of them copies of the engine's
 
 # the prompt hook's other parts (session_event.py)
 import chat_marks, chat_place, commit_stamps, design_checks, event_log, list_note, mark_box, note_text, prompt_note
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from records_setup import TeamRules
     from records_session import TookMark
     from rulebook import Said  # a note's words and their rule
-    from session_types import Event
+    from session_types import Event, ScriptedCommits
 
 
 def rebased(e: Event, home: str) -> None:
@@ -46,13 +46,13 @@ def rebased(e: Event, home: str) -> None:
 def check_ran(e: Event, home: str, sid: str, tell: bool = True) -> str | None:
     """Keep the result of a shell step the agent marked as a run of one of its thread's checks.
 
-    Marked as check_runs.marked reads it, once its hook says whether it passed (agents.read_step_result): kept as that check's result
+    Marked as check_runs.find_marked_check reads it, once its hook says whether it passed (agents.read_step_result): kept as that check's result
     in the log of the thread the chat is on, by the check's ID, on the commit its folder was on before and after it
-    (check_runs.started, by the hook before the step). -> what the agent is told, or None. Neither the command nor what
+    (check_runs.keep_step_start, by the hook before the step). -> what the agent is told, or None. Neither the command nor what
     it printed is kept. Nothing is recorded, pass or fail, of a step with two markers, one whose exit code could hide a
     failed command (anything but commands joined by `&&`: cmdwords.chained), one the agent's hooks gave no exit code for
     or that went to the background (agents.find_unsaid_reason), one whose start wasn't seen, or one during which the folder's commit
-    changed: the agent is told which (check_runs.unrecorded; tell: this event's answer reaches it), once a check and
+    changed: the agent is told which (check_runs.say_unrecorded; tell: this event's answer reaches it), once a check and
     reason between two commits. An interrupt, and an agent whose hooks never say (Codex, Grok Build), record and tell
     nothing."""
     with agentio.traced("session_event check run"):  # the check reads as not run
@@ -66,16 +66,16 @@ def check_ran(e: Event, home: str, sid: str, tell: bool = True) -> str | None:
         import check_runs, cmdwords, fixcheck
 
         began = check_runs.start_of(home, sid, e.get("tool_use_id"))  # read once, whatever comes of the step
-        check, passed = check_runs.marked(cmd), agents.read_step_result(e)
+        check, passed = check_runs.find_marked_check(cmd), agents.read_step_result(e)
         now = chat_marks.current_task(home, sid) if check else None
         tid = now.thread_id if now else None
         if not check or not tid:
             return None
-        why = "two" if check_runs.markers(cmd) > 1 else None if cmdwords.chained(cmd) else "joined"
+        why = "two" if check_runs.count_markers(cmd) > 1 else None if cmdwords.chained(cmd) else "joined"
         why = why or (agents.find_unsaid_reason(e) if passed is None else None)
         if not why and passed is None:
             return None
-        if not why and (not began or not began[1] or check_runs.head(began[0]) != began[1]):
+        if not why and (not began or not began[1] or check_runs.read_head_commit(began[0]) != began[1]):
             if began and not began[1]:
                 return None  # a folder git isn't asked about, or with no commit: nothing a result could be held against
             why = "moved" if began else "unseen"
@@ -83,7 +83,7 @@ def check_ran(e: Event, home: str, sid: str, tell: bool = True) -> str | None:
             sub = e.get("agent_id")
             agent = agents.find_agent(e)
             folder, sha, was = began
-            kept = check_runs.record(
+            kept = check_runs.record_result(
                 home, tid, check, passed, sid, agent, folder, sha, was, sub if isinstance(sub, str) else None
             )
             import thread_moments  # a Performance ask its pass made done: what it measured (row 101)
@@ -93,7 +93,7 @@ def check_ran(e: Event, home: str, sid: str, tell: bool = True) -> str | None:
             return " ".join(x for x in (kept, fast) if x) or None
         commits = check_runs.commits_of(home, tid, check) if tell and why else None
         told = commits is not None and fixcheck.once(home, "unrecorded", sid, f"{tid} {check} {commits} {why}")
-        return check_runs.unrecorded(check, why) if told and why else None
+        return check_runs.say_unrecorded(check, why) if told and why else None
     return None
 
 
@@ -101,7 +101,7 @@ def not_carried(home: str, sid: str, rerun: list[tuple[str, str, int]]) -> str |
     """Name each check whose pass before the commit wasn't carried to it, so the agent runs it again.
 
     Right after a commit: each check whose pass with uncommitted changes, on the commit's parent, wasn't carried to it
-    (rerun: (thread, check, result line) each, from check_runs.carry through stamp_commit), named once a pass, so the
+    (rerun: (thread, check, result line) each, from check_runs.carry_passes through stamp_commit), named once a pass, so the
     agent runs it again (RERUN). None when there's none."""
     if not rerun:
         return None
@@ -122,13 +122,16 @@ def after_tool(e: Event, home: str, sid: str) -> str | None:
     )  # Codex's apply_patch, the helper's save too
     said: str | None = None  # the early note (a Said) and the behind note, joined
     with agentio.traced("after_tool commit"):
-        left = steps_open(e, home, sid)
+        ran = scripted_commits(e, home, sid)
+        left = steps_open(e, home, sid, bool(ran and ran[1]))
         # a commit or a new branch while the chat's task is finished is new work: never that task's
-        done = finished_task(home, sid, e) if tool_call.makes_git(e) else None
+        done = finished_task(home, sid, e) if tool_call.makes_git(e) or ran and ran[1] else None
         if done:
-            return finished_commit(e, home, sid, done)
-        rerun: list[tuple[str, str, int]] = []  # each pass a commit just made wasn't carried to (check_runs.carry)
-        made = record_commit(e, home, sid, left, edit, rerun)
+            return finished_commit(e, home, sid, done, ran)
+        rerun: list[
+            tuple[str, str, int]
+        ] = []  # each pass a commit just made wasn't carried to (check_runs.carry_passes)
+        made = record_commit(e, home, sid, left, edit, rerun, ran)
         said = commit_notes(e, home, sid, left, made, rerun)
     if edit:
         with agentio.traced("session_event stray edit"):
@@ -136,26 +139,43 @@ def after_tool(e: Event, home: str, sid: str) -> str | None:
     return said
 
 
-def finished_commit(e: Event, home: str, sid: str, done: str) -> str | None:
+def scripted_commits(e: Event, home: str, sid: str) -> ScriptedCommits | None:
+    """Return the folder and commits of a shell step that committed through a script.
+
+    As its folder's reflog says (reflog_commits.made); None for any other step. Read once, whatever comes of it."""
+    if not sid or not tool_call.command(e):
+        return None
+    import reflog_commits  # loaded for shell steps only
+
+    return reflog_commits.made(home, sid, e)
+
+
+def finished_commit(e: Event, home: str, sid: str, done: str, ran: ScriptedCommits | None = None) -> str | None:
     """Keep a commit made under a finished task waiting for its task, and tell Claude to name the new one.
 
     On record, owned by no task until the chat names the one it's for (claim_waiting): a commit left unstamped would
     meet no thread on its branch, and its PR would open with no test list. None when each commit went to the thread
     its branch is linked to and no new branch was made."""
-    waits = commit_stamps.stamp_commit(home, sid, e, waiting=str(done))
+    waits = commit_stamps.stamp_commit(home, sid, e, waiting=str(done), ran=ran)
     new = tool_call.new_branch_dir(tool_call.command(e), e.get("cwd") or "") or e.get("tool_name") == "EnterWorktree"
     if waits == [] and not new:
         return None  # each commit went to the thread its branch is linked to: none waits for a name
-    return FINISHED_NOTE.format(task=note_text.fence(taskbox_plain(done)))
+    return FINISHED_NOTE.format(task=note_text.fence_task_name(taskbox_plain(done)))
 
 
 def record_commit(
-    e: Event, home: str, sid: str, left: list[str] | None, edit: bool, rerun: list[tuple[str, str, int]]
+    e: Event,
+    home: str,
+    sid: str,
+    left: list[str] | None,
+    edit: bool,
+    rerun: list[tuple[str, str, int]],
+    ran: ScriptedCommits | None = None,
 ) -> list[tuple[str, str]] | None:
     """Stamp the commit just made, note its copies and new branch, and let a keep-going send go on.
 
     Returns the commits stamped, as stamp_commit gives them."""
-    made = commit_stamps.stamp_commit(home, sid, e, left, rerun=rerun)
+    made = commit_stamps.stamp_commit(home, sid, e, left, rerun=rerun, ran=ran)
     with agentio.traced("session_event rebased copies"):  # its copies take their thread at the next refresh instead
         rebased(e, home)
     if edit:
@@ -164,7 +184,7 @@ def record_commit(
     with agentio.traced("session_event new branch"):
         commit_stamps.branch_made(home, sid, e)
     if (made or edit) and sid:
-        if own.exists(stop_sends.going_path(home, sid)):
+        if own.is_path_there(stop_sends.going_path(home, sid)):
             event_log.note_going(home, sid, outcome="edited")  # the send did something
             stop_sends.did_something(home, sid)  # so the Stop that ends this turn may send on again
         stop_sends.moved_on(home, sid)
@@ -190,7 +210,7 @@ def commit_notes(
     if opened_pr:
         with agentio.traced("session_event pr stamp"):  # the PR is still found by its branch
             stamps = commit_stamps.stamp_pr(home, sid, e)
-    # a commit on the task's own branch is a piece saved, not the task landing (gitwho.commits); a recorded
+    # a commit on the task's own branch is a piece saved, not the task landing (gitwho.say_how_to_commit); a recorded
     # thread's commit and PR are told what its record lacks instead (thread_moments)
     if left and ((made and not saving(e, home)) or opened_pr) and not task_recorded(e, home, sid):
         w = chat_place.where(tool_call.commit_folder(e), home)  # the repo whose level the note keeps to
@@ -203,7 +223,8 @@ def commit_notes(
     record = moments(e, home, sid, made, stamps, {c for _, c, _ in rerun})
     issue = issue_moment(e, home, sid) if opened_pr else None
     checks = checks_moment(e, home, sid, bool(opened_pr))
-    return " ".join(x for x in (said, record, up, again, issue, checks) if x) or None
+    unseen = commit_stamps.unseen_commit(home, sid, e) if made is None else None
+    return " ".join(x for x in (said, record, up, again, issue, checks, unseen) if x) or None
 
 
 # the git rule of a task's list once this chat was given it in full (early, standing_rules.once_text)
@@ -234,7 +255,7 @@ def moments(
 
 # what Claude hears when it commits or makes a branch while the chat's task is finished (finished_here)
 FINISHED_NOTE = (
-    'Shabash: "{task}" is finished (every step ticked and its commit made), so this commit or branch isn\'t counted '
+    "Shabash: {task} is finished (every step ticked and its commit made), so this commit or branch isn't counted "
     "as its work. Name the task this work is for, as the task note says (a fix to it is a new task that carries it on): "
     "a commit made here is counted for it then. Don't mention this note."
 )
@@ -284,7 +305,7 @@ def lists_read(e: Event) -> None:
         import listindex, listread, listwrite
 
         for f in agentio.written(e):
-            real = listindex.listed(f)
+            real = listindex.find_listed_path(f)
             if real:
                 listwrite.log_steps(listread.read_file(real))  # and the list as written, in its thread's own log
 
@@ -318,15 +339,16 @@ def finished_task(home: str, sid: str, e: Event) -> str | None:
 def taskbox_plain(t: str) -> str:
     import taskbox
 
-    return taskbox.plain(t, 80)
+    return taskbox.clean_line(t, 80)
 
 
-def steps_open(e: Event, home: str, sid: str) -> list[str] | None:
+def steps_open(e: Event, home: str, sid: str, scripted: bool = False) -> list[str] | None:
     """Return the session's task's steps still open, for a commit or a PR being opened.
 
-    All but its git step, the commit or PR itself. None for any other step or a session with no list."""
+    All but its git step, the commit or PR itself. None for any other step or a session with no list. scripted: the
+    step made commits its text doesn't name (reflog_commits)."""
     cmd = tool_call.shell(tool_call.command(e))
-    if not sid or not (tool_call.COMMIT_CMD.search(cmd) or tool_call.PR_CMD.search(cmd)):
+    if not sid or not (scripted or tool_call.COMMIT_CMD.search(cmd) or tool_call.PR_CMD.search(cmd)):
         return None
     import endsteps, row_link
 
@@ -340,19 +362,19 @@ def steps_open(e: Event, home: str, sid: str) -> list[str] | None:
 def task_recorded(e: Event, home: str, sid: str) -> bool:
     """Whether the session's task is a recorded thread, asked only when early would be said.
 
-    As threadfiles.recorded says."""
+    As threadfiles.is_recorded_list says."""
     import row_link, threadfiles
 
     cur = row_link.current(sid, e.get("cwd"), home)
     c = cur.get("list") if cur else None
-    return threadfiles.recorded(home, c["path"]) if c else False
+    return threadfiles.is_recorded_list(home, c["path"]) if c else False
 
 
 def saving(e: Event, home: str) -> bool:
     """Whether the commit was made on a branch other than the repo's default.
 
-    Such a commit is a piece of the work saved as it goes, as Claude is told to (gitwho.commits). Not one on the default
-    branch, which lands it."""
+    Such a commit is a piece of the work saved as it goes, as Claude is told to (gitwho.say_how_to_commit). Not one on
+    the default branch, which lands it."""
     w = chat_place.where(tool_call.commit_folder(e), home)
     return bool(w and w.branch and not w.on_default)
 
@@ -362,10 +384,9 @@ def asked_draft(e: Event, root: str | None, project: Project | None) -> bool:
 
     `gh pr create --draft`, in a repo and at a level
     where the branch note says to open one at the thread's first commit (gitwho.draft_first)."""
-    import gitwho
+    import gitwho, thread_moments
 
-    draft = "--draft" in tool_call.shell(tool_call.command(e)).split()
-    return draft and bool(
+    return thread_moments.opens_draft(e) and bool(
         gitwho.draft_first(work_level.git_level(root), work_level.team_at(root, project), None, project)
     )
 
@@ -391,7 +412,7 @@ def early(e: Event, left: list[str] | None, root: str | None = None, project: Pr
         if told == "hand"
         else "Tell the person in one line and finish the open steps on the task's branch."
     )
-    return rulebook.always("R-early-commit").tell(
+    return rulebook.get_always_yes("R-early-commit").tell(
         (
             f"Shabash: that commit or PR came while this task still has {len(left)} step{'s' if len(left) != 1 else ''} open: "
             f"{shown_steps}{' and more' if len(left) > 3 else ''}. {standing_rules.once_text(gitwho.one_commit(root, agentio.profile(e).id, project, told=told), ONE_COMMIT_AGAIN)} {then} Don't mention this note "
@@ -432,7 +453,7 @@ def _copies_left(args: list[str], d: str | None) -> bool:
     branch as gh names it (`gh pr view --json headRefName`, asked only when there's a copy); True when git or gh can't
     say (GitHub off included), or the folder isn't one the person ticked, where git isn't run (rule 1), as before this
     was read."""
-    copies = chat_place.linked_copies(d) if d and flags.ticked(d, "chat-tracking") else None
+    copies = chat_place.linked_copies(d) if d and flags.is_folder_ticked(d, "chat-tracking") else None
     if copies is None:
         return True
     if not copies:
@@ -441,7 +462,7 @@ def _copies_left(args: list[str], d: str | None) -> bool:
 
     if mergegate.not_given(args, d):
         return True  # a PR only the shell knew: nothing to ask gh about
-    gh = mergegate.gh_path(flags.home())
+    gh = mergegate.gh_path(flags.find_data_home())
     a = mergegate.gh_answer(gh, ["pr", "view", *args, "--json", "headRefName"], d, mergegate.GH_SECONDS) if gh else None
     try:
         head = json.loads(a.out)["headRefName"] if a and not a.failed and not a.code else None
@@ -460,7 +481,7 @@ def keep_up_moment(e: Event, home: str, sid: str) -> str | None:
         import fixcheck, listindex, listread
 
         f = fixcheck.tool_input(e).get("file_path")
-        real = listindex.listed(f) if isinstance(f, str) else None
+        real = listindex.find_listed_path(f) if isinstance(f, str) else None
         if not real:
             return None
         # an edit says what it changed: a tick is a `[x]` it adds. A whole file written says nothing of what it was, so a
@@ -521,7 +542,7 @@ def migration_moment(e: Event, home: str, sid: str) -> Said | None:
             return None  # a file outside this chat's checkout
         if not gates.paths_of([rel], gates.repo_rules(w.folder), "database migrations"):
             return None
-        told = [x for x in repo_rules.migration_told(repo_rules.merged(w.folder, e.get("cwd"))["answers"]) if x]
+        told = [x for x in repo_rules.migration_told(repo_rules.merge_levels(w.folder, e.get("cwd"))["answers"]) if x]
         if not told or not fixcheck.once(home, "migrationtold", sid, os.path.realpath(f)):
             return None
         return yes.tell(
@@ -574,7 +595,11 @@ def applied_record(e: Event) -> dict[str, object] | None:
 
     def rules_of(folder: str) -> TeamRules | None:
         if folder not in places:
-            place = gitplace.find(folder, "chat-tracking") if flags.ticked(folder, "chat-tracking") else None
+            place = (
+                gitplace.find_checkout(folder, "chat-tracking")
+                if flags.is_folder_ticked(folder, "chat-tracking")
+                else None
+            )
             places[folder] = (place, gates.repo_rules(place.top)) if place else None
         got = places[folder]
         return got[1] if got else None
@@ -587,7 +612,7 @@ def applied_record(e: Event) -> dict[str, object] | None:
     if read is None:
         return None
     place, rules = read
-    blobs = migration_apply.blobs_now(flags.program("git"), place.top, rules)
+    blobs = migration_apply.blobs_now(programpaths.require_program("git"), place.top, rules)
     # an apply ran but goes unrecorded: hook-errors.log says so, so a PR's "not seen applied" has a why
     if blobs is None:
         agentio.trace(
@@ -598,7 +623,7 @@ def applied_record(e: Event) -> dict[str, object] | None:
         "root": os.path.realpath(place.top),
         "repo": os.path.realpath(place.common_dir),  # git's common dir: the same for every checkout of the repo
         "branch": place.branch,
-        "commit": gitplace.commit(folder, "chat-tracking"),
+        "commit": gitplace.find_head_commit(folder, "chat-tracking"),
         "cmd": said,
         "at": datetime.datetime.now().isoformat(timespec="seconds"),
         "sid": e.get("session_id"),
@@ -636,7 +661,7 @@ def sent_to_github(e: Event) -> dict[str, object] | None:
     heads: list[dict[str, str]] = []
     unread = False  # a push whose branch the shell makes: which went can't be read, so the line says no heads
     for m in gitcmd.PUSH_CMD.finditer(cmd):
-        d, specs = tool_call.ran_in(cmd, m, cwd), gitcmd.pushed(cmd, m)
+        d, specs = tool_call.ran_in(cmd, m, cwd), gitcmd.read_pushed_branches(cmd, m)
         if specs == gitcmd.UNREAD:
             unread = True  # no heads on the line: the app watches your PRs there (ghdue)
             break
@@ -658,17 +683,17 @@ def sent_to_github(e: Event) -> dict[str, object] | None:
 def sent_heads(folder: str, specs: list[tuple[str, str]] | str | None) -> list[tuple[str, str]]:
     """Return the remote branch and the commit sent to it, for each branch a push sent from folder.
 
-    gitcmd.pushed's pairs; None: the branch checked out, as `git push` and `gh pr create` send it), from git's own
-    files, in a ticked folder only. A commit git's files don't settle (HEAD~1, a tag) is "": the branch is watched on
-    whatever commit its PR shows."""
-    if not flags.ticked(folder, "chat-tracking"):
+    gitcmd.read_pushed_branches's pairs; None: the branch checked out, as `git push` and `gh pr create` send it), from
+    git's own files, in a ticked folder only. A commit git's files don't settle (HEAD~1, a tag) is "": the branch is
+    watched on whatever commit its PR shows."""
+    if not flags.is_folder_ticked(folder, "chat-tracking"):
         return []
-    place = gitplace.find(folder, "chat-tracking")
+    place = gitplace.find_checkout(folder, "chat-tracking")
     here = place.branch if place else None
     out = []
     for src, dst in [("HEAD", "HEAD")] if not isinstance(specs, list) else specs:
         sha = (
-            gitplace.commit(folder, "chat-tracking")
+            gitplace.find_head_commit(folder, "chat-tracking")
             if src in ("HEAD", here)
             else gitplace.branch_commit(folder, src, "chat-tracking")
         )
@@ -691,7 +716,7 @@ def typed_saved(e: Event, home: str, sid: str) -> None:
     """Return the person's line after a typed task save that Shabash's helper took in the call.
 
     Taken by shabash_mcp._take; said as the hook says it for a mark it takes: "Started a thread: …" and the branch named
-    for it, or "Filed for later: …". Which thread was saved is read from the call's own answer, by its ID
+    for it, or "Added to Backlog: …". Which thread was saved is read from the call's own answer, by its ID
     (thread_calls.saved_thread), and what happened from that thread's log: its latest `named` line by this chat says
     whether it was filed, and a log with one `sized` line was started by this save. Nothing is kept between the call and
     this hook. Said where the agent shows the line (shabash_line: Claude Code)."""
@@ -700,7 +725,7 @@ def typed_saved(e: Event, home: str, sid: str) -> None:
     import thread_calls, threadlog
 
     tid = thread_calls.saved_thread(tool_call.reply(e))
-    log = threadlog.read(home, tid) if tid else []
+    log = threadlog.read_events(home, tid) if tid else []
     named = [x for x in log if x["kind"] == "named" and x.get("sid") == sid]
     if not tid or not named:
         return  # a refusal, a save_task with no work (the hook takes its note), or not this chat's thread

@@ -1,18 +1,15 @@
-"""The line the person sees in Claude Code's chat when Shabash steps in: `◆ Shabash` in teal, then what it did.
+"""Show the person, in a line of the session, what Shabash just did.
 
-The person can always tell what comes from Claude and what comes from Shabash. A hook's
-note to Claude (additionalContext, a Stop's reason) is written for Claude; this line is for the person, in the
-hook's `systemMessage`, which Claude Code shows and Claude doesn't read. One line a moment, each on its own row, only where Shabash changed
-what happens (a thread started or asked about, Claude sent on or back, a step held, hidden text flagged) or did git
-work for a thread (a branch named, a commit or PR linked, a merge let through); ticks and reminders say nothing.
-One line is about neither: whose macOS popup may come, once a Mac (POPUP).
-Claude Code only: Codex and Cursor show a hook's message differently.
+It tells the person through systemMessage, and the agent what to do through its hook instructions.
+
+Claude Code gets terminal colours and Codex gets plain text. Routine ticks and reminders stay quiet.
 
 The words are all in chat_lines. A hold's line is a chat_lines.Card: under it go what the person can do, the link they
 need and where the setting that held the step lives, each on a line of its own.
 
 Each part of a hook that steps in calls say(); the place that prints the hook's answer calls add(), or alone() when
-the hook tells the agent nothing. A hook runs once per event, so what was said belongs to this event alone."""
+the hook tells the agent nothing. A hook runs once per event, so what was said belongs to this event alone.
+"""
 
 from __future__ import annotations
 
@@ -41,8 +38,11 @@ _said: list[str] = []
 
 
 def say(text: str, first: bool = False) -> None:
-    """What Shabash did at this moment, in the person's words, as a sentence, for the line. first: it leads the line,
-    before what was said earlier in this event (a thread's branch, which a long line must never cut)."""
+    """Add what Shabash did at this moment to the line the person sees.
+
+    text is a sentence in the person's words. first: it leads the line, before what was said earlier in this
+    event (a thread's branch, which a long line must never cut).
+    """
     if first:
         _said.insert(0, text)
     else:
@@ -55,28 +55,43 @@ def said() -> list[str]:
 
 
 def back_to(before: list[str]) -> None:
-    """What this event said is put back to before (said()): words built only to be read, never acted on (a note built
-    again after a rewind: standing_rules.rewound), add no line."""
+    """Put what this event said back to what it was before.
+
+    before is said()'s answer then.
+
+    Words built only to be read, never acted on (a note built again after a rewind: standing_rules.rewound), add no
+    line.
+    """
     _said[:] = before
 
 
 def forget() -> None:
-    """What this event said so far is taken back: a step refused after a check let it through says only the refusal."""
+    """Take back everything this event has said so far.
+
+    A step refused after a check let it through says only the refusal.
+    """
     _said.clear()
 
 
 def clean(text: str) -> str:
-    """Thread and step names are anyone's words: no escape codes or control characters reach the terminal, and a
-    newline in one never makes a second line."""
+    """Make text safe to print in a terminal, on one line.
+
+    Thread and step names are anyone's words: no escape codes or control characters reach the terminal, and a
+    newline in one never makes a second line.
+    """
     return re.sub(r"\s+", " ", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", text)).strip()
 
 
 def line(level: str | None = None, under: tuple[tuple[str, str], ...] = ()) -> str | None:
-    """This event's moments in teal, the first beside ◆ Shabash and each later one on a line of its own under it, each
-    cut to levers.SHABASH_LINE_CHARS; None when nothing was said. The moments are taken, so a second call says nothing.
-    level: the rule's level (rulebook.LEVELS) when the answer is about one, which tints the first line and ends it with
-    the level's word (rulebook.LEVEL_WORDS). under: the card's lines below them (card), each its label and words, lined
-    up under the words above; a link is never cut."""
+    """Write what this event said as the coloured lines the person sees, or None when it said nothing.
+
+    Its moments are in teal, the first beside ◆ Shabash and each later one on a line of its own under it, each
+    cut to levers.SHABASH_LINE_CHARS.
+
+    The moments are taken, so a second call says nothing. level: the rule's level (rulebook.LEVELS) when the answer is
+    about one, which tints the first line and ends it with the level's word (rulebook.LEVEL_WORDS). under: the card's
+    lines below them (card), each its label and words, lined up under the words above; a link is never cut.
+    """
     parts = [x for x in (clean(s) for s in _said) if x]
     _said.clear()
     if not parts:
@@ -145,8 +160,11 @@ def shows(e: Event) -> bool:
 
 
 def level_of(told: tuple[str, ...]) -> str | None:
-    """The strictest level among the rules of what the agent is told (each a rulebook.Said, which carries its rule),
-    by the rulebook's own order, where the stricter wins; None when none of it is about a rule."""
+    """Return the strictest level among the rules the agent is told, or None when no rule is.
+
+    Each thing told that's about a rule is a rulebook.Said, which carries its rule, and the levels go by the
+    rulebook's own order, where the stricter wins.
+    """
     levels = {r.level for r in (getattr(t, "rule", None) for t in told) if r is not None}
     if not levels:
         return None
@@ -156,16 +174,21 @@ def level_of(told: tuple[str, ...]) -> str | None:
 
 
 def add(e: Event, out: HookAnswer, *told: str) -> HookAnswer:
-    """out, the hook's answer, with this event's line as its systemMessage, in Claude Code's chats, and under a hold's
-    line its card (card). told: what out tells the agent, whose rules give the line its level (level_of) and a hold its
-    setting's place."""
+    """Add this event's line for the person to a hook's answer, where the agent can show it.
+
+    It's out's systemMessage, and under a hold's line goes its card (card). told: what out tells the agent, whose
+    rules give the line its level (level_of) and a hold its setting's place.
+    """
     said = line(level_of(told), card(told))
     if said and shows(e):
-        out["systemMessage"] = said
+        out["systemMessage"] = re.sub(r"\x1b\[[0-9;]*m", "", said) if agents.find_agent(e) == "codex" else said
     return out
 
 
 def alone(e: Event) -> HookAnswer | None:
-    """This event's line as the hook's whole answer, for an event that tells the agent nothing (a commit linked, a
-    merge let through, a Stop that sends nothing), or None when there's no line to show."""
+    """Return this event's line as the hook's whole answer, or None when there's no line to show.
+
+    It's for an event that tells the agent nothing (a commit linked, a merge let through, a Stop that sends
+    nothing).
+    """
     return add(e, {}) or None

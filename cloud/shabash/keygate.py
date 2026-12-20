@@ -1,10 +1,12 @@
-"""A commit with a key in it is held before it's made (E11, P0).
+"""Hold a commit with a key in it before it's made.
 
-Before an agent's `git commit` in a folder the person ticked, the lines that commit adds are read on
-this Mac, only to look for a known key's shape (KEY_SHAPE): an API key's or token's prefix and length, or a private
-key's block with its key under it. One found refuses the commit, naming its file and line and the kind of key by its
-public prefix (`ghp_`, `sk-`), never any of the key. Nothing read is kept or sent; each read is recorded (reads.py,
-reason key-check), as the privacy report shows.
+This is E11, a P0.
+
+Before an agent's `git commit` in a folder the person ticked, the lines that commit adds are read on this Mac, only to
+look for a known key's shape (KEY_SHAPE): an API key's or token's prefix and length, or a private key's block with its
+key under it. One found refuses the commit, naming its file and line and the kind of key by its public prefix (`ghp_`,
+`sk-`), never any of the key. Nothing read is kept or sent; each read is recorded (reads.py, reason key-check), as the
+privacy report shows.
 
 What the commit adds, read as git will commit it (the commit's own words, from the parse commitchecks.commit_of
 makes, `bash -c` included): its staged lines (`git diff --cached`); with -a or --all, which stage tracked changes
@@ -20,7 +22,8 @@ block's header counts only with its key on the next added line (a parser's const
 an example (a test's fake token, AWS's documented AKIAIOSFODNN7EXAMPLE) isn't held: P0 has no way past, so a fixture
 must be able to say what it is. A line past LINE_CHARS, or output past READ_BYTES, is read up to there: a backstop,
 not a scanner. git failing or not answering in time lets the commit go, written down (agentio.trace), as Shabash's
-other holds do."""
+other holds do.
+"""
 
 from __future__ import annotations
 
@@ -50,9 +53,13 @@ VALUED_LONG |= {"--cleanup", "--fixup", "--squash", "--trailer", "--pathspec-fro
 
 
 def added(e: Event, home: str, cmd: str) -> tuple[list[str], str] | None:
-    """(the `git commit` command's words, the lines it adds as git shows them), read once for every check of a commit
-    (this one, and qualitygate's for shortcuts); None for no commit, or a folder the person didn't tick, where nothing
-    is read."""
+    """Return a commit command's words and the lines it would add, or None when there's nothing to check.
+
+    The words are the `git commit` command's and the lines are as git shows them, read once for every check of a
+    commit (this one, and qualitygate's for shortcuts).
+
+    None for no commit, or a folder the person didn't tick, where nothing is read.
+    """
     import chat_place, commitchecks
 
     got = commitchecks.commit_of(cmd, str(e.get("cwd") or ""))
@@ -63,8 +70,10 @@ def added(e: Event, home: str, cmd: str) -> tuple[list[str], str] | None:
 
 
 def held(yes: Yes, got: tuple[list[str], str]) -> Said | None:
-    """The refusal of a commit when a line it adds looks like a key, or None. got: the command's words and the lines it
-    adds (added)."""
+    """Refuse a commit when a line it adds looks like a key, or return None.
+
+    It takes got, the command's words and the lines it adds (added).
+    """
     found = first_key(got[1])
     if not found:
         return None
@@ -76,8 +85,11 @@ def held(yes: Yes, got: tuple[list[str], str]) -> Said | None:
 
 
 def what_it_adds(words: list[str]) -> tuple[bool, list[str], bool, bool]:
-    """(whether the commit stages tracked changes itself, -a/--all; the paths it names; whether -i adds the staged
-    lines to them; whether it replaces the last commit, --amend) from a `git commit` command's words."""
+    """Read from a commit command which changes it takes in and whether it replaces the last commit.
+
+    It gives (whether the commit stages tracked changes itself, -a/--all; the paths it names; whether -i adds
+    the staged lines to them; whether it replaces the last commit, --amend) from a `git commit` command's words.
+    """
     rest = words[words.index("commit") + 1 :] if "commit" in words else []
     stages_all, include, amend, paths, i = False, False, False, [], 0
     while i < len(rest):
@@ -109,15 +121,19 @@ def what_it_adds(words: list[str]) -> tuple[bool, list[str], bool, bool]:
 
 
 def diff(folder: str, stages_all: bool, paths: list[str], include: bool, amend: bool = False) -> str:
-    """The lines this commit would add, as git shows them in one fixed shape, up to READ_BYTES; "" when git can't
-    answer (written down). An amend's commit replaces the last one, so its lines are those against that commit's
-    parent: the last commit's own lines are in it again, so `git commit --amend -C HEAD` can't pass a key the commit
-    it replaces had. A repo's first commit, or an amend of it, has no commit before it: its lines are read against
-    git's empty tree, so every line it adds counts and a first commit's keys are read too."""
-    import agentio, flags, reads, subprocess
+    """Return the lines this commit would add, or nothing when git can't answer.
+
+    They're as git shows them in one fixed shape, up to READ_BYTES; "" when git can't answer (written down).
+
+    An amend's commit replaces the last one, so its lines are those against that commit's parent: the last commit's
+    own lines are in it again, so `git commit --amend -C HEAD` can't pass a key the commit it replaces had. A repo's
+    first commit, or an amend of it, has no commit before it: its lines are read against git's empty tree, so every
+    line it adds counts and a first commit's keys are read too.
+    """
+    import agentio, programpaths, programruns, subprocess
 
     shape = ["-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"]
-    git = [flags.program("git"), "-c", "core.quotePath=false", "-C", folder]
+    git = [programpaths.require_program("git"), "-c", "core.quotePath=false", "-C", folder]
     try:
         base = _base(git, "HEAD^" if amend else "HEAD")
     except (OSError, subprocess.TimeoutExpired) as err:  # no git, or it hung: the commit goes on, written down
@@ -133,7 +149,7 @@ def diff(folder: str, stages_all: bool, paths: list[str], include: bool, amend: 
     out = []
     for ask in asks:
         try:
-            done = reads.run_captured([*git, *ask], "key-check", GIT_SECONDS)
+            done = programruns.run_captured([*git, *ask], "key-check", GIT_SECONDS)
         except (OSError, subprocess.TimeoutExpired) as err:  # no git, or it hung: the commit goes on, written down
             agentio.trace(f"keygate: {type(err).__name__}")
             return ""
@@ -147,14 +163,17 @@ def diff(folder: str, stages_all: bool, paths: list[str], include: bool, amend: 
 
 
 def _base(git: list[str], name: str) -> str | None:
-    """The commit a diff is taken against: name when it resolves to one, else git's empty tree (no commit yet, or the
-    first one amended), so every line counts as added; None, written down, when git can't name the empty tree."""
-    import agentio, reads
+    """Return the commit a diff is taken against, or git's empty tree when there's no such commit.
 
-    done = reads.run_captured([*git, "rev-parse", "-q", "--verify", name + "^{commit}"], "key-check", GIT_SECONDS)
+    It's name when that resolves to a commit. The empty tree is for no commit yet, or the first one amended, so
+    every line counts as added. None, written down, when git can't name the empty tree.
+    """
+    import agentio, programruns
+
+    done = programruns.run_captured([*git, "rev-parse", "-q", "--verify", name + "^{commit}"], "key-check", GIT_SECONDS)
     if done.returncode == 0:
         return name
-    empty = reads.run_captured([*git, "hash-object", "-t", "tree", "/dev/null"], "key-check", GIT_SECONDS)
+    empty = programruns.run_captured([*git, "hash-object", "-t", "tree", "/dev/null"], "key-check", GIT_SECONDS)
     if empty.returncode != 0:
         agentio.trace(f"keygate: git hash-object exited {empty.returncode}")
         return None
@@ -162,22 +181,25 @@ def _base(git: list[str], name: str) -> str | None:
 
 
 def _merged_side(git: list[str], asks: list[list[str]], base: str) -> str | None:
-    """While git is finishing a merge (MERGE_HEAD resolves): the same diffs taken against the branch being merged in,
-    whose added lines are the result's lines that branch doesn't have; None with no merge underway, or when git can't
-    answer (written down), so the commit is read as before. A merge's own lines are those new against both parents,
-    as git's combined diff shows them: without this, every line the merged branch brought reads as the commit's own,
-    and a merge of main is held for lines main already has."""
-    import agentio, reads, subprocess
+    """Return the commit's diffs taken against the branch being merged in, or None with no merge underway.
+
+    Git is finishing a merge while MERGE_HEAD resolves. The added lines are the result's lines that branch
+    doesn't have. None too when git can't answer (written down), so the commit is read as before.
+
+    A merge's own lines are those new against both parents, as git's combined diff shows them: without this, every
+    line the merged branch brought reads as the commit's own, and a merge of main is held for lines main already has.
+    """
+    import agentio, programruns, subprocess
 
     try:
-        head = reads.run_captured([*git, "rev-parse", "-q", "--verify", "MERGE_HEAD"], "key-check", GIT_SECONDS)
+        head = programruns.run_captured([*git, "rev-parse", "-q", "--verify", "MERGE_HEAD"], "key-check", GIT_SECONDS)
         if head.returncode != 0:
             return None  # no merge underway: git says so by exiting non-zero, with nothing printed
         other = head.stdout.strip()
         out = []
         for ask in asks:  # each diff of the commit's lines, against the merged branch in place of this one
             at = ask.index(base)  # the commit the diff is against: the merged branch's in its place
-            done = reads.run_captured([*git, *ask[:at], other, *ask[at + 1 :]], "key-check", GIT_SECONDS)
+            done = programruns.run_captured([*git, *ask[:at], other, *ask[at + 1 :]], "key-check", GIT_SECONDS)
             if done.returncode != 0:
                 agentio.trace(f"keygate: git diff against the merged branch exited {done.returncode}")
                 return None
@@ -189,8 +211,12 @@ def _merged_side(git: list[str], asks: list[list[str]], base: str) -> str | None
 
 
 def _walk(text: str, keepends: bool = False) -> Iterator[tuple[str, str, int]]:
-    """Each line of a diff with its file and, for an added line, its line number in the result (0 for any other
-    line). File headers are read only between `diff --git` and its first hunk."""
+    """Yield each line of a diff with its file and, for an added line, its line number in the result.
+
+    The number is 0 for any other line.
+
+    File headers are read only between `diff --git` and its first hunk.
+    """
     import fixcheck
 
     path, at, header = "", 0, False
@@ -211,14 +237,17 @@ def _walk(text: str, keepends: bool = False) -> Iterator[tuple[str, str, int]]:
 
 
 def added_at(text: str) -> set[tuple[str, int]]:
-    """(file, line number in the result) of each line a diff shows added."""
+    """Return the file and line number in the result of each line a diff shows added."""
     return {(path, n) for _, path, n in _walk(text) if n}
 
 
 def own_lines(text: str, theirs: str) -> str:
-    """text, the commit's diff against this branch, with each added line the merged branch already has (not added in
-    theirs, its diff against that branch) left out, and a hunk header put back before the next line kept: so every
-    check reads the merge's own lines alone, at their own line numbers, in the same shape."""
+    """Leave out of a merge commit's diff the added lines the merged branch already has.
+
+    The commit's diff against this branch is text, and theirs is its diff against the merged branch: an added
+    line not added in theirs is left out, and a hunk header put back before the next line kept. So every check
+    reads the merge's own lines alone, at their own line numbers, in the same shape.
+    """
     new = added_at(theirs)
     out, dropped = [], False
     for line, path, n in _walk(text, keepends=True):
@@ -235,9 +264,13 @@ def own_lines(text: str, theirs: str) -> str:
 
 
 def first_key(text: str) -> tuple[str, int, str] | None:
-    """(the file, its line number, what kind of key) of the first added line shaped like a key, or None. File headers
-    are read only in a file's header lines (after `diff --git`, before its first hunk), so an added line that starts
-    `++ ` isn't one."""
+    """Return where the first added line shaped like a key is and what kind it is, or None.
+
+    It's (the file, its line number, what kind of key).
+
+    File headers are read only in a file's header lines (after `diff --git`, before its first hunk), so an added line
+    that starts `++ ` isn't one.
+    """
     path, at, header = "", 0, False
     block: tuple[str, int, str] | None = None
     for line in text.splitlines():

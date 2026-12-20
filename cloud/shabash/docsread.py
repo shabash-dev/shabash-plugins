@@ -1,15 +1,18 @@
-"""What the hooks read of the docs a person added (citeddocs.py), and only
-that: the store's list of docs, where each doc's JSON and section files are (Shabash's copy), and its sections' ids and
-contents. The hooks read only the copy, so a doc edited, moved or deleted since stays in use; whether
-its files changed is for its row, by each one's size and last-changed time looked up by name, never by opening it.
-citeddocs builds on these; the hooks carry a copy, so nothing here writes, or imports what the
-hooks don't carry."""
+"""Read the docs a person added for their agent, from Shabash's own copy of them.
+
+It's what the hooks read of them (citeddocs.py), and only that: the store's list of docs, where each doc's
+JSON and section files are, and its sections' ids and contents.
+
+The hooks read only the copy, so a doc edited, moved or deleted since stays in use; whether its files changed is for
+its row, by each one's size and last-changed time looked up by name, never by opening it. citeddocs builds on these;
+the hooks carry a copy, so nothing here writes, or imports what the hooks don't carry.
+"""
 
 from __future__ import annotations
 
 import hashlib, json, os, re
 
-import own
+import flags, own, reads, standards
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
@@ -22,7 +25,10 @@ if TYPE_CHECKING:
     Stat = Callable[[str], "tuple[int, float] | None"]  # a file's (size, last-changed time) by name, None when gone
 
     class DocSection(TypedDict):
-        """One section of a doc's JSON, as Claude wrote it (citeddocs.FIELDS)."""
+        """One section of a doc the person added, as the agent wrote it down.
+
+        It's in the doc's JSON, with citeddocs.FIELDS.
+        """
 
         name: str
         title: str
@@ -34,7 +40,10 @@ if TYPE_CHECKING:
         sections: List[DocSection]
 
     class DocJson(TypedDict):
-        """A doc's JSON once its format passed (citeddocs.check): its files by full path."""
+        """One added doc's files and their sections, once its format was checked.
+
+        It's the doc's JSON, passed by citeddocs.check_doc_json: its files by full path.
+        """
 
         files: Dict[str, DocFile]
 
@@ -42,19 +51,25 @@ if TYPE_CHECKING:
         id: str
 
     class AddedDoc(_AddedFields, total=False):
-        """A doc added for a repo, as the store keeps it (STORE): each field but its id read where it's used."""
+        """One doc the person added for a repo, as Shabash's list of them keeps it.
+
+        The list is the store (STORE). Each field but its id is read where it's used.
+        """
 
         name: str
         folder: str  # the folder of docs, or the one file, as picked
         repo: str
         steps: List[str]
         checked: str  # the hash of the JSON last found ready; "" before
-        seen: Dict[str, List[float]]  # each file's (size, last-changed time) as copied (citeddocs.stamp)
+        seen: Dict[str, List[float]]  # each file's (size, last-changed time) as copied (citeddocs.stamp_file_times)
         asked: float  # when the chat that copies it was last opened (citeddocs.add_doc)
         wrote: float  # the last-changed time of the JSON last found ready
 
     class CitedDoc(TypedDict):
-        """A ready doc a thread is shown (cited)."""
+        """One ready doc that a task's agent is shown, with its table of contents.
+
+        list_cited_docs makes it.
+        """
 
         id: str
         name: Optional[str]
@@ -70,16 +85,19 @@ if TYPE_CHECKING:
 STORE = "cited-docs.json"
 
 
-def stem(path: str) -> str:
-    """A file's name without its extension, lower case, each space as a dash ("Coding Style.md" is coding-style): the
-    part of its sections' ids that names the file. A name an id still can't hold ("(Draft) notes.md", one in Japanese)
-    keeps the words it can and ends in a short hash of the whole name, so any file can be added and two names stay two
-    ids."""
+def make_file_stem(path: str) -> str:
+    """Turn a file's name into the part of its sections' ids that names the file.
+
+    It's the name without its extension, lower case, each space as a dash ("Coding Style.md" is coding-style).
+
+    A name an id still can't hold ("(Draft) notes.md", one in Japanese) keeps the words it can and ends in a short
+    hash of the whole name, so any file can be added and two names stay two ids.
+    """
     name = os.path.splitext(os.path.basename(path))[0].lower()
     plain = re.sub(r"\s+", "-", name)
     if re.fullmatch(r"[a-z0-9][a-z0-9._-]*", plain):
         return plain
-    import unicodedata
+    import unicodedata  # lazy: start-up
 
     whole = unicodedata.normalize("NFC", name)  # macOS may spell an accent as two characters: one name, one hash
     words = re.sub(r"[^a-z0-9._-]+", "-", whole).strip("._-") or "doc"
@@ -87,23 +105,36 @@ def stem(path: str) -> str:
 
 
 def section_id(path: str, name: str) -> str:
-    """A section's id within its doc: its file's stem, a slash and its name. Plans cite it after its doc's id
-    (contents), since two docs of a repo may each have a README."""
-    return f"{stem(path)}/{name}"
+    """Return a section's id within its doc: its file's short name, a slash and the section's name.
+
+    The file's part is make_file_stem's. Plans cite it after its doc's id (list_contents), since two docs of a
+    repo may each have a README.
+    """
+    return f"{make_file_stem(path)}/{name}"
 
 
 def in_doc(cited_id: str) -> str:
-    """The section_id in an id as plans cite it (contents): what follows its doc's id, which has no slash."""
+    """Return the part of a cited section's id that's within its doc, without the doc's own id.
+
+    It's the section_id in an id as plans cite it (list_contents): what follows its doc's id, which has no
+    slash.
+    """
     return cited_id.partition("/")[2]
 
 
 def section_file(d: str, sid: str) -> str:
-    """The file a section's words are in: d its doc's section_dir, sid its section_id."""
+    """Return the path of the file that holds a section's words.
+
+    d is its doc's section_dir, sid its section_id.
+    """
     return os.path.join(d, sid + ".md")
 
 
 def is_doc(v: object) -> TypeGuard[DocJson]:
-    """Whether v has a doc's shape, every section's fields text: what a JSON that passed citeddocs.check has."""
+    """Whether a value has the shape of a checked doc, with every section's fields as text.
+
+    It's what a JSON that passed citeddocs.check_doc_json has.
+    """
     files = v.get("files") if isinstance(v, dict) else None
     return isinstance(files, dict) and all(
         isinstance(f, dict)
@@ -117,9 +148,13 @@ def is_doc(v: object) -> TypeGuard[DocJson]:
 SECTION = ("name", "title", "about", "text")  # what each section holds
 
 
-def contents(data: DocJson, doc_id: str) -> list[dict[str, str]]:
-    """The table of contents a plan is shown: each section's id, its title and its about line, in the files' order.
-    The id starts with its doc's own, so no other doc's section has it, and is the path of its words under _docs/."""
+def list_contents(data: DocJson, doc_id: str) -> list[dict[str, str]]:
+    """List a doc's sections as the table of contents a plan is shown.
+
+    It gives each section's id, its title and its about line, in the files' order.
+
+    The id starts with its doc's own, so no other doc's section has it, and is the path of its words under _docs/.
+    """
     return [
         {"id": f"{doc_id}/{section_id(path, s['name'])}", "title": s["title"], "about": s["about"]}
         for path, f in data["files"].items()
@@ -128,20 +163,24 @@ def contents(data: DocJson, doc_id: str) -> list[dict[str, str]]:
 
 
 def doc_stat(path: str) -> tuple[int, float] | None:
-    """A doc file's size and last-changed time, looked up by name and never opened (read reason cited-docs); None
-    when it's moved or deleted."""
-    import reads
+    """Return a doc file's size and last-changed time, or None when it's moved or deleted.
+
+    It's looked up by name and never opened (read reason cited-docs).
+    """
 
     try:
-        st = reads.stat(path, "cited-docs")
+        st = reads.read_stat(path, "cited-docs")
     except OSError:
         return None
     return st.st_size, st.st_mtime
 
 
-def changed(data: DocJson, seen: dict[str, list[float]], at: Stat) -> list[str]:
-    """The doc's files whose size or last-changed time differ from seen (stamp), or that are gone:
-    its copy is older than they are."""
+def list_changed_files(data: DocJson, seen: dict[str, list[float]], at: Stat) -> list[str]:
+    """List a doc's files that changed or went away since Shabash copied them.
+
+    Their size or last-changed time differs from seen (citeddocs.stamp_file_times), or they're gone: the copy is
+    older than they are.
+    """
     out = []
     for path in data["files"]:
         got = at(path)
@@ -150,9 +189,11 @@ def changed(data: DocJson, seen: dict[str, list[float]], at: Stat) -> list[str]:
     return out
 
 
-def load(path: str) -> object:
-    """A JSON file of Shabash's own (the store, or a doc's JSON in the checklists folder), or None when it isn't there
-    or isn't JSON yet."""
+def load_own_json(path: str) -> object:
+    """Read one of Shabash's own JSON files, or return None when it isn't there or isn't JSON yet.
+
+    It's the store, or a doc's JSON in the checklists folder.
+    """
     try:
         with own.open_text(path, encoding="utf-8") as fh:
             got: object = json.load(fh)
@@ -162,13 +203,19 @@ def load(path: str) -> object:
 
 
 def json_path(root: str, doc_id: str) -> str:
-    """Where Claude writes a doc's JSON: the checklists folder (root)'s _docs/, which Claude may already write."""
+    """Return the path where the agent writes down a doc's sections.
+
+    The doc's JSON goes in the checklists folder (root)'s _docs/, which Claude may already write.
+    """
     return os.path.join(root, "_docs", doc_id + ".json")
 
 
 def read_json(root: str, doc_id: str) -> tuple[str, object] | None:
-    """A doc's JSON as Claude wrote it, read once so its hash and contents are of the same bytes, whatever Claude
-    writes meanwhile: (the bytes' sha256, what they parse to); None when it isn't written yet, or is written halfway."""
+    """Read what the agent wrote down of a doc, with a hash of it, or None when it isn't finished.
+
+    It's the doc's JSON, read once so its hash and contents are of the same bytes, whatever Claude writes
+    meanwhile: (the bytes' sha256, what they parse to). None when it isn't written yet, or is written halfway.
+    """
     try:
         with own.open_bytes(json_path(root, doc_id)) as fh:
             raw = fh.read()
@@ -178,47 +225,67 @@ def read_json(root: str, doc_id: str) -> tuple[str, object] | None:
 
 
 def section_dir(root: str, doc_id: str) -> str:
-    """Where each of a ready doc's sections is written as its own file, for Claude to read only the ones it picks."""
+    """Return the folder where each section of a ready doc is its own file.
+
+    For Claude to read only the ones it picks.
+    """
     return os.path.join(root, "_docs", doc_id)
 
 
 def kept_path(root: str, doc_id: str) -> str:
-    """The JSON last found ready, as Shabash kept it beside its section files (citeddocs.state). No file's sections are
-    in a folder of this name: a stem never starts with _."""
+    """Return the path of the last good version of a doc's sections that Shabash kept.
+
+    It's the JSON last found ready, kept beside its section files (citeddocs.read_doc_state).
+
+    No file's sections are in a folder of this name: a stem never starts with _.
+    """
     return os.path.join(section_dir(root, doc_id), "_copy.json")
 
 
 def _is_added(v: object) -> TypeGuard[AddedDoc]:
-    """Whether v is a doc the store keeps: an object with a text id (its other fields are read where they're used)."""
+    """Whether a value is a doc in Shabash's list of added docs: an object with an id that's text.
+
+    Its other fields are read where they're used.
+    """
     return isinstance(v, dict) and isinstance(v.get("id"), str)
 
 
-def added(data: str) -> list[AddedDoc]:
-    """The docs added, as the store keeps them; [] for none."""
-    got = load(os.path.join(data, STORE))
+def read_added_docs(data: str) -> list[AddedDoc]:
+    """List the docs the person added, or none when there are none.
+
+    They come as the store keeps them.
+    """
+    got = load_own_json(os.path.join(data, STORE))
     return [d for d in got if _is_added(d)] if isinstance(got, list) else []
 
 
-def ready(root: str, doc: AddedDoc) -> DocJson | None:
-    """A doc's JSON as citeddocs.state last found it ready, whatever became of the original since; None before the
-    first. While the agent writes a new one, and until the Docs tab finds that ready, it's the one kept (kept_path),
-    which the section files are from. Writes nothing."""
+def read_ready_doc(root: str, doc: AddedDoc) -> DocJson | None:
+    """Return a doc's sections as last found ready, or None before they first were.
+
+    citeddocs.read_doc_state finds them ready, and they're given whatever became of the original since.
+
+    While the agent writes a new one, and until the Docs tab finds that ready, it's the one kept (kept_path), which
+    the section files are from. Writes nothing.
+    """
     read = read_json(root, doc["id"])
     if read is not None and read[0] == doc.get("checked"):
         got = read[1]  # the bytes checked
     else:
-        got = load(kept_path(root, doc["id"]))
+        got = load_own_json(kept_path(root, doc["id"]))
     return got if is_doc(got) else None
 
 
-def cited(root: str, data: str, step: str | None, mine: Callable[[str], bool]) -> list[CitedDoc]:
-    """The ready docs a thread is shown at step: those whose repo (its project key) mine says is the thread's, with
-    step ticked (any step, for None): [{"id", "name", "repo", "dir", "contents"}], dir where their section files are."""
+def list_cited_docs(root: str, data: str, step: str | None, mine: Callable[[str], bool]) -> list[CitedDoc]:
+    """List the ready docs a task's agent is shown at a step of the work.
+
+    They're those whose repo (its project key) mine says is the thread's, with step ticked (any step, for None):
+    [{"id", "name", "repo", "dir", "contents"}], dir where their section files are.
+    """
     out: list[CitedDoc] = []
-    for doc in added(data):
+    for doc in read_added_docs(data):
         if not mine(str(doc.get("repo") or "")) or (step and step not in (doc.get("steps") or [])):
             continue
-        got = ready(root, doc)
+        got = read_ready_doc(root, doc)
         if got is not None:
             out.append(
                 {
@@ -226,7 +293,7 @@ def cited(root: str, data: str, step: str | None, mine: Callable[[str], bool]) -
                     "name": doc.get("name"),
                     "repo": doc.get("repo"),
                     "dir": section_dir(root, doc["id"]),
-                    "contents": contents(got, doc["id"]),
+                    "contents": list_contents(got, doc["id"]),
                 }
             )
     return out
@@ -236,8 +303,11 @@ DOCS_READ = "Docs read:"  # a thread plan's line naming the sections it read, by
 
 
 def docs_named(text: str) -> list[str] | None:
-    """What a plan's DOCS_READ line names, each word once, in order: every one is checked as a section id, so a
-    misspelt or reworded one is caught, never dropped; [] for `none`; None with no line."""
+    """List the docs a plan says it read, or None when it doesn't say.
+
+    It's what the plan's DOCS_READ line names, each word once, in order: every one is checked as a section id,
+    so a misspelt or reworded one is caught, never dropped. [] for `none`; None with no line.
+    """
     for line in str(text or "").splitlines():
         if line.strip().startswith(DOCS_READ):
             words = [w for w in re.split(r"[\s,`]+", line.strip()[len(DOCS_READ) :]) if w]
@@ -246,20 +316,31 @@ def docs_named(text: str) -> list[str] | None:
 
 
 def for_list(lst: str, step: str | None) -> list[CitedDoc]:
-    """The ready docs of the thread whose list is at lst, ticked for step (cited): its repo's, matched by the project
-    key listindex.path files a list under, both by real path (a tick's list is its real path, listindex.listed)."""
-    import listindex
+    """List the ready docs for the task whose checklist is at a given path, at a step of the work.
+
+    They're ticked for step (list_cited_docs) and its repo's, matched by the project key
+    listindex.make_list_path files a list under, both by real path (a tick's list is its real path,
+    listindex.find_listed_path).
+    """
+    import listindex  # lazy: start-up
 
     here = os.path.dirname(os.path.realpath(lst))
-    return cited(listindex.ROOT, listindex.DATA, step, lambda repo: os.path.realpath(listindex.folder(repo)) == here)
+    return list_cited_docs(
+        listindex.ROOT, listindex.DATA, step, lambda repo: os.path.realpath(listindex.find_company_folder(repo)) == here
+    )
 
 
 def sections_read(lst: str, step: str | None) -> list[SectionRead]:
-    """The sections the thread's plan read (plan_read) that are in its repo's ready docs ticked for step, in the
-    plan's order: [{"id", "title", "doc" (its doc's id), "name" (its doc's), "repo", "file"}]. What the drawer cites
-    (None: whichever steps the doc is ticked for now, since the plan read it) and the work is checked against at a step: a tick (build), /test (test) and the PR's review (pr).
-    A plan saved before ids had their doc's cites only in_doc's part, which can't say whose section it
-    read: it's every doc's that has one, of those ready and ticked for step."""
+    """List the doc sections a task's plan read that are still in its repo's ready docs.
+
+    They're plan_read's, in the plan's order, from the docs ticked for step: [{"id", "title", "doc" (its doc's
+    id), "name" (its doc's), "repo", "file"}].
+
+    What the drawer cites (None: whichever steps the doc is ticked for now, since the plan read it) and the work is
+    checked against at a step: a tick (build), /test (test) and the PR's review (pr). A plan saved before ids had
+    their doc's cites only in_doc's part, which can't say whose section it read: it's every doc's that has one, of
+    those ready and ticked for step.
+    """
 
     docs = for_list(lst, step)
     by: dict[str, list[SectionRead]] = {}
@@ -281,11 +362,13 @@ def sections_read(lst: str, step: str | None) -> list[SectionRead]:
 
 
 def plan_read(lst: str) -> list[str]:
-    """The section ids the thread's plan says it read: a recorded thread's saved plan's, by id (listread.from_record's
-    `docs_read`), never from the plan file Shabash writes from it, which has no DOCS_READ line; any other's, a moved
-    thread's old plan among them, from its plan's DOCS_READ line (docs_named). With design checks off, none: the plan
-    is hidden (threaddocs.doc_files)."""
-    import flags, listread, threaddocs
+    """List the ids of the doc sections a task's plan says it read.
+
+    A recorded thread's saved plan's, by id (listread.from_record's `docs_read`), never from the plan file Shabash
+    writes from it, which has no DOCS_READ line; any other's, a moved thread's old plan among them, from its plan's
+    DOCS_READ line (docs_named). With design checks off, none: the plan is hidden (threaddocs.doc_files).
+    """
+    import listread, threaddocs  # lazy: start-up
 
     c = listread.read_file(lst)
     if c and "docs_read" in c:
@@ -294,12 +377,14 @@ def plan_read(lst: str) -> list[str]:
 
 
 def read_for(lst: str, step: str) -> list[tuple[str, str]]:
-    """sections_read's (id, file) pairs: what a note names."""
+    """List the id and file of each doc section a task's plan read, for a note to name.
+
+    They're sections_read's, as (id, file) pairs.
+    """
     return [(x["id"], x["file"]) for x in sections_read(lst, step)]
 
 
-def said(read: list[tuple[str, str]]) -> str:
+def name_sections(read: list[tuple[str, str]]) -> str:
     """Those sections as a note names them: each id and its file, as Claude is shown paths."""
-    import standards
 
-    return ", ".join(f"`{k}` (`{standards.shown(f)}`)" for k, f in read)
+    return ", ".join(f"`{k}` (`{standards.shorten_shown_path(f)}`)" for k, f in read)

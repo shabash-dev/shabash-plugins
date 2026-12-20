@@ -1,10 +1,11 @@
-"""Grok Build, as Shabash knows it: its folder, its hooks and settings, its program, how its commands are typed,
-the files of its own in a repo, and what its hooks can and can't do.
+"""Hold Grok Build's profile: its folder, hooks, settings, program, typed commands and their limits.
+
+It also has the files of its own in a repo, and what its hooks can and can't do.
 
 Plain data, the fields agents.Profile lists and documents, read by agents.py, which makes its profile. Nothing
 imported but the shared pieces Grok matches, agent_shared's: Claude-compatible hooks and slash commands, and a hooks
-file of its own in Claude's shapes.
-The hooks and the PR receipt carry a copy (plugin/hooks/, mac/build.sh) and import it on every prompt.
+file of its own in Claude's shapes. The hooks and the PR receipt carry a copy (plugin/hooks/, mac/build.sh) and import
+it on every prompt.
 """
 
 from __future__ import annotations
@@ -30,7 +31,10 @@ TOOLS = {
 
 
 def _alternatives(matcher: str) -> list[str]:
-    """A matcher's alternatives at its top level: "Bash|mcp__t3__pr_(a|b)" is "Bash" and "mcp__t3__pr_(a|b)"."""
+    """Split a matcher into its alternatives at the top level, leaving those inside parentheses together.
+
+    "Bash|mcp__t3__pr_(a|b)" is "Bash" and "mcp__t3__pr_(a|b)".
+    """
     parts, depth, start = [], 0, 0
     for i, ch in enumerate(matcher):
         depth += {"(": 1, ")": -1}.get(ch, 0)
@@ -41,9 +45,12 @@ def _alternatives(matcher: str) -> list[str]:
 
 
 def _own_matchers(matcher: str | None) -> list[str | None]:
-    """Claude Code's matcher as Grok's, one per tool, so Grok never maps a Claude name inside a regex: each Claude tool
-    by Grok's own name, whole, as ^read_file$ (one with none, NotebookEdit, left out), and an MCP tool, which Grok names server__tool, with
-    no mcp__ before it; "*" (no regex Grok reads) and none are every step."""
+    """Turn Claude Code's matcher into Grok's matchers, one for each tool.
+
+    So Grok never maps a Claude name inside a regex: each Claude tool is by Grok's own name, whole, as ^read_file$
+    (one with none, NotebookEdit, left out), and an MCP tool, which Grok names server__tool, has no mcp__ before it.
+    "*" (no regex Grok reads) and none are every step.
+    """
     if not matcher or matcher == "*":
         return [None]
     named = {claude: own for own, claude in reversed(TOOLS.items())}

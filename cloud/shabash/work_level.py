@@ -6,7 +6,7 @@ thread is in the flow, the branch rules and keeping up with main. Part of the se
 from __future__ import annotations
 
 import agentio, flags, levers  # the hooks' shared modules, most of them copies of the engine's
-import chat_place, note_text  # the prompt hook's other parts (session_event.py)
+import chat_place, default_branch, note_text  # the prompt hook's other parts (session_event.py)
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -92,14 +92,14 @@ def git_ask(lv: str | None, w: ChatPlace) -> str:
     w is the chat's place; the level is told_level's. Nothing at the hand level but the code; where the agent carries
     finished work on, what it does (gitwho.carried_finish, by the person's Who merges); at a level that stops before a
     push, every move on the person's; and with no level, the commits alone and only the merges Who merges keeps the
-    person's (gitwho.unsaid). The Stop hook's send and the prompt note's done part both say these, so neither words a
-    push, a PR or a merge the other doesn't."""
+    person's (gitwho.say_default_git_rules). The Stop hook's send and the prompt note's done part both say these, so
+    neither words a push, a PR or a merge the other doesn't."""
     import blocks, gitwho, repotop
 
     if lv == "hand":
         return "Change the code only: don't commit, merge or switch branches. The person does git."
     if lv is None:
-        return gitwho.unsaid(blocks.no_merge(repotop.choices(w.folder or "")))
+        return gitwho.say_default_git_rules(blocks.no_merge(repotop.choices(w.folder or "")))
     carry = gitwho.carried_finish(lv, w.project)
     return (
         "Commit each piece on the task's branch as you finish it; once every step is ticked, " + carry
@@ -117,7 +117,7 @@ def team_at(folder: str | None, project: Project | None = None) -> bool | None:
 
     if project:
         return choices.kind_of(project)
-    w = chat_place.repo_at(folder, flags.home())
+    w = chat_place.repo_at(folder, flags.find_data_home())
     return choices.kind_of(w.project if w else None)
 
 
@@ -181,23 +181,23 @@ def ignored_only(home: str, c: ListFile | None, tid: str | None) -> bool:
 def stage_clause(c: ListFile, lv: str | None, ignored: bool = False, p: Mapping[str, object] | None = None) -> str:
     """Say where the thread is in the flow every thread goes through, and the one move allowed from there.
 
-    As listprogress.stage says it, when its work ends in a PR: Claude is told it each turn, so no stage is skipped
-    and nothing merges with a check open. "" for work that ends in a commit or is the person's to take further.
+    As listprogress.describe_stage says it, when its work ends in a PR: Claude is told it each turn, so no stage is
+    skipped and nothing merges with a check open. "" for work that ends in a commit or is the person's to take further.
     ignored: the thread's work is only in files git ignores (ignored_only)."""
     if lv != "pr" or not c["items"]:
         return ""
     import gitwho, listprogress
 
     if ignored:  # only files git ignores: no branch, commit, push or PR
-        if not listprogress.ready(c):
+        if not listprogress.is_work_finished(c):
             return "; stage: building, and the one move from here: do its next step where you are (it has no branch)"
         return (
             "; stage: finished, and the one move from here: none, its work is in files git ignores, so there's "
             "nothing to commit, push or open. Anything new asked here is a new task"
         )
     # what Claude does once it's finished, by the person's git Settings (gitwho.finish_words), only where
-    # it takes the thread on itself (gitwho.carried); else the move as it was
-    st, move = listprogress.stage(c, gitwho.carried_finish(lv, p))
+    # it takes the thread on itself (gitwho.is_finished_by_agent); else the move as it was
+    st, move = listprogress.describe_stage(c, gitwho.carried_finish(lv, p))
     return f"; stage: {st}, and the one move from here: {move}"
 
 
@@ -215,11 +215,11 @@ def merges_kind(p: Project, tid: str | None) -> bool:
     """Whether the person lets Claude merge the thread's work.
 
     As finish.merges_its_pr says: into its chat's branch, or into the default branch where it has none, each as they
-    chose for the repo (choices.merges)."""
+    chose for the repo (choices.read_merge_choices)."""
     import chatbranches, choices, gitwho
 
     into_chat = bool(chatbranches.chat_branch(p.get("key") or "", tid))
-    return gitwho.merges_kind(choices.merges(project=p)[0], into_chat)
+    return gitwho.merges_kind(choices.read_merge_choices(project=p)[0], into_chat)
 
 
 def over_budget(
@@ -238,7 +238,7 @@ def over_budget(
     else "". into: the branch its PR goes into when that isn't the
     default (a thread's, into its chat's branch), counted the way the size hold counts it (sizegate.py); held: False
     for a chat's own branch, which the hold lets into the default branch, so no note says to split it; default: the
-    default branch, to tell when the count holds its commits that into lacks (gates.inflated)."""
+    default branch, to tell when the count holds its commits that into lacks (gates.count_inflating_commits)."""
     over, limit = "", None
     size, current = due.rule("R-pr-size"), due.rule("R-pr-base-current")
     if size and current:
@@ -246,7 +246,7 @@ def over_budget(
             import gates
 
             rules = gates.repo_rules(root)
-            limit, (named, unread) = gates.budget(rules), gates.budget_said(rules)
+            limit, (named, unread) = gates.read_pr_budget(rules), gates.budget_said(rules)
             # the working tree, not only the commits: the note warns before the commit that would bring the hold
             if cwd is None or on_main or not held or who not in ("pr", "push"):
                 return over, limit
@@ -254,7 +254,7 @@ def over_budget(
             # main's own commits in the count, read only once it's over: as GitHub has the chat's branch, so the
             # prompt hook stays within its 3 git processes (lines_into's 2 at most, 1 here when that branch isn't there)
             extra = (
-                gates.inflated(cwd, into, None, default, local=False)
+                gates.count_inflating_commits(cwd, into, None, default, local=False)
                 if n and n > limit and cwd and into and default
                 else 0
             )
@@ -327,7 +327,7 @@ def branch_rules(
     # a chat's branch: the new thread's own note says to bring it up to GitHub's first (thread_branch)
     nxt = gitwho.new_work(
         lv,
-        gitwho.checkout(cwd, sid, finished=listprogress.thread_finished),
+        gitwho.read_checkout_state(cwd, sid, finished=listprogress.thread_finished),
         chat or default,
         fetch=pull is True and not chat,
     )
@@ -359,7 +359,7 @@ def merge_words(lv: str, cwd: str | None, shared: bool, pull: bool | None, chat:
 def size_words(lv: str, pr_lines: int | None, tool: bool) -> str:
     """Say how much goes on one list, for agents and levels no later hook tells.
 
-    A PR's size only where the person holds PRs to one (loop.scope says the same in a job). pr_lines: the team's size
+    A PR's size only where the person holds PRs to one (job_checklist.say_task_size says the same in a job). pr_lines: the team's size
     (over_budget's limit; None: no size is said). tool: Codex or Cursor, whose hooks say neither keeping up with main
     after a commit or a tick (keep_up_moment is Claude Code's) nor the size later on (Cursor's note comes only at a
     chat's start), so they're told here; so is a branch at the local level, whose size no hook measures (over_budget
@@ -379,15 +379,15 @@ def size_words(lv: str, pr_lines: int | None, tool: bool) -> str:
 def may_pull(p: Project, root: str | None, lv: str | None) -> bool | None:
     """Whether Claude Code's settings let Claude fetch and merge in this repo.
 
-    Read by gitwho.perms; the pull step in Setup writes its deny rules there. True when unknown: the note then says to
-    merge, and Claude Code still asks. None in a repo with no GitHub, or with the git standard off: nothing to fetch, or
-    nothing said about git."""
+    Read by gitwho.read_git_permissions; the pull step in Setup writes its deny rules there. True when unknown: the note
+    then says to merge, and Claude Code still asks. None in a repo with no GitHub, or with the git standard off: nothing
+    to fetch, or nothing said about git."""
     import gitwho
 
     if not lv or not gitwho.on_github(p):
         return None
     with agentio.traced("session_event may pull"):
-        return bool(gitwho.perms(root).get("pull", True))
+        return bool(gitwho.read_git_permissions(root).get("pull", True))
     return True
 
 
@@ -405,5 +405,7 @@ def keep_up(w: ChatPlace | None) -> Said | None:
     if not yes or who == "hand" or may_pull(w.project, w.folder, who) is not True:
         return None
 
-    now = gitwho.keep_current_now(chat_place.default_of(w.project), chatbranches.pr_base(w.project["key"], w.branch))
+    now = gitwho.keep_current_now(
+        default_branch.default_of(w.project), chatbranches.pr_base(w.project["key"], w.branch)
+    )
     return yes.tell(now)

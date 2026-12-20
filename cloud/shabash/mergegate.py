@@ -25,7 +25,7 @@ here; one on GitHub's website is the person's own.
 
 A PR is reviewed before it's ready where the person added the review-first block for the repo: `gh pr ready` and `gh
 pr merge` are also held while the PR's description has no `## Review` part, the part Shabash's PR reviewer agent
-returns (thread_cmd.review_step). That covers a draft PR Done opened outside any chat: it's reviewed before it's
+returns (reviewstep.review_step). That covers a draft PR Done opened outside any chat: it's reviewed before it's
 marked ready. The description is read from GitHub at the same time as the checks, so the hook waits for one answer,
 not two.
 
@@ -33,7 +33,7 @@ before_tool.held calls hold(); a command without `gh pr` in it costs one string 
 
 from __future__ import annotations
 
-import base, os, re, subprocess, threading
+import base, levers, os, re, subprocess, threading
 from functools import partial
 
 TYPE_CHECKING = False  # typing is for the type checker only: this runs on every merge Claude makes
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 import chat_lines  # the person's words for each hold
 import ghsteps  # the `gh pr` steps a command runs
-import reads  # the gh runs, and why (a copy of the engine's)
+import programruns  # the gh runs, and why (a copy of the engine's)
 from ghsteps import NOWHERE, XARGS
 import shwords  # a command's words as shlex reads them, in one pass (a copy of the engine's)
 
@@ -75,7 +75,7 @@ VALUED = {
 ALONE = {"-d", "-m", "-r", "-s", "-h", "--delete-branch", "--merge", "--rebase", "--squash", "--help", "--admin", "--auto", "--disable-auto", "--undo"}  # fmt: skip
 WRITTEN = re.compile(r"[\w.-]+/[\w.-]+")  # owner/name written out
 ANY_FOLDER = re.compile(r"https?://")  # a PR's link: the same PR from any folder
-GH_SECONDS = 4  # Claude Code gives a hook 5 seconds; reading the checks is one call to GitHub, this is its backstop
+GH_SECONDS = levers.HOOK_GH_SECONDS  # the backstop for reading the checks on GitHub, inside the hook's 5 seconds
 # the review's part in a PR's description, as the reviewer agent writes it: its own heading line
 REVIEWED = re.compile(r"^## Review[ \t]*$", re.M)
 NEXT_HEADING = re.compile(r"^#{1,2} ", re.M)  # where the part ends: the next heading of its level or above
@@ -88,7 +88,7 @@ def segment_words(command: str) -> list[list[str]]:
     out = []
     for seg in SEGMENTS.split(command):
         try:
-            words = shwords.words(seg)
+            words = shwords.split_words(seg)
         except ValueError:  # an open quote: the part we can read is still checked
             words = seg.split()
         while words and "=" in words[0] and not words[0].startswith("-"):
@@ -379,7 +379,7 @@ def asks_github(home: str) -> bool:
     fetched (cloud_hook.CHOICES_KEPT), isn't held to it."""
     import flags, own
 
-    return flags.github_yes(home) or own.exists(os.path.join(home, "choices.json"))
+    return flags.github_yes(home) or own.is_path_there(os.path.join(home, "choices.json"))
 
 
 def gh_path(home: str) -> str | None:
@@ -387,9 +387,9 @@ def gh_path(home: str) -> str | None:
 
     The gh a hook may run, or None: GitHub is off (asks_github), or gh isn't where Setup saved it. Every hook that
     runs gh gets its path here, so none runs it once the person turned GitHub off."""
-    import flags
+    import programpaths
 
-    return flags.find_program("gh") if asks_github(home) else None
+    return programpaths.find_program("gh") if asks_github(home) else None
 
 
 def gh_answer(gh: str, argv: list[str], cwd: str | None, seconds: float) -> GhAnswer:
@@ -400,7 +400,9 @@ def gh_answer(gh: str, argv: list[str], cwd: str | None, seconds: float) -> GhAn
     if seconds <= 0:
         return GhAnswer(failed="timeout")
     try:
-        r = reads.run_process([gh, *argv], "github", cwd=cwd or None, capture_output=True, text=True, timeout=seconds)
+        r = programruns.run_process(
+            [gh, *argv], "github", cwd=cwd or None, capture_output=True, text=True, timeout=seconds
+        )
     except subprocess.TimeoutExpired:
         return GhAnswer(failed="timeout")
     except OSError as failed:  # gh missing or not runnable
@@ -472,7 +474,10 @@ def fresh(gh: str, args: list[str], cwd: str | None, seconds: float = GH_SECONDS
     if a.failed:
         return f"none are reported, and `gh` couldn't start ({a.strerror}) to say when it last changed."
     try:  # gh's answer whatever its exit code: an error isn't JSON
-        at = base.parse_iso(json.loads(a.out)["updatedAt"])
+        when = json.loads(a.out)["updatedAt"]
+        at = base.parse_iso(when if isinstance(when, str) else "")
+        if at.tzinfo is None:
+            raise ValueError("no zone")  # GitHub's times are UTC: one without a zone isn't its answer
     except (ValueError, KeyError, TypeError):  # not the PR's answer: gh's error instead
         return f"none are reported, and when it last changed couldn't be read ({a.said() or 'no answer'})."
     age = (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds()
@@ -552,7 +557,7 @@ def review_ask(verb: str, named: str, args: list[str], gap: tuple[bool, str]) ->
 
     What Claude is told when the review holds the command (gap, from unreviewed): run the reviewer and put its part
     in the description, or, when the description couldn't be read, why."""
-    import thread_cmd
+    import reviewstep
 
     read, why = gap
     if not read:
@@ -561,7 +566,7 @@ def review_ask(verb: str, named: str, args: list[str], gap: tuple[bool, str]) ->
             f"{why}. Run `{' '.join(['gh pr view', *args])}` and fix what it says, then try again."
         )
     return (
-        f"`gh pr {verb}` waits for {named}'s review: {why}. To review it, {thread_cmd.review_run()} (`gh pr edit "
+        f"`gh pr {verb}` waits for {named}'s review: {why}. To review it, {reviewstep.review_run()} (`gh pr edit "
         "--body-file`). Then try again."
     )
 

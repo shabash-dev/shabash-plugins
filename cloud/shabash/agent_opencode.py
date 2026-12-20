@@ -1,16 +1,18 @@
-"""OpenCode, as Shabash knows it: its folder, its hooks plugin, its program, the files of its own in a repo, and what
-its hooks can and can't do.
+"""Hold what Shabash knows about OpenCode, as plain data, and read whether a step passed.
 
-Its profile is plain data, made from agent_shared's pieces as Goose's is; the hooks read
-their copy in plugin/hooks/ (mac/build.sh).
+Its folder, its hooks plugin, its program, the files of its own in a repo, and what its hooks can and can't
+do.
 
-OpenCode has no hooks file: its hooks are a plugin's functions (opencode.ai/docs/plugins; anomalyco/opencode v1.19.6
-packages/opencode/src/plugin). Shabash's plugin, ~/.config/opencode/plugins/shabash.js
-(plugin/opencode/shabash.js), runs Shabash's hooks as Claude Code runs them, each event in Claude Code's shape and
-tool names, and its tool.execute.before throws to refuse a step. Its prompt hook only watches (nothing it says reaches
-the agent's context), and its Stop answer goes in as the chat's next prompt. A subagent's child session runs its tools
-through the same tool.execute.before (session/tools.ts, tool/task.ts), so a block holds there too, under the chat that
-sent it.
+Its profile is plain data, made from agent_shared's pieces as Goose's is; the hooks read their copy in
+plugin/hooks/ (mac/build.sh).
+
+OpenCode has no hooks file: its hooks are a plugin's functions (opencode.ai/docs/plugins; anomalyco/opencode
+v1.19.6 packages/opencode/src/plugin). Shabash's plugin, ~/.config/opencode/plugins/shabash.js
+(plugin/opencode/shabash.js), runs Shabash's hooks as Claude Code runs them, each event in Claude Code's
+shape and tool names, and its tool.execute.before throws to refuse a step. Its prompt hook only watches
+(nothing it says reaches the agent's context), and its Stop answer goes in as the chat's next prompt. A
+subagent's child session runs its tools through the same tool.execute.before (session/tools.ts,
+tool/task.ts), so a block holds there too, under the chat that sent it.
 """
 
 from __future__ import annotations
@@ -24,9 +26,12 @@ SESSIONS_DB = "~/.local/share/opencode/opencode.db"
 
 
 def read_step_result(e: Mapping[str, object]) -> bool | None:
-    """Whether the shell step this hook event reports passed: True for exit code 0, False for another, None when the
-    event doesn't say. Shabash's plugin hands on tool.execute.after's output.metadata.exit as tool_response's
-    exit_code (tool/shell.ts, v1.19.6), absent for a step killed by a timeout or an abort, which says nothing."""
+    """Whether the shell step a hook event reports passed, or None when the event doesn't say.
+
+    True for exit code 0, False for another. Shabash's plugin hands on tool.execute.after's output.metadata.exit
+    as tool_response's exit_code (tool/shell.ts, v1.19.6), absent for a step killed by a timeout or an abort,
+    which says nothing.
+    """
     out = e.get("tool_response")
     code = out.get("exit_code") if isinstance(out, dict) and e.get("hook_event_name") == "PostToolUse" else None
     return code == 0 if type(code) is int else None
@@ -54,7 +59,8 @@ PROFILE: dict[str, object] = dict(
     procs=("opencode",),
     # one prompt with nobody at the keyboard (`opencode run --help`)
     headless=("opencode", "run"),
-    **agent_shared.HOOKS_ONLY,  # its hooks, and no helper, commands or line of its own
+    # its hooks, and no helper, commands or line of its own; its plugin hands on each shell step's exit code
+    **{**agent_shared.HOOKS_ONLY, "tells_passed": True},
     repo_files=("AGENTS.md", "opencode.json"),
     repo_dirs=(".opencode",),
     reader="opencode",

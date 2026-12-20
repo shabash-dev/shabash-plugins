@@ -1,17 +1,22 @@
-"""Database migrations Claude applied, recorded when it applied them, so a PR's migrations can be said as applied,
-changed since, or not seen applied, matched by blob (the engine reads the file: applied.py). Git tracks a migration file, not that
-it ran; the chat is the one place that shows it did. After Claude Code's shell tool succeeds (its PostToolUse fires only
-then) with an apply command, after_tool.log_applied writes one line to ~/.shabash/migrations-applied.jsonl: the repo,
-its branch and commit, the command's own words (never its arguments: they can carry a password, rule 2), when, the
-chat, and each migration file's git blob in the work copy. Shabash never reads the database (rule 2), so "applied"
-means an apply command ran with this exact file, never that the database has it."""
+"""Record the database migrations an agent applied, as it applied them.
+
+So a PR's migrations can be said as applied, changed since, or not seen applied, matched by blob (the
+engine reads the file: applied.py).
+
+Git tracks a migration file, not that it ran; the chat is the one place that shows it did. After Claude Code's shell
+tool succeeds (its PostToolUse fires only then) with an apply command, after_tool.log_applied writes one line to
+~/.shabash/migrations-applied.jsonl: the repo, its branch and commit, the command's own words (never its arguments:
+they can carry a password, rule 2), when, the chat, and each migration file's git blob in the work copy. Shabash never
+reads the database (rule 2), so "applied" means an apply command ran with this exact file, never that the database has
+it.
+"""
 
 from __future__ import annotations
 
 import os, re
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
-import applied, flags, gates, reads
+import applied, gates, programpaths, reads
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -43,7 +48,10 @@ ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
 def _own(rules: Mapping[str, object]) -> list[tuple[str, ...]]:
-    """The repo's own apply commands (rules.json "migration_apply": a list, or one string), each as its words."""
+    """List the repo's own commands for applying migrations, each as its words.
+
+    They're rules.json's "migration_apply": a list, or one string.
+    """
     v = rules.get("migration_apply")
     return [
         tuple(x.split())
@@ -53,21 +61,29 @@ def _own(rules: Mapping[str, object]) -> list[tuple[str, ...]]:
 
 
 def _same(word: str, want: str) -> bool:
-    """Whether a command's word is the apply command's word: the same, or a path to the same program
-    (./supabase/deploy.sh, /abs/repo/supabase/deploy.sh for supabase/deploy.sh; ~/bin/alembic for alembic)."""
+    """Whether a command's word names the same program as the apply command's word.
+
+    It's the same word, or a path to the same program (./supabase/deploy.sh, /abs/repo/supabase/deploy.sh
+    for supabase/deploy.sh; ~/bin/alembic for alembic).
+    """
     w = word[2:] if word.startswith("./") else word
     return w == want or w.endswith("/" + want)
 
 
 def apply_in(cmd: str, cwd: str, rules_of: Callable[[str], Mapping[str, object] | None]) -> tuple[str, str] | None:
-    """(the apply command cmd runs, its words as MIGRATION_APPLY or the repo's rules write them; the folder it runs
-    in: the last `cd` before it, else cwd), or None. rules_of(folder) is that folder's repo rules, or None where
-    nothing may be read (not ticked, not a repo): no command there counts. Only the command's words come back, never
-    the arguments after them. A command the shell can't split, or a cd to a variable, runs nothing we can read."""
+    """Return the apply command a shell line runs and the folder it runs in, or None when it runs none.
+
+    The command is its words as MIGRATION_APPLY or the repo's rules write them; the folder is the last `cd`
+    before it, else cwd.
+
+    rules_of(folder) is that folder's repo rules, or None where nothing may be read (not ticked, not a repo): no
+    command there counts. Only the command's words come back, never the arguments after them. A command the shell
+    can't split, or a cd to a variable, runs nothing we can read.
+    """
     import shwords
 
     try:
-        words = shwords.words(cmd, punct=PUNCT)
+        words = shwords.split_words(cmd, punct=PUNCT)
     except ValueError:  # an open quote: not a command we can read
         return None
     here: str | None = cwd
@@ -92,8 +108,11 @@ def apply_in(cmd: str, cwd: str, rules_of: Callable[[str], Mapping[str, object] 
 
 
 def _runs(words: list[str], i: int) -> bool:
-    """Whether words[i] is the program its command runs: only runners and VAR=value between it and the command's
-    start (the line's, or the shell punctuation before it)."""
+    """Whether a word is the program its command runs, not one of its arguments.
+
+    The word is words[i]: only runners and VAR=value may come between it and the command's start (the
+    line's, or the shell punctuation before it).
+    """
     j = i - 1
     while j >= 0 and not set(words[j]) <= set(PUNCT):
         if words[j] not in RUNNERS and not ASSIGN.match(words[j]):
@@ -103,20 +122,26 @@ def _runs(words: list[str], i: int) -> bool:
 
 
 def _git(git: str, root: str, *a: str, stdin: str | None = None) -> str | None:
-    """git's output in root (git: the program, as Setup saved it), or None when it failed or took over 3 seconds: the
-    record isn't written then."""
-    done = flags.ask_git(root, *a, why=WHY, timeout=3, stdin=stdin, git=git)
+    """Return git's output in a repo, or None when it failed or took over 3 seconds.
+
+    The record isn't written then. git is the program, as Setup saved it.
+    """
+    done = programpaths.ask_git(root, *a, why=WHY, timeout=3, stdin=stdin, git=git)
     return done.stdout if done is not None and done.returncode == 0 else None
 
 
 def blobs_now(git: str, root: str, rules: Mapping[str, object]) -> dict[str, str] | None:
-    """Each migration file's git blob as it is in the work copy now (git hash-object), by its path, or None when git
-    didn't answer. A file git lists but the work copy no longer has is left out: it can't have been applied as is."""
+    """Return each migration file's git blob as it is in the worktree now, or None when git didn't answer.
+
+    They're by path, from git hash-object.
+
+    A file git lists but the work copy no longer has is left out: it can't have been applied as is.
+    """
     listed = _git(git, root, "ls-files", "-z")
     if listed is None:
         return None
     paths = [
-        p for p in gates.paths_of(listed.split("\0"), rules, applied.KIND) if reads.isfile(os.path.join(root, p), WHY)
+        p for p in gates.paths_of(listed.split("\0"), rules, applied.KIND) if reads.is_file(os.path.join(root, p), WHY)
     ]
     if not paths:
         return {}
@@ -126,7 +151,10 @@ def blobs_now(git: str, root: str, rules: Mapping[str, object]) -> dict[str, str
 
 
 def record(home: str, rec: Mapping[str, object]) -> None:
-    """One line in ~/.shabash/migrations-applied.jsonl, written while other chats may write theirs."""
+    """Add one applied migration command to the record of them.
+
+    It's one line in ~/.shabash/migrations-applied.jsonl, written while other chats may write theirs.
+    """
     import base
 
     base.append_lines(os.path.join(home, applied.FILE), [rec])

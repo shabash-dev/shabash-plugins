@@ -1,110 +1,62 @@
-"""What Shabash looks at and reads on this Mac outside its own data folder, and the programs it runs, each with why:
-the one record the app's privacy report and its "Reading ..." line are made from, so the app always says what it's
-reading while it reads.
+"""Record what Shabash reads on this Mac and which programs it runs, each with why.
 
-  look(path, why)              a check by name that something is there (exists, isdir): nothing inside it is read
-  read(path, why)              a file opened and read
-  folder(path, why, n=None, files=None)
+It covers what Shabash looks at and reads outside its own data folder. It's the one record the app's privacy report
+and its "Reading ..." line are made from, so the app always says what it's reading while it reads.
+
+  record_look(path, why)       a check by name that something is there (is_path_there, is_folder): nothing inside it
+                               is read
+  record_read(path, why)       a file opened and read
+  record_folder_read(path, why, n=None, files=None)
                                a folder whose files are read (n of them, else one, or the files given): one record
                                for the folder, never one line per file, with the exact files read in it listed on it
-  gate(path, why)              a check that a folder is one the person ticked (access.may_open, flags.ticked)
-  listed(path, why)            a folder's names listed, nothing inside it read (the files read are their own lines)
+  record_gate(path, why)       a check that a folder is one the person ticked (access.may_open, flags.is_folder_ticked)
+  record_listing(path, why)    a folder's names listed, nothing inside it read (the files read are their own lines)
   record_run(argv, why, cwd)   a program run: its name and subcommand ("git status", "gh pr list") and the folder it
                                runs in (git's -C, else cwd), never its other arguments, which can carry the
                                person's text
-  run_captured(argv, why, ...) the program run, recorded as record_run does, its output captured as text
-  exists, isdir, isfile, islink, lexists, getmtime, getsize, stat, lstat (path, why)
-                               os.path's (or os's) answer, the look recorded first
+  is_path_there, is_folder, is_file, is_link, is_path_or_link_there, read_modified_time, read_file_size, read_stat,
+  read_link_stat (path, why)   os.path's (or os's) answer, the look recorded first
 
 why is a reason code from reasons.REASONS, the one list of why Shabash reads anything, each with the words the app
 shows ("Reading ~/.cursor for your Cursor history"), and each line's kind is one of reasons.KINDS; why is None from a
-helper whose caller hasn't said yet; the privacy report shows such a line as having no reason. Paths in the data folder (~/.shabash) are Shabash's own and never
-recorded, nor are the playbooks Shabash ships.
+helper whose caller hasn't said yet; the privacy report shows such a line as having no reason. Paths in the data
+folder (~/.shabash) are Shabash's own and never recorded, nor are the playbooks Shabash ships.
 
 Each process keeps a count per (kind, path, why, program) with the first and last time it happened (O(1) a read: a
 dict update under a lock), and appends one line per key to ~/.shabash/reads.jsonl when its batch is
 levers.READS_BATCH_SECONDS old and when the process exits. The engine and the hooks write together: each batch is one
-write at the file's end that waits for no lock (base.append_log_bytes), so a process that hangs holds up no other's, and none
-is lost. Writing never compacts: the engine reads the file back and keeps it small (readlog.py, base.trim_log). A failure to keep the record never
-breaks the read it records: it is written to errors.log, once a process.
+write at the file's end that waits for no lock (base.append_log_bytes), so a process that hangs holds up no other's,
+and none is lost. Writing never compacts: the engine reads the file back and keeps it small (readlog.py,
+base.trim_log). A failure to keep the record never breaks the read it records: it is written to errors.log, once a
+process.
 
 How a program run is named, and the git and gh subcommands Setup lists, are subcommands.py's.
 
-Standard library only, and only base, levers, reasons and subcommands of Shabash's: the hooks (plugin/hooks) and the receipt
-(plugin/scripts) carry a byte copy of this file (mac/build.sh), and flags.py imports it.
+Standard library only, and only base, levers, reasons and subcommands of Shabash's: the hooks (plugin/hooks) and the
+receipt (plugin/scripts) carry a byte copy of this file (mac/build.sh), and flags.py imports it. programruns.py runs a program, recorded here first.
 """
 
 from __future__ import annotations
 
-import atexit, json, os, re, threading, time
-import base, levers
+import atexit, builtins, json, os, re, threading, time
+import base, levers, readcover
 from base import format_local_time as _stamp
 from reasons import KINDS, REASONS
-from subcommands import MOST_WORDS, WORD, program_of, unlisted
+from subcommands import MOST_WORDS, WORD, program_of, is_unlisted
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
     import sqlite3, subprocess
-    from collections.abc import Mapping
-    from typing import IO, Callable, Iterable, Iterator, Literal, Optional, Sequence, TypedDict, Union, overload
+    from typing import IO, Callable, Iterable, Iterator, Optional, Sequence, overload
 
     from typing_extensions import Unpack
 
+    from childprocesses import AnyRun, BytesRun, Ran, TextRun
     from kinds import ReadKind
     from records_session import ReadSaid, ReadSeen, ReadsLine
 
     _BatchKey = tuple[ReadKind, str, Optional[str], Optional[str]]  # a batch line's (kind, path, why, program)
-
-    # subprocess.run's options as run_process takes them: here, not in a record file, as nothing else reads them and the
-    # page's types (tools/gen_types.py) have no bytes
-    class RunOptions(TypedDict, total=False):
-        """subprocess.run's own options a program run through run_process takes, past its cwd."""
-
-        capture_output: bool
-        timeout: Optional[float]
-        env: Mapping[str, str]
-        stdin: Optional[int]  # subprocess.DEVNULL and the like; None, its default
-        umask: int
-        errors: str
-        start_new_session: (
-            bool  # a run with no terminal to ask at: its time limit ends what it started (base.run_grouped)
-        )
-
-    class _TextOn(TypedDict):
-        text: Literal[True]  # its output decoded: a CompletedProcess[str]
-
-    class TextRun(RunOptions, _TextOn, total=False):
-        """A run whose input and output are text."""
-
-        input: Optional[str]
-
-    class BytesRun(RunOptions, total=False):
-        """A run whose input and output are bytes."""
-
-        input: Optional[bytes]
-
-    class AnyRun(RunOptions, total=False):
-        """Either kind, as run_process hands it to subprocess.run."""
-
-        text: bool
-        input: Union[str, bytes, None]
-
-    class _Wrapper(TypedDict, total=False):
-        """run_process's own options, past subprocess.run's (its signature says what each does)."""
-
-        cwd: Optional[str]
-        name_only: bool
-        under: Sequence[str]
-        find: Optional[Callable[[str], str]]
-
-    class TextCall(TextRun, _Wrapper, total=False):
-        """A text run_process, all its options."""
-
-    class BytesCall(BytesRun, _Wrapper, total=False):
-        """A bytes run_process, all its options."""
-
-    Ran = base.Ran
 
 
 FILE = "reads.jsonl"
@@ -115,7 +67,7 @@ _LOCK = threading.Lock()  # the batch, shared by the engine's threads
 _BATCH: dict[_BatchKey, list[float]] = {}
 _FILES: dict[_BatchKey, set[str]] = {}  # a folder's key -> the files read in it, by name
 _SINCE = [0.0]  # when the batch's oldest entry came; 0 when it's empty
-_SEQ = [0]  # each look, read or run this process made or heard of, numbered in order (latest)
+_SEQ = [0]  # each look, read or run this process made or heard of, numbered in order (find_latest_read)
 _LATEST: dict[str | None, ReadSeen] = {}  # why -> the latest one for it, with its number: one entry a reason
 _HEARD: list[Callable[[str | None], None]] = []  # told each new latest's why, after the lock is let go (on_seen)
 _OWN: dict[str | None, tuple[str, ...]] = {}  # $SHABASH_HOME as read -> the data folder's prefixes, as given and real
@@ -124,6 +76,15 @@ _FAILED: list[bool] = []  # the record failed once in this process: said in erro
 _SAY: list[bool] = []
 # what this step has said: each once, however often it's read
 _SAID: set[tuple[_BatchKey, str]] = set()
+# looks and listings made through a place (at) since the last write: (kind, place, the path in it or "", why) ->
+# [first, last, count]. Each that no line in the batch covers is a line of its own when it's written
+# (readcover.settle_placed)
+_PLACED: dict[tuple[ReadKind, str, str, str | None], list[float]] = {}
+# what the lines this process wrote say, by kind of look or listing (readcover.settle_placed): (path, why) at or below
+# a line's path, and (path, why) of a folder whose line covers what's below it. A scan longer than a batch stats its
+# files after their folder's listing was written, and that line already says them. Bounded as _SAID is.
+_SAID_AT: dict[str, set[tuple[str, str | None]]] = {"list": set(), "look": set()}
+_SAID_ABOVE: dict[str, set[tuple[str, str | None]]] = {"list": set(), "look": set()}
 _SAID_MAX = 20_000  # paths kept, as checklist's _READ: past it a read is said again, and the app's line is the same
 
 
@@ -133,7 +94,12 @@ SHIPPED = os.path.join(base.root_of(os.path.dirname(os.path.abspath(__file__))),
 
 
 def _own(path: str) -> bool:
-    """Whether path is in the data folder or the playbooks Shabash ships (SHIPPED): Shabash's own, never recorded. O(1): the prefixes are worked out once for each $SHABASH_HOME the process sees."""
+    """Whether a path is Shabash's own, which is never recorded.
+
+    That's one in the data folder or the playbooks Shabash ships (SHIPPED).
+
+    O(1): the prefixes are worked out once for each $SHABASH_HOME the process sees.
+    """
     key = base.data_home()
     pre = _OWN.get(key)
     if pre is None:
@@ -142,13 +108,30 @@ def _own(path: str) -> bool:
     return (path.rstrip(os.sep) + os.sep).startswith(pre)
 
 
+def _check_reason(why: str | None) -> None:
+    """Fail under the suite for a reason that isn't in reasons.REASONS, where it was given."""
+    if why is not None and why not in REASONS and base.in_suite():
+        raise KeyError(f"{why!r} isn't a reason in reasons.REASONS")  # the caller's mistake: the suite says so there
+
+
+def _add(count: list[float] | None, now: float, n: int = 1) -> list[float]:
+    """Return a line's first and last times and its count, with n more counted now.
+
+    The line is [first, last, count]. Called with _LOCK held.
+    """
+    if not _SINCE[0]:
+        _SINCE[0] = now  # the batch's first entry starts its minute
+    return [count[0], now, count[2] + n] if count else [now, now, float(n)]
+
+
 def _note(
     kind: ReadKind, path: str | None, why: str | None, program: str | None = None, n: int = 1, files: Sequence[str] = ()
 ) -> None:
-    """Count one look, read or run in this process's batch (with the files read in a folder, by their path below
-    it), and write the batch once it's a minute old."""
-    if why is not None and why not in REASONS and base.in_suite():
-        raise KeyError(f"{why!r} isn't a reason in reasons.REASONS")  # the caller's mistake: the suite says so there
+    """Count one look, read or run in this process's batch, and write the batch once it's a minute old.
+
+    The files read in a folder are kept with it, by their path below it.
+    """
+    _check_reason(why)
     try:
         p = os.fspath(path) if path else ""
         if p and _own(p):
@@ -156,18 +139,11 @@ def _note(
         now = time.time()
         key = (kind, p, why, program)
         with _LOCK:
-            hit = _BATCH.get(key)
-            if hit is None:
-                _BATCH[key] = [now, now, float(n)]
-            else:
-                hit[1] = now
-                hit[2] += n
+            _BATCH[key] = _add(_BATCH.get(key), now, n)
             names = [os.path.relpath(x, p) if os.path.isabs(x) else x for x in map(os.fspath, files)]
             if names:
                 _FILES.setdefault(key, set()).update(names)
             _seen(kind, os.path.join(p, names[-1]) if names else p, why, program)
-            if not _SINCE[0]:
-                _SINCE[0] = now  # the batch's first entry starts its minute
             due = now - _SINCE[0] >= levers.READS_BATCH_SECONDS
             said: list[str] = []  # what a step says now: each folder, file or program once
             if _SAY and KINDS[kind].said and why is not None and (p or program):
@@ -181,22 +157,48 @@ def _note(
             print(line, flush=True)
         _tell(why)
         if due:
-            flush()
+            write_batch()
     except Exception:
         _failed()  # the read goes on unrecorded, said once in errors.log
 
 
+def _note_placed(kind: ReadKind, place: str, path: str, why: str | None) -> None:
+    """Keep a look or a listing made through a place for the batch, to be recorded when no line says it.
+
+    The place is an at. path is the place, or a path in it. The live line never shows one: it's told of what's read, by its own call.
+    """
+    _check_reason(why)
+    try:
+        if _own(path):
+            return
+        now = time.time()
+        key = (kind, place, "" if path == place else path, why)
+        with _LOCK:
+            _PLACED[key] = _add(_PLACED.get(key), now)
+            due = now - _SINCE[0] >= levers.READS_BATCH_SECONDS
+        if due:
+            write_batch()
+    except Exception:
+        _failed()  # the look goes on unrecorded, said once in errors.log
+
+
 def say_reads() -> None:
-    """This process is one of a refresh's steps (scan, build, digest, Linear, Jira, GitHub Issues): from now on, each
-    folder or file it reads and each program it runs is said once on stdout, as "reading <path> for <why>" or
-    "running <program> [in <folder>] for <why>", for the app's "Reading ..." line (srv_history.run_step reads them). A
-    look by name is never said, and nothing is said without a why. Never in the hooks: their stdout is Claude's."""
+    """Make this process print each thing it reads or runs from now on, for the app to show.
+
+    The process is one of a refresh's steps (scan, build, digest, Linear, Jira, GitHub Issues). Each folder or file it
+    reads and each program it runs is said once on stdout, as "reading <path> for <why>" or "running <program> [in
+    <folder>] for <why>", for the app's "Reading ..." line (srv_history.run_step reads them).
+
+    A look by name is never said, and nothing is said without a why. Never in the hooks: their stdout is Claude's.
+    """
     _SAY[:] = [True]
 
 
 def run_step(step: Callable[[], None]) -> None:
-    """A refresh's step started as its own program: what it reads is said as it goes (say_reads), for the app's
-    "Reading ..." line, then step runs."""
+    """Run a refresh's step as its own program, saying what it reads as it goes.
+
+    It's said by say_reads, for the app's "Reading ..." line, and then step runs.
+    """
     say_reads()
     step()
 
@@ -206,14 +208,19 @@ SAID_LINE = re.compile(rf"(?:reading (.+)|running (\S+(?: {WORD}){{0,{MOST_WORDS
 
 
 def said_line(program: str | None, where: str, why: str) -> str:
-    """A step's line saying what it reads now: "reading <path> for <why>", or "running <program> [in <folder>] for
-    <why>" for a program run (the program as program_of names it)."""
+    """Write the line a step prints to say what it's reading or running now.
+
+    It's "reading <path> for <why>", or "running <program> [in <folder>] for <why>" for a program run (the program as
+    program_of names it).
+    """
     return f"running {program}{f' in {where}' if where else ''} for {why}" if program else f"reading {where} for {why}"
 
 
 def parse_said(line: str) -> ReadSaid | None:
-    """A step's line read back (said_line): {kind, path, program, why} for a reason in REASONS, else None, for any
-    other line a step prints."""
+    """Read back a line a step printed about its reading, or return None for any other line.
+
+    said_line wrote it. The answer is {kind, path, program, why}, for a reason in REASONS only.
+    """
     m = SAID_LINE.fullmatch(line.rstrip("\n"))
     if not m or m.group(4) not in REASONS:
         return None
@@ -225,258 +232,188 @@ def parse_said(line: str) -> ReadSaid | None:
     }
 
 
-def look(path: str | None, why: str | None) -> None:
-    """A check by name that path is there (os.path.exists, isdir, isfile): nothing inside it is read."""
+def record_look(path: str | None, why: str | None) -> None:
+    """Record a check by name that something is there.
+
+    It's an os.path.exists, isdir or isfile of path: nothing inside it is read.
+    """
     _note("look", path, why)
 
 
-def read(path: str | None, why: str | None) -> None:
+def record_read(path: str | None, why: str | None) -> None:
     """A file opened and read."""
     _note("read", path, why)
 
 
-def folder(path: str | None, why: str | None, n: int | None = None, files: Sequence[str] | None = None) -> None:
-    """A folder whose files are read: n of them (else as many as the files given, else one), counted on the folder's
-    one record. files: the exact files read in it, listed on that record (the privacy report shows each)."""
+def record_folder_read(
+    path: str | None, why: str | None, n: int | None = None, files: Sequence[str] | None = None
+) -> None:
+    """Record a folder whose files are read, as one record however many there are.
+
+    It counts n of them (else as many as the files given, else one).
+
+    Files: the exact files read in it, listed on that record (the privacy report shows each).
+    """
     count = n if n is not None else len(files) if files is not None else 1
     _note("folder", path, why, n=count, files=files or ())
 
 
-def listed(path: str | None, why: str | None) -> None:
-    """A folder's names listed (a glob, os.listdir, a walk for names), nothing inside it read here: the files then
-    read in it are recorded on their own lines. Counted in times, never as files."""
+def record_listing(path: str | None, why: str | None) -> None:
+    """Record that a folder's names were listed, with nothing inside it read.
+
+    It's a glob, os.listdir or a walk for names: the files then read in it are recorded on their own lines. Counted in
+    times, never as files.
+    """
     _note("list", path, why)
 
 
-def gate(path: str | None, why: str | None) -> None:
-    """A check that path is a folder the person ticked, before anything in it is read (access.may_open,
-    flags.ticked): counted in times, its own line, never as files read."""
+def record_gate(path: str | None, why: str | None) -> None:
+    """Record a check that a folder is one the person ticked, made before anything in it is read.
+
+    It's access.may_open's or flags.is_folder_ticked's: counted in times, its own line, never as files read.
+    """
     _note("gate", path, why)
 
 
-def checked(path: str | None, why: str | None, paths: Sequence[str]) -> None:
-    """Looks by name made for one folder (whether it, its .git, a folder above it or a file in it is there), as one
-    line for the folder with every path checked listed on it: nothing inside any of them read."""
+def record_checks(path: str | None, why: str | None, paths: Sequence[str]) -> None:
+    """Record several looks by name made for one folder as one line.
+
+    They ask whether it, its .git, a folder above it or a file in it is there. The line lists every path checked:
+    nothing inside any of them is read.
+    """
     _note("look", path, why, n=1, files=paths)
 
 
 def record_run(argv: Sequence[str], why: str | None, cwd: str | None = None, name_only: bool = False) -> None:
-    """A program run: its name and subcommand (program_of), and the folder it reads (git's -C, else cwd). Never its
-    other arguments. name_only: its name alone, whatever it was asked (the Keychain's `security`)."""
+    """Record a program run by its name and subcommand, never its other arguments.
+
+    The name is program_of's, with the folder it reads (git's -C, else cwd).
+
+    name_only: its name alone, whatever it was asked (the Keychain's `security`).
+    """
     if not argv:
         return
     at = argv[2] if len(argv) > 2 and argv[1] == "-C" else cwd
     program = os.path.basename(str(argv[0])) if name_only else program_of(argv)
-    if unlisted(program) and base.in_suite():  # not a shortcut: the suite checks the list
+    if is_unlisted(program) and base.in_suite():  # not a shortcut: the suite checks the list
         raise KeyError(
             f"{program!r} isn't in subcommands.RUNS: add it there, and Setup lists it"
         )  # the caller's change
     _note("run", at, why, program=program)
 
 
-# a look by name, answered: each records the look (look) and gives what os.path or os answers, so a check that
+# a look by name, answered: each records the look (record_look) and gives what os.path or os answers, so a check that
 # something is there says so where it's made. Raises what os.stat raises
-def exists(path: str, why: str | None) -> bool:
-    look(path, why)
+def is_path_there(path: str, why: str | None) -> bool:
+    record_look(path, why)
     return os.path.exists(path)
 
 
-def there(path: str, why: str | None) -> bool:
-    """exists(), but False only when nothing is known to be there: see at.there."""
-    look(path, why)
+def is_anything_there(path: str, why: str | None) -> bool:
+    """Whether something is there, False only when nothing is known to be there.
+
+    What can't be told raises OSError (at.there).
+    """
+    record_look(path, why)
     return at(path, why).there()
 
 
-def lexists(path: str, why: str | None) -> bool:
-    look(path, why)
+def is_path_or_link_there(path: str, why: str | None) -> bool:
+    record_look(path, why)
     return os.path.lexists(path)
 
 
-def isdir(path: str, why: str | None) -> bool:
-    look(path, why)
+def is_folder(path: str, why: str | None) -> bool:
+    record_look(path, why)
     return os.path.isdir(path)
 
 
-def isfile(path: str, why: str | None) -> bool:
-    look(path, why)
+def is_file(path: str, why: str | None) -> bool:
+    record_look(path, why)
     return os.path.isfile(path)
 
 
-def islink(path: str, why: str | None) -> bool:
-    look(path, why)
+def is_link(path: str, why: str | None) -> bool:
+    record_look(path, why)
     return os.path.islink(path)
 
 
-def getmtime(path: str, why: str | None) -> float:
-    look(path, why)
+def read_modified_time(path: str, why: str | None) -> float:
+    record_look(path, why)
     return os.path.getmtime(path)
 
 
-def getsize(path: str, why: str | None) -> int:
-    look(path, why)
+def read_file_size(path: str, why: str | None) -> int:
+    record_look(path, why)
     return os.path.getsize(path)
 
 
-def stat(path: str, why: str | None, follow_symlinks: bool = True) -> os.stat_result:
-    look(path, why)
+def read_stat(path: str, why: str | None, follow_symlinks: bool = True) -> os.stat_result:
+    record_look(path, why)
     return os.stat(path, follow_symlinks=follow_symlinks)
 
 
-def lstat(path: str, why: str | None) -> os.stat_result:
-    look(path, why)
+def read_link_stat(path: str, why: str | None) -> os.stat_result:
+    record_look(path, why)
     return os.lstat(path)
 
 
-def run_captured(
-    argv: Sequence[str], why: str | None, timeout: float, cwd: str | None = None
-) -> subprocess.CompletedProcess[str]:
-    """argv run (never through a shell) with its output captured as text, recorded first (run): the hooks' one way
-    of asking git or ps a question. Raises what subprocess.run raises (OSError, TimeoutExpired)."""
-    done: subprocess.CompletedProcess[str] = run_process(
-        argv, why, cwd=cwd, capture_output=True, text=True, timeout=timeout
-    )
-    return done
-
-
-if TYPE_CHECKING:  # the two ways it's called, for the type checker: text in and out, or bytes
-
-    @overload
-    def run_process(
-        argv: Sequence[str], why: str | None, **kw: Unpack[TextCall]
-    ) -> subprocess.CompletedProcess[str]: ...
-    @overload
-    def run_process(
-        argv: Sequence[str], why: str | None, **kw: Unpack[BytesCall]
-    ) -> subprocess.CompletedProcess[bytes]: ...
-
-
-def run_process(
-    argv: Sequence[str],
-    why: str | None,
-    *,
-    cwd: str | None = None,
-    name_only: bool = False,
-    under: Sequence[str] = (),
-    find: Callable[[str], str] | None = None,
-    **kw: Unpack[AnyRun],
-) -> Ran:
-    """subprocess.run(argv, cwd=cwd, **kw), never through a shell, recorded first (run). Raises what it raises.
-    under: what argv runs under at a lower priority (taskpolicy -b, nice): started first, the record naming argv.
-    find: where the program named argv[0] is (flags.program: the path Setup saved), asked once the run is recorded,
-    so a run of a program that isn't there is said as asked for, and find's error raised."""
-    return _started(argv, why, cwd, name_only, kw, under, find)
-
-
-def start_process(
-    argv: Sequence[str],
-    why: str | None,
-    *,
-    cwd: str | None = None,
-    find: Callable[[str], str] | None = None,
-    env: Mapping[str, str] | None = None,
-) -> subprocess.Popen[str]:
-    """A program started that keeps going while Shabash reads what it prints, as text, its errors among it, with no
-    input (gh's sign-in, ghsignin.py): never through a shell, recorded first as run_process records a run."""
-    import subprocess
-
-    found, env = _prep(argv, why, cwd, False, find, env)
-    return subprocess.Popen(
-        found, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env
-    )
-
-
-def _prep(
-    argv: Sequence[str],
-    why: str | None,
-    cwd: str | None,
-    name_only: bool,
-    find: Callable[[str], str] | None,
-    env: Mapping[str, str] | None,
-) -> tuple[list[str], Mapping[str, str] | None]:
-    """A program about to run or start, recorded first (run), as it will run: argv with its program found, and the
-    environment it gets (env as given, or for git one without the locks it only wants)."""
-    record_run(argv, why, cwd, name_only)
-    found = [find(str(argv[0])), *argv[1:]] if find and argv else list(argv)
-    if found and os.path.basename(str(found[0])) == "git":
-        # git takes no lock it only wants (GIT_OPTIONAL_LOCKS=0), the engine's git and the hooks' alike: a `git
-        # status` stopped at its time limit can't leave .git/index.lock behind, which stops every later git in that
-        # checkout until someone deletes it. Locks a write needs
-        # are still taken
-        env = {**(os.environ if env is None else env), "GIT_OPTIONAL_LOCKS": "0"}
-    return found, env
-
-
-def _started(
-    argv: Sequence[str],
-    why: str | None,
-    cwd: str | None,
-    name_only: bool,
-    kw: AnyRun,
-    under: Sequence[str] = (),
-    find: Callable[[str], str] | None = None,
-) -> Ran:
-    import subprocess  # lazily: most processes that record a read never start a program here
-
-    found, env = _prep(argv, why, cwd, name_only, find, kw.get("env"))
-    if env is not None:
-        kw = {**kw, "env": env}
-    if kw.get("start_new_session"):  # no terminal to ask at: its time limit ends what it started too
-        return base.run_grouped(
-            [*under, *found],
-            cwd=cwd,
-            timeout=kw.get("timeout"),
-            input=kw.get("input"),
-            capture_output=kw.get("capture_output", False),
-            env=kw.get("env"),
-            stdin=kw.get("stdin"),
-            umask=kw.get("umask", -1),
-            text=kw.get("text", False),
-            errors=kw.get("errors"),
-        )
-    return subprocess.run([*under, *found], cwd=cwd, **kw)
-
-
-# a file read, a folder listed: each records itself (read, listed), then does what the standard library does
+# a file read, a folder listed: each records itself (record_read, record_listing), then does what the standard library
+# does
 def open_text(
     path: str, why: str | None, *, encoding: str | None = None, errors: str | None = None, newline: str | None = None
 ) -> IO[str]:
-    """The file opened to read as text, as the builtin open(path, "r", ...) does, recorded as read. Raises what open
-    raises. A write is never recorded and never comes here."""
+    """Open a file to read as text, recorded as read.
+
+    It's as the builtin open(path, "r", ...) does.
+
+    Raises what open raises. A write is never recorded and never comes here.
+    """
     return at(path, why).open_text(encoding=encoding, errors=errors, newline=newline)
 
 
 def open_bytes(path: str, why: str | None) -> IO[bytes]:
-    """The file opened to read its bytes, as the builtin open(path, "rb") does, recorded as read."""
+    """Open a file to read its bytes, recorded as read.
+
+    It's as the builtin open(path, "rb") does.
+    """
     return at(path, why).open_bytes()
 
 
-def walk(top: str, why: str | None) -> Iterator[tuple[str, list[str], list[str]]]:
-    """os.walk(top), recorded as listed: the names under it, nothing inside them read here."""
-    listed(top, why)
+def walk_folder(top: str, why: str | None) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Walk the names under a folder, recorded as listed.
+
+    It's os.walk(top): nothing inside them is read here.
+    """
+    record_listing(top, why)
     return os.walk(top)
 
 
 class at:
-    """One place outside the data folder, and why it's read: a file, or a folder whose files are read on its one
-    line. What's done through it is recorded as the place's line, by itself:
+    """One place outside the data folder, and why it's read.
+
+    It's a file, or a folder whose files are read on its one line. What's done through it is recorded as the place's
+    line, by itself:
 
       open_text(), open_bytes(), open(), os_open(),       the place read, as its read line (open_text and
       gzip_open(), connect(), copy()                      open_bytes say what's read: str or bytes)
-      open_text(f), ... (f below a folder)                f read, named on the folder's line (folder, files=[f])
+      open_text(f), ... (f below a folder)                f read, named on the folder's line (by
+                                                          record_folder_read, files=[f])
       files(fs)                                           files read some other way, named on the folder's line
       open_text(f, counted=False), ...                    f read and named by files() instead (when the files the
                                                           line names aren't one open each)
 
-    and what goes with reading it is part of that line, recorded by its call when the place is only looked at:
+    and what goes with reading it is part of that line, or a line of its own when nothing else says it
+    (readcover.settle_placed), so a place only looked at is never left out:
 
-      exists, there, lexists, isdir, isfile, islink, getmtime, getsize, stat, lstat, listdir, scandir, walk, glob
-                                                          a look or a listing made to read the place: no line of
-                                                          its own (looked() and listed() record one when that is
-                                                          all that happens, as when the place isn't there)
+      exists, there, lexists, isdir, isfile, islink, getmtime, getsize, stat, lstat
+                                                          a look by name at the place, or at a path in it
+      listdir, scandir, walk, glob                        the names in it listed
       looked(paths=()), listed()                          the place looked for by name (with each path checked for
-                                                          it, reads.checked), or its names listed, as its own line
+                                                          it, reads.record_checks), or its names listed, as its own line
 
-    Under the suite, a path given that isn't the place or below it fails where it's given."""
+    Under the suite, a path given that isn't the place or below it fails where it's given.
+    """
 
     __slots__ = ("path", "why")
 
@@ -484,7 +421,10 @@ class at:
         self.path, self.why = os.fspath(path), why
 
     def _in(self, f: str | None) -> str:
-        """f (the place itself when None), checked under the suite to be the place or below it."""
+        """Return the full path of a file in the place, or of the place itself when none is given.
+
+        Under the suite, f is checked to be the place or below it.
+        """
         if f is None:
             return self.path
         f = os.fspath(f)
@@ -495,15 +435,20 @@ class at:
         return os.path.join(self.path, f)
 
     def _read(self, f: str | None, counted: bool = True) -> str:
-        """Record f (or the place) as read, on the place's line: its read line, or the folder's naming f. counted:
-        False when the caller names it on the folder's line itself (files), as when that isn't one open a file."""
+        """Record a file in the place as read, on the place's line, and return its path.
+
+        With no f it's the place itself: its read line, or the folder's naming f.
+
+        Counted: False when the caller names it on the folder's line itself (files), as when that isn't one open a
+        file.
+        """
         p = self._in(f)
         if not counted:
             return p
         if p == self.path:
-            read(p, self.why)
+            record_read(p, self.why)
         else:
-            folder(self.path, self.why, files=[p])
+            record_folder_read(self.path, self.why, files=[p])
         return p
 
     # ---- reading it: recorded
@@ -516,18 +461,25 @@ class at:
         errors: str | None = None,
         newline: str | None = None,
     ) -> IO[str]:
-        """open(f) to read as text: what it reads is a str."""
-        import builtins
+        """Open the place, or a file in it, to read as text.
+
+        It's open(f): what it reads is a str.
+        """
 
         return builtins.open(self._read(f, counted), "r", encoding=encoding, errors=errors, newline=newline)
 
     def read_dict(self, f: str | None = None, *, counted: bool = True) -> dict[str, object] | None:
-        """The JSON object in f, recorded as read, or None when there's no usable one (base.json_file_object)."""
+        """Return the JSON object in a file, recorded as read, or None when there's no usable one.
+
+        base.json_file_object reads it.
+        """
         return base.json_file_object(lambda: self.open_text(f, counted=counted))
 
     def open_bytes(self, f: str | None = None, *, counted: bool = True) -> IO[bytes]:
-        """open(f, "rb"): what it reads is bytes."""
-        import builtins
+        """Open the place, or a file in it, to read its bytes.
+
+        It's open(f, "rb").
+        """
 
         return builtins.open(self._read(f, counted), "rb")
 
@@ -535,23 +487,31 @@ class at:
         return os.open(self._read(f, counted), flags, mode)
 
     def gzip_open(self, f: str | None = None, *, counted: bool = True, errors: str | None = None) -> IO[str]:
-        """A gzipped file (an archived transcript) opened to read as text."""
-        import gzip
+        """Open a gzipped file to read as text.
+
+        It's an archived transcript.
+        """
+        import gzip  # lazy: start-up
 
         return gzip.open(self._read(f, counted), "rt", errors=errors)
 
     def connect(self, query: str, timeout: float, f: str | None = None, *, counted: bool = True) -> sqlite3.Connection:
-        """The SQLite database opened by its file: URI with query (mode=ro, immutable=1), read-only as it says."""
-        import sqlite3, urllib.parse
+        """Open an SQLite database by its file address, read-only as the query says.
+
+        The address is its file: URI with query (mode=ro, immutable=1).
+        """
+        import sqlite3, urllib.parse  # lazy: start-up
 
         path = urllib.parse.quote(self._read(f, counted))
         return sqlite3.connect(f"file:{path}?{query}", uri=True, timeout=timeout)
 
     def read_only(self, table: str, timeout: float = 3) -> sqlite3.Connection | None:
-        """An agent's SQLite database at the place, opened read-only while the agent may be writing it (ro sees its
-        latest, immutable is the fallback) and checked to hold table, or None where neither way opens it: one read
-        line, whichever way it opens."""
-        import sqlite3
+        """Open an agent's database read-only, or return None when it can't be opened or lacks the table.
+
+        It's an SQLite database at the place, opened while the agent may be writing it (ro sees its latest, immutable
+        is the fallback) and checked to hold table. It makes one read line, whichever way it opens.
+        """
+        import sqlite3  # lazy: start-up
 
         for i, q in enumerate(("mode=ro", "immutable=1")):
             try:
@@ -563,13 +523,16 @@ class at:
         return None
 
     def copy(self, dst: str, f: str | None = None, keep_stat: bool = False, *, counted: bool = True) -> str:
-        """The file copied to dst (shutil.copy2 when keep_stat, else copyfile): read to copy it."""
-        import shutil
+        """Copy a file elsewhere, recorded as read.
+
+        It goes to dst, by shutil.copy2 when keep_stat, else copyfile.
+        """
+        import shutil  # lazy: start-up
 
         src = self._read(f, counted)
         return shutil.copy2(src, dst) if keep_stat else shutil.copyfile(src, dst)
 
-    if TYPE_CHECKING:  # text in and out, or bytes, as reads.run_process
+    if TYPE_CHECKING:  # text in and out, or bytes, as programruns.run_process
 
         @overload
         def run_process(self, argv: Sequence[str], **kw: Unpack[TextRun]) -> subprocess.CompletedProcess[str]: ...
@@ -577,103 +540,143 @@ class at:
         def run_process(self, argv: Sequence[str], **kw: Unpack[BytesRun]) -> subprocess.CompletedProcess[bytes]: ...
 
     def run_process(self, argv: Sequence[str], **kw: Unpack[AnyRun]) -> Ran:
-        """A program given the place (open -a Cursor <folder>), recorded as run in it (run's cwd), and started as
-        subprocess.run(argv, **kw) says: where it runs isn't the place, as kw has no cwd."""
-        import subprocess
+        """Run a program that's given the place, recorded as run in it.
+
+        It's one such as open -a Cursor <folder>, the place recorded as run's cwd, and started as subprocess.run(argv,
+        **kw) says:
+
+        Where it runs isn't the place, as kw has no cwd.
+        """
+        import subprocess  # lazy: start-up
 
         record_run(argv, self.why, self.path)
         return subprocess.run(list(argv), **kw)
 
     def files(self, fs: Sequence[str], n: int | None = None) -> None:
-        """Files below the folder read some other way (a program given them), named on its
-        line: n of them, else as many as fs."""
+        """Record files below the folder that were read some other way, on the folder's line.
+
+        A program was given them, say. They're named on the line, and counted as n, else as many as fs.
+        """
         names = [os.fspath(x) for x in fs]
         for x in names:
             self._in(x)  # each checked under the suite to be below the place
-        folder(self.path, self.why, n=n, files=names)  # as given: a linked folder keeps its trailing /
+        record_folder_read(self.path, self.why, n=n, files=names)  # as given: a linked folder keeps its trailing /
 
     # ---- only looking at it: recorded when that is all
     def looked(self, paths: Sequence[str] = ()) -> None:
-        """The place looked for by name, its own line; paths: each path checked for it by name, listed on that line,
-        which can be the folders above it as well as in it (a .git looked for as git looks, up from the place)."""
+        """Record that the place was looked for by name, on a line of its own.
+
+        Paths: each path checked for it by name, listed on that line, which can be the folders above it as well as in
+        it (a .git looked for as git looks, up from the place).
+        """
         if paths:
-            checked(self.path, self.why, [os.path.join(self.path, os.fspath(x)) for x in paths])
+            record_checks(self.path, self.why, [os.path.join(self.path, os.fspath(x)) for x in paths])
         else:
-            look(self.path, self.why)
+            record_look(self.path, self.why)
 
     def listed(self) -> None:
-        listed(self.path, self.why)
+        record_listing(self.path, self.why)
 
-    # ---- what goes with reading it: part of its line
+    # ---- what goes with reading it: part of its line, or a line of its own when none says it
+    def _look(self, f: str | None) -> str:
+        """Note a look by name at the place, or at a path in it, and return the path."""
+        p = self._in(f)
+        _note_placed("look", self.path, p, self.why)
+        return p
+
+    def _list(self, f: str | None = None) -> str:
+        """Note that a folder's names are listed, the place's or one's in it, and return the folder."""
+        p = self._in(f)
+        _note_placed("list", self.path, p, self.why)
+        return p
+
     def exists(self, f: str | None = None) -> bool:
-        return os.path.exists(self._in(f))
+        return os.path.exists(self._look(f))
 
     def there(self, f: str | None = None) -> bool:
-        """Whether something is there, as exists() says, for a caller that acts on there being nothing: what can't be
-        told (a folder above it can't be opened), which exists() answers False, raises OSError."""
+        """Whether something is there, raising an error when that can't be told.
+
+        It's as exists() says, for a caller that acts on there being nothing: what can't be told (a folder above it
+        can't be opened), which exists() answers False, raises OSError.
+        """
         try:
-            os.stat(self._in(f))
+            os.stat(self._look(f))
         except (FileNotFoundError, NotADirectoryError):
             return False
         return True
 
     def lexists(self, f: str | None = None) -> bool:
-        return os.path.lexists(self._in(f))
+        return os.path.lexists(self._look(f))
 
     def isdir(self, f: str | None = None) -> bool:
-        return os.path.isdir(self._in(f))
+        return os.path.isdir(self._look(f))
 
     def isfile(self, f: str | None = None) -> bool:
-        return os.path.isfile(self._in(f))
+        return os.path.isfile(self._look(f))
 
     def islink(self, f: str | None = None) -> bool:
-        return os.path.islink(self._in(f))
+        return os.path.islink(self._look(f))
 
     def getmtime(self, f: str | None = None) -> float:
-        return os.path.getmtime(self._in(f))
+        return os.path.getmtime(self._look(f))
 
     def getsize(self, f: str | None = None) -> int:
-        return os.path.getsize(self._in(f))
+        return os.path.getsize(self._look(f))
 
     def stat(self, f: str | None = None, follow_symlinks: bool = True) -> os.stat_result:
-        return os.stat(self._in(f), follow_symlinks=follow_symlinks)
+        return os.stat(self._look(f), follow_symlinks=follow_symlinks)
 
     def lstat(self, f: str | None = None) -> os.stat_result:
-        return os.lstat(self._in(f))
+        return os.lstat(self._look(f))
 
     def listdir(self, f: str | None = None) -> list[str]:
-        return os.listdir(self._in(f))
+        return os.listdir(self._list(f))
 
     def scandir(self, f: str | None = None) -> Iterator[os.DirEntry[str]]:
-        return os.scandir(self._in(f))
+        return os.scandir(self._list(f))
 
     def walk(self, f: str | None = None, *, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:
-        return os.walk(self._in(f), followlinks=followlinks)
+        return os.walk(self._list(f), followlinks=followlinks)
 
     def glob(self, pattern: str, *, recursive: bool = False) -> list[str]:
-        """glob.glob of pattern below the place."""
-        import glob
+        """List the paths below the place that match a pattern.
 
+        It's glob.glob's answer.
+        """
+        import glob  # lazy: start-up
+
+        self._list()
         return glob.glob(self._in(pattern), recursive=recursive)
 
 
 def _seen(kind: ReadKind, path: str, why: str | None, program: str | None) -> None:
-    """The latest look, read or run for its why, numbered (latest reads them). Called with _LOCK held."""
+    """Keep the latest look, read or run for its reason, with a number that goes up each time.
+
+    find_latest_read reads them.
+
+    Called with _LOCK held.
+    """
     _SEQ[0] += 1
     _LATEST[why] = {"kind": kind, "path": path or None, "why": why, "program": program, "seq": _SEQ[0]}
 
 
-def heard(kind: ReadKind, path: str | None, why: str | None, program: str | None = None) -> None:
-    """A read another of Shabash's processes said it made (a step's line, say_reads), kept as this process's latest for
-    the live line, not recorded again: that process records it."""
+def note_heard_read(kind: ReadKind, path: str | None, why: str | None, program: str | None = None) -> None:
+    """Keep a read another Shabash process made as the latest for the live line, without recording it.
+
+    That process said it made it (a step's line, say_reads), and records it.
+    """
     with _LOCK:
         _seen(kind, path or "", why, program)
     _tell(why)
 
 
 def on_seen(fn: Callable[[str | None], None]) -> None:
-    """fn is told the why of each new latest look, read or run (latest), outside this module's lock: the engine's
-    live line learns of one as it happens."""
+    """Register a function to be told the reason for each new look, read or run.
+
+    fn is given the why of the latest (find_latest_read), outside this module's lock:
+
+    The engine's live line learns of one as it happens.
+    """
     _HEARD.append(fn)
 
 
@@ -682,9 +685,13 @@ def _tell(why: str | None) -> None:
         fn(why)
 
 
-def latest(after: int, skip: Sequence[str] = ()) -> tuple[ReadSeen | None, int]:
-    """The newest look, read or run made or heard of here since number after, for a why not in skip, and the newest
-    number now: the engine's own reads for the window's live line, asked on each "work" notice (srv_work.get_work_sig)."""
+def find_latest_read(after: int, skip: Sequence[str] = ()) -> tuple[ReadSeen | None, int]:
+    """Return the newest look, read or run since a number, and the newest number now.
+
+    It's one made or heard of here since number after, for a why not in skip, None when there's none:
+
+    The engine's own reads for the window's live line, asked on each "work" notice (srv_work.get_work_sig).
+    """
     with _LOCK:
         new = [d for w, d in _LATEST.items() if d["seq"] > after and w not in skip]
         newest = max(new, key=lambda d: d["seq"]) if new else None  # not a shortcut: the line shows what's newest
@@ -702,17 +709,24 @@ def _line(key: _BatchKey, first: float, last: float, count: float, files: Iterab
     return json.dumps(d)
 
 
-def refused(data: str) -> bool:
-    """A test never writes your real ~/.shabash (common.refuse_real_data's rule): under the suite, a data folder that
-    is the real one is left alone."""
+def is_real_data_in_tests(data: str) -> bool:
+    """Whether the tests are running and a data folder is the person's real one.
+
+    A test never writes your real ~/.shabash (common.refuse_real_data's rule): under the suite, a data folder that is
+    the real one is left alone.
+    """
     return base.in_suite() and os.path.realpath(data) == base.real_data()
 
 
-def flush() -> None:
-    """Append this process's batch to reads.jsonl, in one write that waits for nobody (base.append_log_bytes), and start a new
-    one."""
+def write_batch() -> None:
+    """Append this process's batch to the record, and start a new one.
+
+    It goes to reads.jsonl in one write that waits for nobody (base.append_log_bytes).
+    """
     with _LOCK:
+        readcover.settle_placed(_BATCH, _FILES, _PLACED, _SAID_AT, _SAID_ABOVE, _SAID_MAX)
         if not _BATCH:
+            _SINCE[0] = 0.0
             return
         batch, names = dict(_BATCH), dict(_FILES)
         _BATCH.clear()
@@ -725,26 +739,35 @@ def flush() -> None:
 
 
 def _append(text: str) -> None:
-    """text at the end of reads.jsonl. Never compacts: the engine does (readlog.compact_if_due), and a line written
-    while it does is in what it keeps or written again after (base.append_log_bytes)."""
+    """Add text at the end of the record of reads, or nothing when there's no data folder.
+
+    The file is reads.jsonl. Nothing is added to a test's real data folder either.
+
+    Never compacts: the engine does (readlog.compact_if_due), and a line written while it does is in what it keeps or
+    written again after (base.append_log_bytes).
+    """
     data = base.data_home()
-    if not os.path.isdir(data) or refused(data):
+    if not os.path.isdir(data) or is_real_data_in_tests(data):
         return  # no data folder (Shabash not set up, or taken away), or a test's real one: nothing to keep it in
     base.append_log_bytes(os.path.join(data, FILE), text.encode())
 
 
 def _failed() -> None:
-    """The record couldn't be kept: the error, said once a process in errors.log as failures.log_error writes it. Never
-    raises: the read it was recording goes on."""
+    """Write down, once a process, that the record of reads couldn't be kept.
+
+    The error goes in errors.log as failures.log_error writes it.
+
+    Never raises: the read it was recording goes on.
+    """
     if _FAILED:
         return
     _FAILED.append(True)
     try:
         data = base.data_home()
-        if os.path.isdir(data) and not refused(data):
+        if os.path.isdir(data) and not is_real_data_in_tests(data):
             base.append_error(data, "reads")
     except Exception:  # not a shortcut: this is where failures are written down, and that must never fail its caller
         pass  # see the docstring: saying the record failed must never become a second failure
 
 
-atexit.register(flush)  # what's left in the batch, when the process ends (the hooks end after each event)
+atexit.register(write_batch)  # what's left in the batch, when the process ends (the hooks end after each event)

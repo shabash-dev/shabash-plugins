@@ -1,10 +1,12 @@
-"""Claude Code, as Shabash knows it: its folder, its hooks and settings files, its program and Mac app, how its commands
-are typed, the files of its own in a repo, and what its hooks can and can't do.
+"""Hold what Shabash knows about Claude Code, the agent.
+
+That's its folder, its hooks and settings files, its program and Mac app, how its commands are typed, the files of
+its own in a repo, and what its hooks can and can't do.
 
 Plain data, the fields agents.Profile lists and documents, read by agents.py, which makes its profile. It imports only
 kinds and agent_shared, which holds the pieces other agents share with it: the hooks and the PR receipt carry a copy
-(plugin/hooks/agent_claude.py, plugin/scripts/agent_claude.py, mac/build.sh) and import it on every prompt. A new agent
-is one more file like this, its id in kinds.AGENTS and its file in agents.py.
+(plugin/hooks/agent_claude.py, plugin/scripts/agent_claude.py, mac/build.sh) and import it on every prompt. A new
+agent is one more file like this, its id in kinds.AGENTS and its file in agents.py.
 """
 
 from __future__ import annotations
@@ -18,13 +20,15 @@ if TYPE_CHECKING:
 
 
 def read_step_result(e: Mapping[str, object]) -> bool | None:
-    """Whether the shell step this hook event reports passed: True, False, or None when the event doesn't say. Seen
-    with Claude Code 2.1.332 (tools/hook_probe.py; docs/SETTINGS.md §4.9): PostToolUseFailure comes after a
-    step that exited non-zero, its `error` starting `Exit code`, and PostToolUse after one that exited 0, but also
-    after a non-zero exit Claude Code reads as no error (`diff` of two files that differ, `grep` with no match: its
+    """Whether the shell step this hook event reports passed, or None when the event doesn't say.
+
+    Seen with Claude Code 2.1.332 (tools/hook_probe.py; docs/SETTINGS.md §4.9): PostToolUseFailure comes after a step
+    that exited non-zero, its `error` starting `Exit code`, and PostToolUse after one that exited 0, but also after a
+    non-zero exit Claude Code reads as no error (`diff` of two files that differ, `grep` with no match: its
     tool_response then has `returnCodeInterpretation`) and after a step sent to the background, by the agent or by
     Claude Code itself (`backgroundTaskId`), which hasn't finished. Those two, an interrupt (is_interrupt, or
-    tool_response's interrupted) and an event without the fields seen say nothing."""
+    tool_response's interrupted) and an event without the fields seen say nothing.
+    """
     kind, out, inp = e.get("hook_event_name"), e.get("tool_response"), e.get("tool_input")
     if kind == "PostToolUse":
         if not isinstance(out, dict) or out.get("interrupted") is True:
@@ -37,9 +41,11 @@ def read_step_result(e: Mapping[str, object]) -> bool | None:
 
 
 def find_unsaid_reason(e: Mapping[str, object]) -> str | None:
-    """Why read_step_result says nothing of a step, when the agent can do something about it (one of check_runs.WHY's names):
-    `background` for a step that hadn't finished, `unsaid` for one Claude Code gave no exit code for; None for an
-    interrupt and anything else."""
+    """Say why a shell step's result isn't known, when the agent can do something about it.
+
+    It's why read_step_result says nothing of the step, as one of check_runs.WHY's names: `background` for a step that
+    hadn't finished, `unsaid` for one Claude Code gave no exit code for; None for an interrupt and anything else.
+    """
     out, inp = e.get("tool_response"), e.get("tool_input")
     if e.get("hook_event_name") != "PostToolUse" or not isinstance(out, dict) or out.get("interrupted") is True:
         return None

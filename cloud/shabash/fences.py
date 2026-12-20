@@ -1,5 +1,9 @@
-"""Someone else's words in a prompt or a hook's note, fenced: what they can't spell their way out of, and a check's
-block. The engine's prompts and the hooks' notes fence a check alike (job_done._done, checks_note)."""
+"""Fence someone else's words in a prompt or a hook's note, so they can't spell their way out.
+
+It fences a check's block too.
+
+The engine's prompts and the hooks' notes fence a check alike (job_done._done, checks_note).
+"""
 
 from __future__ import annotations
 
@@ -24,11 +28,15 @@ _LT = "<‹〈⟨˂ᐸ❮〈⧼❬❰⋖"
 _TAGLIKE = re.compile(r"(?:[" + _LT + r"]|&(?:lt|#0*60|#x0*3c);?)(\s*(?:/\s*)?)([^\s/<>\"'=]{1,40})", re.I)
 
 
-def neutral(v: object) -> str:
-    """Someone else's text, made safe to put inside a fence: NFKC-normalized, invisible format characters (zero-width
-    spaces and joiners) removed, and every "<" (or lookalike, or &lt;) that starts a tag named like a fence, or a tag
-    whose name isn't plain ASCII, turned into "[". It can't open or close a fence, however it's spelled.
-    The same rules as neutral() in supabase/functions/ai/render.ts."""
+def neutralize_text(v: object) -> str:
+    """Make someone else's text safe to put inside a fence, so it can't open or close one.
+
+    However a tag is spelled, it can't: the text is NFKC-normalized, invisible format characters (zero-width
+    spaces and joiners) are removed, and every "<" (or lookalike, or &lt;) that starts a tag named like a fence,
+    or a tag whose name isn't plain ASCII, is turned into "[".
+
+    The same rules as neutral() in supabase/functions/ai/render.ts.
+    """
     t = unicodedata.normalize("NFKC", str(v or ""))
     t = "".join(c for c in t if unicodedata.category(c) != "Cf")
 
@@ -41,14 +49,20 @@ def neutral(v: object) -> str:
     return _TAGLIKE.sub(sub, t)
 
 
-def fence(text: str, source: str, tag: str = "quoted", inline: bool = False) -> str:
-    """Someone else's words, marked as such. The text can't open or close a fence, however it spells the tag
-    (neutral: NFKC, no invisible characters, no "<" or lookalike in front of a fence's name)."""
-    t = neutral(text)
-    src = re.sub(r'["<>\n]', "", neutral(source))[:80]
+def fence_text(text: str, source: str, tag: str = "quoted", inline: bool = False) -> str:
+    """Put someone else's words inside a fence that names where they came from.
+
+    The text can't open or close a fence, however it spells the tag (neutralize_text: NFKC, no invisible
+    characters, no "<" or lookalike in front of a fence's name).
+    """
+    t = neutralize_text(text)
+    src = re.sub(r'["<>\n]', "", neutralize_text(source))[:80]
     return f'<{tag} source="{src}">{t}</{tag}>' if inline else f'<{tag} source="{src}">\n{t}\n</{tag}>'
 
 
 def check_block(c: Mapping[str, object], inline: bool = True) -> str:
-    """One check, its name and its prompt both inside the fence: a name is written by whoever added the check."""
-    return fence(f"{c.get('name') or ''}: {c.get('prompt') or ''}", "a check", "check", inline=inline)
+    """Fence one check, with its name and its prompt both inside.
+
+    A name is written by whoever added the check.
+    """
+    return fence_text(f"{c.get('name') or ''}: {c.get('prompt') or ''}", "a check", "check", inline=inline)

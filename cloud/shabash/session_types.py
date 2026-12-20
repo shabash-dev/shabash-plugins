@@ -8,14 +8,30 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Dict, NamedTuple, Optional, Tuple
 
-__all__ = ["Any", "Callable", "Dict", "Optional", "Tuple", "Event", "ChatPlace", "PlaceFn", "StopDecision", "WorkLeft"]
+__all__ = [
+    "Any",
+    "Callable",
+    "Dict",
+    "Optional",
+    "Tuple",
+    "Event",
+    "ChatPlace",
+    "PlaceFn",
+    "StopDecision",
+    "WorkLeft",
+    "ScriptedCommits",
+]
 
 if TYPE_CHECKING:
     from records_thread import HookEvent as Event  # the hook's input, in Claude's shape (agentio.normalize)
     from records_carried import ListFile
     from records_thread import Project
     from kinds import GitLevel
-    from typing import TypedDict
+    from typing import List, TypedDict
+
+    # what a step whose text runs no git commit made (reflog_commits.made): the folder its reflog was read in, and
+    # (full sha, subject, branch) of each commit, oldest first
+    ScriptedCommits = Tuple[str, List[Tuple[str, str, str]]]
 
 
 class ChatPlace(NamedTuple):
@@ -48,7 +64,9 @@ if TYPE_CHECKING:
 class StopDecision(NamedTuple):
     """Hold keep going's answer at a Stop.
 
-    stop_sends.keep_going gives it and stop_sends._send_on reads it.     kind "send": text is what the agent is told to carry on with; "stuck": text is what's left, since the last send
+    stop_sends.keep_going gives it and stop_sends._send_on reads it.
+
+    kind "send": text is what the agent is told to carry on with; "stuck": text is what's left, since the last send
     changed nothing; "end": the turn ends as it would, and text is why, one of a fixed few words (stop_sends._ends)."""
 
     kind: str  # "send", "stuck" or "end"
@@ -58,7 +76,9 @@ class StopDecision(NamedTuple):
 class WorkLeft(NamedTuple):
     """Hold what's left of a chat's work at a Stop, as keep going reads it.
 
-    stop_sends.work_left builds it.     Where any of back, fix, mine and later has something, keep going sends the agent on with one of them."""
+    stop_sends.work_left builds it.
+
+    Where any of back, fix, mine and later has something, keep going sends the agent on with one of them."""
 
     cur: Now | None  # the chat's current task (row_link.current)
     over: bool  # its thread is closed: none of its steps are the agent's now, but the work it filed is

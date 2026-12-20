@@ -1,7 +1,9 @@
-"""Keep going's status: every Stop answer that sends the agent on is one short status, what Shabash
-knows of the chat, in place of separate sends. The sender's own words are its Next, after the sender's tag; around
-them, the chat's goal (the person's first message in it and the issue it's linked to), what's done, what waits on the
-person and the work parked for them to decide on.
+"""Write the short status that keep going sends the agent on with.
+
+Every Stop answer that sends the agent on is one, what Shabash knows of the chat, in place of separate sends.
+
+The sender's own words are its Next, after the sender's tag; around them, the chat's goal (the person's first message
+in it and the issue it's linked to), what's done, what waits on the person and the work parked for them to decide on.
 
     Shabash (P1, how work ships): Next: <the sender's words>
     Goal: "<the person's first message>" · SHA-31 "<issue title>" · project "<project>"
@@ -22,7 +24,8 @@ message, waits for the person (parked), unless every step of it is a bug.
 
 Reads only what Shabash already reads: the chat's own history (its first prompt the person typed), the chat's issue
 log (chatlog, by session ID), the open issues the engine wrote (openissues), the chat's marks and its threads' lists.
-Part of the Stop hook (session_event.py), around each send stop_sends makes."""
+Part of the Stop hook (session_event.py), around each send stop_sends makes.
+"""
 
 from __future__ import annotations
 
@@ -60,8 +63,10 @@ SAID_KEY = "status"
 
 
 def _command(d: dict[str, object]) -> str | None:
-    """A slash command the person typed, as its entry in the transcript has it (`<command-name>/x</command-name>` and
-    its `<command-args>`): the command and its arguments; None for any other entry."""
+    """Return the slash command the person typed, with its arguments, or None for any other entry.
+
+    Its entry in the transcript has it as `<command-name>/x</command-name>` and its `<command-args>`.
+    """
     import asks, base
 
     text = base.ensure_object(d.get("message")).get("content")
@@ -75,7 +80,10 @@ def _command(d: dict[str, object]) -> str | None:
 
 
 def _local_output(d: dict[str, object]) -> bool:
-    """A built-in command's output (/model, /login): the command before it set nothing for the chat to do."""
+    """Whether a transcript entry is the output of one of the agent's built-in commands.
+
+    Such as /model or /login: the command before it set nothing for the chat to do.
+    """
     import base
 
     text = d.get("content") if d.get("type") == "system" else base.ensure_object(d.get("message")).get("content")
@@ -83,11 +91,16 @@ def _local_output(d: dict[str, object]) -> bool:
 
 
 def _claude_first(t: str, until: float) -> str | None:
-    """The first message the person typed in a Claude Code transcript (asks.read_typed_words: an entry Claude Code marks as theirs,
-    its text parts where it has an image, never a hook's text, a task's notice or a command's entry), or the first
-    command they typed with its arguments where that came first (one Claude Code runs itself, whose output follows it,
-    not counted). Read from the top only as far as that, until the time until (time.monotonic); None when it ran out,
-    or the transcript can't be read."""
+    """Return the first message or command the person typed in a Claude Code transcript.
+
+    A message is one asks.read_typed_words takes: an entry Claude Code marks as theirs, its text parts where it
+    has an image, never a hook's text, a task's notice or a command's entry. The first command they typed is
+    given with its arguments where that came first (one Claude Code runs itself, whose output follows it, not
+    counted).
+
+    Read from the top only as far as that, until the time until (time.monotonic); None when it ran out, or the
+    transcript can't be read.
+    """
     import asks, base
 
     chats = reads.at(os.path.dirname(t), "chat-tracking")
@@ -117,10 +130,13 @@ def _claude_first(t: str, until: float) -> str | None:
 
 
 def _codex_first(e: Event, sid: str, until: float) -> str | None:
-    """The first message the person typed in a Codex chat: its session file's first user_message event, else, in a
-    file with none, its first user message (asks.codex_typed_at's rule), read from the top only as far as that
-    message, until the time until. Only the file the event names where Codex's history is ticked
-    (turns.codex_session), named by this chat."""
+    """Return the first message the person typed in a Codex session, or None when it can't be read.
+
+    It's its session file's first user_message event, else, in a file with none, its first user message
+    (asks.codex_typed_at's rule), read from the top only as far as that message, until the time until.
+
+    Only the file the event names where Codex's history is ticked (turns.codex_session), named by this chat.
+    """
     import asks
 
     t = turns.codex_session(e)
@@ -142,14 +158,20 @@ def _codex_first(e: Event, sid: str, until: float) -> str | None:
 
 
 def goal_path(home: str, sid: str) -> str:
-    """Where the chat's goal is kept once found (goal), readable only by the person: it holds their words."""
+    """Return the file that keeps a session's goal once it's found.
+
+    goal writes it, readable only by the person: it holds their words.
+    """
     return os.path.join(home, GOAL, sid)
 
 
 def goal(e: Event, home: str, sid: str) -> str | None:
-    """The person's first message in this chat, cut to levers.STATUS_GOAL_CHARS: kept once found (goal_path), else from
-    Claude Code's transcript or Codex's session file, read from the top as far as it within levers.ASKS_READ_SECONDS
-    (asks.typed_at's time), or from what Cursor's prompt hook kept (turns.typed)."""
+    """Return the person's first message in this session, cut short, or None when it isn't known.
+
+    It's cut to levers.STATUS_GOAL_CHARS: kept once found (goal_path), else from Claude Code's transcript or
+    Codex's session file, read from the top as far as it within levers.ASKS_READ_SECONDS (asks.typed_at's time),
+    or from what Cursor's prompt hook kept (turns.typed).
+    """
     import agentio
 
     try:
@@ -181,15 +203,18 @@ def goal(e: Event, home: str, sid: str) -> str | None:
 
 
 def issue(home: str, repo: object, sid: str) -> str:
-    """The chat's linked issues, each `KEY "title"`, and its project, from the chat's log by session ID (chatlog) and
-    the open issues the engine wrote (openissues), by key; "" for a chat linked to nothing."""
+    """Write out the issues a session is linked to and their project, or nothing when it has none.
+
+    Each issue is `KEY "title"`, from the chat's log by session ID (chatlog) and the open issues the engine wrote
+    (openissues), by key; "" for a chat linked to nothing.
+    """
     import chatlog, note_text, openissues
 
     try:
-        st = chatlog.state(chatlog.read(home, repo, sid))
+        st = chatlog.build_issues(chatlog.read_events(home, repo, sid))
     except OSError:  # a log that can't be read: the chat shows no issue
         return ""
-    known = {i["key"]: i for i in openissues.read(home)} if st["keys"] else {}
+    known = {i["key"]: i for i in openissues.read_open_issues(home)} if st["keys"] else {}
     parts = [
         f'{k} "{note_text.fence(_one_line(known[k]["title"], 80))}"' if k in known and known[k]["title"] else k
         for k in st["keys"]
@@ -204,8 +229,11 @@ def issue(home: str, repo: object, sid: str) -> str:
 
 
 def done(home: str, sid: str, c: ListFile | None) -> list[str]:
-    """What's done in this chat, the latest last, up to levers.STATUS_DONE_MAX: each thread it took up that merged
-    (#<its PR> and its name, its list put away with the PR it shipped in), then the current list's ticked steps."""
+    """List what's done in this session, the latest last.
+
+    It's up to levers.STATUS_DONE_MAX: each thread it took up that merged (#<its PR> and its name, its list put
+    away with the PR it shipped in), then the current list's ticked steps.
+    """
     import chat_marks, listread
 
     out: list[str] = []
@@ -223,8 +251,11 @@ def done(home: str, sid: str, c: ListFile | None) -> list[str]:
 
 
 def all_bugs(tid: str) -> bool:
-    """Whether every step of the thread's list is of kind Bug, as the list says under each step; False for a thread
-    with no list or no steps, and for a step with no kind."""
+    """Whether every step of a task's checklist is a bug.
+
+    The list says each step's kind under it, and Bug is the one that counts; False for a thread with no list or
+    no steps, and for a step with no kind.
+    """
     import listread
 
     c = listread.by_id(tid)
@@ -233,9 +264,13 @@ def all_bugs(tid: str) -> bool:
 
 
 def parked(home: str, sid: str) -> list[tuple[str, str]]:
-    """[(name, thread id)] of the work this chat filed for later that waits for the person: filed in a turn a Stop send
-    started (its latest filing's `sent`: turns.sent_turn), with a step that isn't a bug. Keep going starts none of
-    it; the rest of the filed work starts as before (chat_marks.waiting_here)."""
+    """List the work this session filed for later that waits for the person to decide on.
+
+    Each is (name, thread id): filed in a turn a Stop send started (its latest filing's `sent`: turns.sent_turn),
+    with a step that isn't a bug.
+
+    Keep going starts none of it; the rest of the filed work starts as before (chat_marks.waiting_here).
+    """
     import chat_marks
 
     sent: dict[str, bool] = {}
@@ -254,8 +289,11 @@ def _listed(things: list[str]) -> str:
 
 
 def _capped(things: list[str]) -> tuple[list[str], str]:
-    """The first levers.STATUS_LIST_MAX of things, each cut to levers.STATUS_ITEM_CHARS, and " +N more" for the rest
-    ("" when none is left out): the agent re-reads the status at every step."""
+    """Cut a list to the first few, and say how many more there are.
+
+    It's the first levers.STATUS_LIST_MAX of things, each cut to levers.STATUS_ITEM_CHARS, and " +N more" for the
+    rest ("" when none is left out): the agent re-reads the status at every step.
+    """
     more = len(things) - levers.STATUS_LIST_MAX
     return [_one_line(x, levers.STATUS_ITEM_CHARS) for x in things[: levers.STATUS_LIST_MAX]], (
         f" +{more} more" if more > 0 else ""
@@ -263,8 +301,11 @@ def _capped(things: list[str]) -> tuple[list[str], str]:
 
 
 def _next(said: str) -> str:
-    """The sender's words without the tag it opens with (rulebook.write_rule_tag, or "Shabash: ") and without a
-    "Next: " of its own: the status puts both back once."""
+    """Return the sender's words without the tag and label that the status puts back.
+
+    The tag is the one they open with (rulebook.write_rule_tag, or "Shabash: "), and the label a "Next: " of
+    their own: the status puts both back once.
+    """
     import rulebook
 
     rule = getattr(said, "rule", None)
@@ -277,17 +318,22 @@ def _next(said: str) -> str:
 
 
 def first_path(home: str, sid: str) -> str:
-    """Kept at the chat's first status: a status after it with no SAID_KEY mark follows a compaction (recap)."""
+    """Return the file that says a session has had its first status.
+
+    It's kept at that status: a status after it with no SAID_KEY mark follows a compaction (recap).
+    """
     return os.path.join(home, GOAL, sid + ".status")
 
 
 def recap(home: str, sid: str) -> tuple[bool, list[str]]:
-    """(whether this status follows a compaction of the chat, the GIVEN marks before it). The chat's first status
-    isn't one: its history is all there."""
+    """Say whether this status follows a compaction of the session, with the marks given before it.
+
+    Gives (whether it does, the GIVEN marks). The chat's first status doesn't: its history is all there.
+    """
     import fixcheck, standing_rules
 
     marks = fixcheck.marks(home, standing_rules.GIVEN, sid)
-    if own.exists(first_path(home, sid)):
+    if own.is_path_there(first_path(home, sid)):
         return SAID_KEY not in marks, marks
     try:
         os.makedirs(os.path.dirname(first_path(home, sid)), mode=0o700, exist_ok=True)
@@ -306,9 +352,13 @@ def _key(words: str) -> str:
 
 
 def status(e: Event, home: str, sid: str, said: Said) -> Said:
-    """Build the status the agent is sent on with, and mark each standing rule in it as given to this chat
-    (fixcheck.once), so a second call leaves those lines out. It's said as its sender's rule (said's own), Next
-    being said's words; each other line only when it says what the chat doesn't (the module's docstring)."""
+    """Build the status the agent is sent on with, and mark what it says as given to this session.
+
+    Each standing rule in it is marked too (fixcheck.once), so a second call leaves those lines out.
+
+    It's said as its sender's rule (said's own), Next being said's words; each other line only when it says what the
+    chat doesn't (the module's docstring).
+    """
     import chat_place, fixcheck, listprogress, row_link, standing_rules
 
     cur = row_link.current(sid, e.get("cwd"), home) if sid else None

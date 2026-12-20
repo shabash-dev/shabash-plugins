@@ -1,9 +1,13 @@
-"""What GitHub says about a pull request's checks, read into one word, and the checks that failed by name. The engine
-reads it through gitstate (rows, the pilot report); the Stop hook reads it from its plugin copy (mac/build.sh) to see
-whether the PR on Claude's branch is failing, by the same rules as the row. A thread's record reads a CI check's job
-from it too (pr_heads), so its plugin copies are the hooks' and the receipt's."""
+"""What GitHub says about a pull request's checks, read into one word, and the failed ones by name.
+
+The engine reads it through gitstate (rows, the pilot report); the Stop hook reads it from its plugin copy
+(mac/build.sh) to see whether the PR on Claude's branch is failing, by the same rules as the row. A thread's
+record reads a CI check's job from it too (pr_heads), so its plugin copies are the hooks' and the receipt's.
+"""
 
 from __future__ import annotations
+import os
+import own
 
 TYPE_CHECKING = False  # the hints below are for a type checker: the Stop hook never loads typing
 if TYPE_CHECKING:
@@ -21,7 +25,7 @@ def is_gh_pr(x: object) -> TypeGuard[GhPR]:
 PENDING = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", ""})
 
 
-def latest(rollup: Iterable[GhCheck] | None) -> list[GhCheck]:
+def keep_latest_runs(rollup: Iterable[GhCheck] | None) -> list[GhCheck]:
     """Each check's latest run only: a cancelled run that was re-run and passed isn't a failure any more."""
     by = {}  # type: dict[tuple[object, ...], tuple[str, GhCheck]]
     for c in rollup or []:
@@ -33,11 +37,15 @@ def latest(rollup: Iterable[GhCheck] | None) -> list[GhCheck]:
 
 
 def ci_state(rollup: Iterable[GhCheck] | None) -> str:
-    """One word for a PR's or run's checks: passing, failing, running, waiting (a required check never reported),
-    or none. Passing only when every check passed, was skipped or ended neutral (GitHub counts a neutral result as
-    passing for a required check): a state we don't know, a check that finished with no result included, is never
-    read as passing."""
-    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in latest(rollup)]
+    """Sum up the checks of a PR or a run in one word.
+
+    It's passing, failing, running, waiting (a required check never reported), none, or unknown. Passing only when
+    every check passed, was skipped or ended neutral (GitHub counts a neutral result as passing for a required
+    check): a state we don't know, a check that finished with no result included, is never read as passing.
+    """
+    states = [
+        (c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in keep_latest_runs(rollup)
+    ]
     if not states:
         return "none"
     if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
@@ -52,17 +60,20 @@ def ci_state(rollup: Iterable[GhCheck] | None) -> str:
 
 
 def still_running(rollup: Iterable[GhCheck] | None) -> bool:
-    """Whether any check's latest run hasn't finished (queued, in progress, waiting), whatever the others say: a
-    failure already in doesn't make the rest final."""
+    """Whether any check's latest run hasn't finished, whatever the others say.
+
+    That's queued, in progress or waiting: a failure already in doesn't make the rest final.
+    """
     return any(
-        (c.get("conclusion") or c.get("state") or c.get("status") or "").upper() in PENDING for c in latest(rollup)
+        (c.get("conclusion") or c.get("state") or c.get("status") or "").upper() in PENDING
+        for c in keep_latest_runs(rollup)
     )
 
 
-def failing(rollup: Iterable[GhCheck] | None) -> list[CheckFailed]:
+def list_failed_checks(rollup: Iterable[GhCheck] | None) -> list[CheckFailed]:
     """The checks that failed, by name, with their links: 'circleci: e2e', 'Vercel', 'CI / typecheck'."""
     out: list[CheckFailed] = []
-    for c in latest(rollup):
+    for c in keep_latest_runs(rollup):
         st = (c.get("conclusion") or c.get("state") or "").upper()
         if st in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"):
             name = c.get("name") or c.get("context") or "a check"
@@ -78,11 +89,14 @@ def failing(rollup: Iterable[GhCheck] | None) -> list[CheckFailed]:
     return out
 
 
-def jobs(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
-    """Each job a commit's checks report, by the name GitHub reports it under (a check run's `name`, a status's
-    `context`), with its ci_state word: a name two workflows share is one job, failing when either fails."""
+def read_job_states(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
+    """Return the state of each job a commit's checks report, by the job's name.
+
+    The name is the one GitHub reports it under (a check run's `name`, a status's `context`), and the state its
+    ci_state word. A name two workflows share is one job, failing when either fails.
+    """
     by = {}  # type: dict[str, list[GhCheck]]
-    for c in latest(rollup):
+    for c in keep_latest_runs(rollup):
         name = c.get("name") or c.get("context")
         if name:
             by.setdefault(str(name), []).append(c)
@@ -90,10 +104,14 @@ def jobs(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
 
 
 def job_links(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
-    """Each job's page on GitHub (a check run's detailsUrl, a status's targetUrl), by the name jobs reports it under:
-    only a job whose latest runs give one address, so a name two workflows share with two pages links to neither."""
+    """Return the address of each job's page on GitHub, by the job's name.
+
+    It's a check run's detailsUrl or a status's targetUrl, by the name read_job_states reports it under. Only a
+    job whose latest runs give one address is there, so a name two workflows share with two pages links to
+    neither.
+    """
     by = {}  # type: dict[str, set[str]]
-    for c in latest(rollup):
+    for c in keep_latest_runs(rollup):
         name, url = c.get("name") or c.get("context"), c.get("detailsUrl") or c.get("targetUrl")
         if name:
             by.setdefault(str(name), set()).update([str(url)] if url else [])
@@ -101,15 +119,19 @@ def job_links(rollup: Iterable[GhCheck] | None) -> dict[str, str]:
 
 
 def pr_heads(home: str) -> Callable[[str], Optional[tuple[str, dict[str, str], dict[str, str]]]]:
-    """A reader of an open PR's head commit, its jobs (jobs) and their pages (job_links), by the PR's address, from
-    GitHub's last answers as the app keeps them (github.json in the data folder, ghwatch.answer's: nothing is asked
-    anew), read again only when the file changes. Where two answers hold the PR (two checkouts of one repo), the one
-    GitHub gave later, which saw its newer head. None for a PR no answer holds open, or whose head reports no job."""
+    """Return a function that looks up an open PR's latest commit, its jobs and their pages.
+
+    It takes the PR's address and gives its head commit, its jobs (read_job_states) and their pages (job_links),
+    from GitHub's last answers as the app keeps them (github.json in the data folder, ghwatch.read_your_prs's:
+    nothing is asked anew), read again only when the file changes. Where two answers hold the PR (two checkouts of
+    one repo), the one GitHub gave later, which saw its newer head. None for a PR no answer holds open, or whose
+    head reports no job.
+    """
 
     def read(url: str) -> Optional[tuple[str, dict[str, str], dict[str, str]]]:
         pr = _open_prs(home).get(url)
         head = pr.get("headRefOid") if pr else None
-        got = jobs(pr.get("statusCheckRollup")) if pr and isinstance(head, str) and head else None
+        got = read_job_states(pr.get("statusCheckRollup")) if pr and isinstance(head, str) and head else None
         return (str(head), got, job_links(pr.get("statusCheckRollup") if pr else None)) if got else None
 
     return read
@@ -120,12 +142,15 @@ _OPEN: list[tuple[tuple[str, int, int], dict[str, GhPR]]] = []
 
 
 def _open_prs(home: str) -> dict[str, GhPR]:
-    """{address: the open PR GitHub answered last}, from github.json as it is now (pr_heads)."""
-    import os, own
+    """Return every open PR in GitHub's last answers, by its address.
+
+    Where two answers hold one, it's the one GitHub gave last. They're read from github.json as it is now
+    (pr_heads).
+    """
 
     p = os.path.join(home, "github.json")
     try:
-        st = own.stat(p)
+        st = own.read_stat(p)
     except OSError:  # none kept yet: no PR read
         return {}
     at = (p, st.st_mtime_ns, st.st_size)

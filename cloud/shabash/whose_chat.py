@@ -17,8 +17,10 @@ if TYPE_CHECKING:
 
 
 def ours(e: Mapping[str, object]) -> bool:
-    """Whether Shabash is in this event's chat (_ours). Until that's yes, a failure is written down without its words
-    (agentio.trace)."""
+    """Whether Shabash is in the session this event is from.
+
+    _ours decides. Until that's yes, a failure is written down without its words (agentio.trace).
+    """
     agentio.OUTSIDE[:] = [True]
     _COPIES.clear()  # each event asks afresh: the helper outlives many, and a copy is made or removed between two
     yes = _ours(e)
@@ -28,7 +30,7 @@ def ours(e: Mapping[str, object]) -> bool:
 
 
 def _ours(e: Mapping[str, object]) -> bool:
-    """Any one of these, the ones that look at least first:
+    """Whether any one sign says the session is Shabash's, the signs that look at least tried first.
 
     it's a cloud or server chat     cloudinbox hands on only the ones it placed in a ticked repo
     its folder is ticked            by name: the folder itself is never looked at
@@ -36,7 +38,8 @@ def _ours(e: Mapping[str, object]) -> bool:
     Shabash opened it               by its session ID, or the mark its first prompt carries (openedchats)
     its folder is a work copy       of a ticked repo, wherever the copy is (copy_of)
 
-    Its folders are the one the event is in and every one its window has open (Cursor's workspace_roots)."""
+    Its folders are the one the event is in and every one its window has open (Cursor's workspace_roots).
+    """
     if e.get("cloud") is True:
         return True
     open_in, sid = e.get("workspace_roots"), agentio.session_id(e)
@@ -44,7 +47,7 @@ def _ours(e: Mapping[str, object]) -> bool:
     if _ticked(folders):
         return True
     return (
-        chatfolders.still_kept(flags.home(), sid, flags.allowed_folders())
+        chatfolders.still_kept(flags.find_data_home(), sid, flags.allowed_folders())
         or _opened(sid, e.get("prompt"))
         or _first_copy(folders) is not None
     )
@@ -67,17 +70,21 @@ def _first_copy(folders: list[str]) -> str | None:
 def _opened(sid: str, prompt: object) -> bool:
     import openedchats
 
-    return openedchats.is_ours(sid) or openedchats.sent(prompt)
+    return openedchats.is_ours(sid) or openedchats.is_marked_prompt(prompt)
 
 
 def takes(folder: str | None, why: str) -> bool:
-    """Whether a git step run in folder is one of a ticked repo's, so its blocks hold it: the folder is ticked, or it's in
-    a work copy of a ticked repo, wherever the copy is. Recorded as flags.ticked is."""
-    if not folder or flags.ticked(folder, why):
+    """Whether a git step run in a folder belongs to a ticked repo, so that repo's blocks hold it.
+
+    It does when the folder is ticked, or it's in a work copy of a ticked repo, wherever the copy is.
+
+    Recorded as flags.is_folder_ticked is.
+    """
+    if not folder or flags.is_folder_ticked(folder, why):
         return bool(folder)
     if not copy_of(folder):
         return False
-    reads.gate(folder, why)
+    reads.record_gate(folder, why)
     return True
 
 
@@ -86,24 +93,26 @@ _COPIES: dict[tuple[str, str], list[tuple[str, str]]] = {}
 
 
 def copy_of(folder: str) -> str | None:
-    """The ticked repo folder is in a work copy of, when the copy is outside the folders the person ticked
-    (chatfolders.copies): among the ticked folders and the repos in them that the app's last build knew. Looked up
-    once an event."""
-    home = flags.home()
+    """Return the ticked repo that a folder is in a worktree of, or None when it's in none.
+
+    It's for a copy outside the folders the person ticked (chatfolders.list_worktrees): among the ticked folders
+    and the repos in them that the app's last build knew. Looked up once an event.
+    """
+    home = flags.find_data_home()
     allowed = flags.allowed_folders()
     key = home, repr(allowed)
     if key not in _COPIES:
         _COPIES[key] = _copies(home, allowed)
     here = os.path.realpath(folder)
-    return next((repo for copy, repo in _COPIES[key] if flags.within(here, copy)), None)
+    return next((repo for copy, repo in _COPIES[key] if flags.is_within(here, copy)), None)
 
 
 def _copies(home: str, allowed: list[object]) -> list[tuple[str, str]]:
-    import chat_place
+    import lastbuild
 
     try:
-        known = [x for p in chat_place.data_projects(home) for x in p.get("paths") or []]
+        known = [x for p in lastbuild.data_projects(home) for x in p.get("paths") or []]
     except (OSError, ValueError):  # no data.json yet, or mid-write
         known = []
-    known += [r["path"] for r in chat_place.places_repos(home)]
-    return list(chatfolders.copies(known, "chat-tracking", allowed))
+    known += [r["path"] for r in lastbuild.places_repos(home)]
+    return list(chatfolders.list_worktrees(known, "chat-tracking", allowed))

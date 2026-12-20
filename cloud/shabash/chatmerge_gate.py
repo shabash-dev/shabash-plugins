@@ -1,28 +1,31 @@
-"""When a chat's own branch may go into the default branch, one rule for both who merge it: the hooks' gate on Claude's
-`gh pr merge` (plugin/hooks/mergestage.py) and the Merge Shabash offers on its row (review.hold_sessions). Every thread of the chat finished
-and its PR merged into the branch (or its commits carried in by another merged PR), none the person closed waited for,
-no PR into the branch still open, and the branch has every commit of the default but what it took in the last
-levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours. No tests of its own are asked for: a chat's branch has none, its
+"""Decide when a session's own branch may go into the default branch.
+
+It's one rule for both who merge it: the hooks' gate on Claude's `gh pr merge` (plugin/hooks/mergestage.py) and the
+Merge Shabash offers on its row (review.hold_sessions). Every thread of the chat is finished and its PR merged into
+the branch (or its commits carried in by another merged PR, or it has nothing to bring in), none the person closed is
+waited for, no PR into the branch is still open, and the branch has every commit of the default but what it took in
+the last levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours. No tests of its own are asked for: a chat's branch has none, its
 threads were each tested before they merged in.
 
   held(run, named, head, default, rec, company, home, pr)  why it waits, as (short reason, the sentence), or None
-  closed(home, tid)                                         whether the person closed thread tid
-  parked(home, tid)                                         whether the person parked thread tid, in the chat holding it
+  is_thread_closed(home, tid)                               whether the person closed thread tid
+  is_thread_parked(home, tid)                               whether the person parked thread tid, in the chat holding it
   parked_of(home, tids)                                     which of tids the person parked, read in one pass
 
 run(argv) asks GitHub through gh with argv and answers (its output, "") or (None, why it couldn't be read): each
 caller's own way of running gh (the hook's within its time limit).
 
-Standalone (the standard library, checklist, prmarks, threadid and own), so the hooks carry a copy (plugin/hooks/chatmerge_gate.py,
-made by mac/build.sh)."""
+It imports only the standard library and modules the hooks carry too, so the hooks carry a copy
+(plugin/hooks/chatmerge_gate.py, made by mac/build.sh).
+"""
 
 from __future__ import annotations
 
-import json, os, threading
+import json, os, subprocess, threading, time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 
-import base, kinds, levers, own, prmarks, threadid, threadstore
+import base, kinds, levers, own, prmarks, programpaths, programruns, threadid, threadstore
 from base import json_records, tests_way  # each JSONL line's record; how Claude is told to run tests
 
 TYPE_CHECKING = False
@@ -34,6 +37,7 @@ if TYPE_CHECKING:
     Run = Callable[[list[str]], tuple["str | None", str]]
     TipsRead = Future[tuple["set[str] | None", "dict[str, str | None]", str]]  # _landed's answer, read beside the PRs
 
+NO_DEFAULT = "git doesn't name the default branch"  # held's short reason until git names it (review.session_held)
 UNREAD = "Shabash couldn't read the chat's PRs"  # held's short reason when GitHub couldn't be read: nothing decided
 
 CHAT_DECISIONS = (
@@ -47,9 +51,12 @@ CHAT_DECISIONS = (
 PRS_PER_TIP = 20
 
 
-def kind(base: str, head: str, default: str | None, chat_branches: set[str]) -> str:
-    """Which merge this is (mergestage.py's table; a Merge press's job asks it too: srv_job_asked.merges_of), from the PR's base and head branches; "unknown" when the base isn't a
-    chat's branch and the default branch isn't known."""
+def classify_merge(base: str, head: str, default: str | None, chat_branches: set[str]) -> str:
+    """Say which kind of merge a PR is, from its base and head branches.
+
+    The kinds are mergestage.py's table; a Merge press's job asks it too (srv_job_asked.merges_of). "unknown" when the
+    base isn't a chat's branch and the default branch isn't known.
+    """
     if base in chat_branches:
         return "thread"
     if not default:
@@ -60,10 +67,14 @@ def kind(base: str, head: str, default: str | None, chat_branches: set[str]) -> 
 
 
 def _query(n: int) -> str:
-    """The one GraphQL read: for each of n thread branches ($b0...), by its ref (refs/heads/<name>), its tip commit and
-    the PRs GitHub links that commit to, with each one's state and base; the ref null when the branch is gone from
-    GitHub. Asked of each tip, never of every merged PR's commits: those can number thousands, past the hook's
-    seconds, and a page of the newest misses any PR older than it."""
+    """Write the one GitHub query that reads several task branches' tips and the PRs each tip is in.
+
+    It's GraphQL: for each of n thread branches ($b0...), by its ref (refs/heads/<name>), its tip commit and the PRs
+    GitHub links that commit to, with each one's state and base; the ref null when the branch is gone from GitHub.
+
+    Asked of each tip, never of every merged PR's commits: those can number thousands, past the hook's seconds, and a
+    page of the newest misses any PR older than it.
+    """
     refs = "".join(
         f"b{i}:ref(qualifiedName:$b{i}){{target{{oid ...on Commit{{associatedPullRequests(first:{PRS_PER_TIP})"
         "{nodes{state baseRefName}}}}}"
@@ -76,12 +87,18 @@ def _query(n: int) -> str:
 def _landed(
     run: Run, head: str, default: str, branches: list[str]
 ) -> tuple[set[str] | None, dict[str, str | None], str]:
-    """(the branches' tip commits a merged PR into head brought, or into default: once a commit is on the default
-    branch GitHub links it only to the PR that brought it there, a chat's earlier PR into it, which this gate held
-    until its threads were in, as a chat's branch can go into the default branch more than once; each branch's tip
-    commit or None when it's gone; "") in one read, however many branches: every read of the merge gate shares one
-    hook's few seconds (mergegate.GH_SECONDS), which one call per thread would run past. Else (None, {}, why GitHub
-    couldn't be read)."""
+    """Read which task branches' tip commits a merged PR brought into the session's branch or the default.
+
+    It gives (those tip commits; each branch's tip commit, or None when it's gone; ""), or (None, {}, why GitHub
+    couldn't be read).
+
+    A PR into default counts as well as one into head: once a commit is on the default branch GitHub links it only to
+    the PR that brought it there, a chat's earlier PR into it, which this gate held until its threads were in, as a
+    chat's branch can go into the default branch more than once.
+
+    It's one read, however many branches: every read of the merge gate shares one hook's few seconds
+    (mergegate.GH_SECONDS), which one call per thread would run past.
+    """
     if not branches:
         return set(), {}, ""
     argv = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"]
@@ -109,24 +126,31 @@ def _landed(
 
 
 def open_threads(rec: ChatBranch, home: str) -> list[str]:
-    """The chat's threads, leaving out a thread the person closed or parked (held says why)."""
+    """List a session's tasks, leaving out those the person closed or parked.
+
+    held says why.
+    """
     threads = rec.get("threads") or []
     away = parked_of(home, threads)
-    return [t for t in threads if not closed(home, t) and (threadid.resolve(t) or t) not in away]
+    return [t for t in threads if not is_thread_closed(home, t) and (threadid.resolve_any_id(t) or t) not in away]
 
 
 def threads_left(threads: list[str]) -> list[str]:
-    """Of these threads, the ones not finished yet, by their lists on this Mac: no GitHub. held's first test, and the
-    merged note's (chat_branch.into_main)."""
-    import listprogress, listread
+    """List which of these tasks aren't finished yet, by their checklists on this Mac.
 
-    return [t for t in threads if not listprogress.ready(listread.by_id(t))]
+    No GitHub. held's first test, and the merged note's (chat_branch.into_main).
+    """
+    import listprogress, listread  # lazy: start-up
+
+    return [t for t in threads if not listprogress.is_work_finished(listread.by_id(t))]
 
 
 def still_open(threads: list[str]) -> str:
-    """What's open on each of these threads' lists (listprogress.left_said), its first three, so Claude finishes those
-    rather than guessing which step holds the merge."""
-    import listprogress, listread
+    """Say what's still open on each of these tasks' checklists, the first three steps of each.
+
+    It's in listprogress.left_said's words, so Claude finishes those rather than guessing which step holds the merge.
+    """
+    import listprogress, listread  # lazy: start-up
 
     def one(t: str) -> str:
         c = listread.by_id(t)
@@ -136,8 +160,11 @@ def still_open(threads: list[str]) -> str:
 
 
 def at_once(run: Run, asks: Mapping[str, list[str]]) -> dict[str, tuple[str | None, str]]:
-    """Each of asks' reads run at the same time, each in its own thread, answered by its name: the hook waits for the
-    slowest, not their sum, so the reads together meet the hook's one deadline (mergegate.GH_SECONDS)."""
+    """Run several reads at the same time and return each one's answer by its name.
+
+    Each of asks' reads runs in its own thread: the hook waits for the slowest, not their sum, so the reads together
+    meet the hook's one deadline (mergegate.GH_SECONDS).
+    """
     said: dict[str, tuple[str | None, str]] = {}
     reads_ = [threading.Thread(target=lambda n=n, a=a: said.__setitem__(n, run(a))) for n, a in asks.items()]
     for th in reads_:
@@ -148,7 +175,10 @@ def at_once(run: Run, asks: Mapping[str, list[str]]) -> dict[str, tuple[str | No
 
 
 def hours_since(at: str) -> float:
-    """Hours from GitHub's time at (ISO 8601, as `2026-11-21T18:02:11Z`) to now."""
+    """Return how many hours have passed since a time GitHub gave.
+
+    The time is ISO 8601, as `2026-11-21T18:02:11Z`.
+    """
     return (datetime.now(timezone.utc) - base.parse_iso(at)).total_seconds() / 3600
 
 
@@ -165,16 +195,22 @@ def held(
     deadline: float | None = None,
     why: str = "chat-tracking",
 ) -> tuple[str, str] | None:
-    """A chat's branch into the default branch: every thread finished and its PR merged into the branch (or its
-    branch's commits carried in by another merged PR, _carried, or every commit of its already on the default branch,
-    _on_default, read with git in folder, the caller's checkout of the repo, before deadline (time.monotonic()), for
-    the caller's read reason why), no PR into it still open, and the branch has every
-    commit of the default but those it took since it moved past their merge base, at most
-    levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours ago (read at once from GitHub). A thread the person closed or parked isn't waited for: closing it
-    says it won't come into the branch, and parking it files it for later, under Not started. Nor is the thread
-    this PR (pr: {number, body} as gh lists it, when the caller has it) is the work of: its job is this merge, so it
-    finishes with it."""
-    import listindex
+    """Return why a session's branch can't go into the default branch yet, or None when it can.
+
+    Why is (short reason, the sentence). The branch can go in once:
+    - every thread is finished and its PR merged into the branch; or its branch's commits were carried in by another
+      merged PR (_landed); or every commit of its is already on the default branch (_on_default, read with git in folder,
+      the caller's checkout of the repo, before deadline (time.monotonic()), for the caller's read reason why); or it has
+      nothing to bring in (_not_brought_in);
+    - no PR into it is still open;
+    - it has every commit of the default but those the default took since it moved past their merge base, at most
+      levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours ago (read at once from GitHub).
+
+    A thread the person closed or parked isn't waited for: closing it says it won't come into the branch, and parking
+    it files it for later, under Not started. Nor is the thread this PR (pr: {number, body} as gh lists it, when the
+    caller has it) is the work of: its job is this merge, so it finishes with it.
+    """
+    import listindex  # lazy: start-up
 
     landing = prmarks.of_pr(company, pr, home) if pr else None
     threads = [t for t in open_threads(rec, home) if t != landing]
@@ -189,7 +225,7 @@ def held(
     # (mergegate.GH_SECONDS), which a third round in a row of about a second each would pass. The answer is used
     # only for the threads the merged PRs don't account for.
     branches = listindex.threads_of_branches(company)
-    owners = {b: threadid.resolve(o) for b, o in branches.items()}  # each branch's thread, resolved once
+    owners = {b: threadid.resolve_any_id(o) for b, o in branches.items()}  # each branch's thread, resolved once
     mine = {t: [b for b, o in owners.items() if o == t] for t in threads}
     pool = ThreadPoolExecutor(1)  # its result() raises what the read raised; shutdown waits for it on every return
     tips_read = pool.submit(_landed, run, head, default, [b for t in threads for b in mine[t]])
@@ -337,30 +373,35 @@ def _held_after(
 
 
 class Local:
-    """git in the caller's checkout of the repo (folder), for its read reason (why: the hook's chat-tracking, the
-    app's review), each call within what's left before deadline (time.monotonic(); none: 2 seconds a call)."""
+    """Git in the caller's checkout of a repo, with each call held to the time left.
+
+    folder is the checkout, and why its read reason (the hook's chat-tracking, the app's review). Each call runs
+    within what's left before deadline (time.monotonic(); none: 2 seconds a call), and never longer than 2 seconds.
+    """
 
     def __init__(self, folder: str | None, deadline: float | None, why: str) -> None:
         self.folder, self.deadline, self.why = folder, deadline, why
 
     def git(self, *a: str) -> str | None:
         """git's output, or None when it failed, ran out of time or there was none left: it can't say."""
-        import subprocess, time
-
-        import flags, reads
 
         left = 2.0 if self.deadline is None else min(2.0, self.deadline - time.monotonic())
         if not self.folder or left < 0.2:
             return None
         try:
-            r = reads.run_captured([flags.program("git"), "-C", self.folder, *a], self.why, timeout=left)
+            r = programruns.run_captured(
+                [programpaths.require_program("git"), "-C", self.folder, *a], self.why, timeout=left
+            )
         except (OSError, subprocess.TimeoutExpired):  # no git, or too slow: it can't say, and the hold stands
             return None
         return r.stdout if r.returncode == 0 else None
 
 
 def _stamps(home: str) -> list[dict[str, object]]:
-    """Every commit stamp in commit-marks.jsonl, in order ([] with none yet)."""
+    """List every commit stamp the hooks have written, oldest first.
+
+    They're read from commit-marks.jsonl, [] with none yet.
+    """
     try:
         with own.open_text(os.path.join(home, "commit-marks.jsonl")) as fh:
             return list(json_records(fh))  # a line cut off mid-write holds no stamp; the whole ones do
@@ -371,17 +412,21 @@ def _stamps(home: str) -> list[dict[str, object]]:
 def _on_default(
     local: Local, default: str, marks: list[dict[str, object]], company: str, tid: str, branches: list[str]
 ) -> bool:
-    """Whether everything thread tid made in this repo is on origin/<default> as git in the caller's checkout has it:
-    each commit stamped for it here (commit-marks.jsonl, its repo this company or, from a build before repos were kept,
-    none; a rebase's copy in place of what it replaced) and each branch of its on this Mac (branches: what the person
-    or an agent without Shabash's hooks committed there is never stamped). On it means as itself, or as a commit there
-    with the same change (git's --cherry-pick, as a cherry-pick leaves it). False with no commit stamped, or a git that
-    can't say: the hold stands as it would without this."""
+    """Whether everything a task made in this repo is already on the default branch.
+
+    It goes by origin/<default> as git in the caller's checkout has it. What thread tid made is each commit stamped
+    for it here (commit-marks.jsonl, its repo this company or, from a build before repos were kept, none; a rebase's
+    copy in place of what it replaced) and each branch of its on this Mac (branches: what the person or an agent
+    without Shabash's hooks committed there is never stamped).
+
+    On it means as itself, or as a commit there with the same change (git's --cherry-pick, as a cherry-pick leaves
+    it). False with no commit stamped, or a git that can't say: the hold stands as it would without this.
+    """
     replaced = {m["copy_of"] for m in marks if isinstance(m.get("copy_of"), str)}  # a rebase's copy stands in for it
     heads = [
         str(m["sha"])
         for m in marks
-        if threadid.resolve(m.get("id")) == tid
+        if threadid.resolve_any_id(m.get("id")) == tid
         and m.get("sha")
         and m.get("sha") not in replaced
         and m.get("repo") in (None, company)
@@ -405,26 +450,33 @@ def _on_default(
     return True
 
 
-def parked(home: str, tid: str) -> bool:
-    """Whether the person parked the thread tid: of every mark naming it, by its ID, in every chat the hooks' store
-    says took it up or filed it (threadstore's sessions), the latest says parked, as a park writes it
-    (parks.park_later). Named again, or started from Not started in any chat, a later mark says nothing of
-    the park, the comparison Not started makes (backlog.filed_items). A parked thread never holds its chat's branch
-    from the default branch."""
-    tid = threadid.resolve(tid) or tid
+def is_thread_parked(home: str, tid: str) -> bool:
+    """Whether the person parked a task and nothing has taken it up since.
+
+    Of every mark naming thread tid, by its ID, in every chat the hooks' store says took it up or filed it
+    (threadstore's sessions), the latest says parked, as a park writes it (parks.park_later).
+
+    Named again, or started from Not started in any chat, a later mark says nothing of the park, the comparison Not
+    started makes (backlog.filed_items). A parked thread never holds its chat's branch from the default branch.
+    """
+    tid = threadid.resolve_any_id(tid) or tid
     return tid in parked_of(home, [tid])
 
 
 def parked_of(home: str, tids: list[str]) -> set[str]:
-    """Which of the threads tids (as resolved) the person parked, as parked says, read in one pass: the store and each
-    chat's marks once, and each ID resolved once, however many threads: asked one thread at a time, a chat of many
-    threads resolves IDs (each a look at a file) in proportion to threads times marks, past the merge hook's
-    deadline."""
-    want = {threadid.resolve(t) or t for t in tids}
+    """Return which of these tasks the person parked, read in one pass.
+
+    The threads are tids, given back as resolved IDs, each parked as is_thread_parked says. The store and each chat's
+    marks are read once, and each ID resolved once, however many threads:
+
+    Asked one thread at a time, a chat of many threads resolves IDs (each a look at a file) in proportion to threads
+    times marks, past the merge hook's deadline.
+    """
+    want = {threadid.resolve_any_id(t) or t for t in tids}
     # each chat's wanted threads it took up or filed: only those of its marks count, as parked reads them
     named_by = {
-        sid: want & {threadid.resolve(x) for x in (c.get("threads") or []) + (c.get("filed") or [])}
-        for sid, c in threadstore.read(home)["sessions"].items()
+        sid: want & {threadid.resolve_any_id(x) for x in (c.get("threads") or []) + (c.get("filed") or [])}
+        for sid, c in threadstore.read_store(home)["sessions"].items()
     }
     last: dict[str, tuple[int, bool]] = {}  # each thread's latest mark naming it: (when, whether it parked)
     for sid, its in named_by.items():
@@ -433,7 +485,7 @@ def parked_of(home: str, tids: list[str]) -> set[str]:
         try:
             with own.open_text(os.path.join(home, "marks", sid + ".jsonl")) as fh:
                 for m in json_records(fh):  # a line cut off mid-write holds no mark; the whole ones do
-                    t, named = m.get("t"), threadid.resolve(m.get("id"))
+                    t, named = m.get("t"), threadid.resolve_any_id(m.get("id"))
                     if named in its and isinstance(t, int):
                         if named not in last or t >= last[named][0]:
                             last[named] = (t, bool(m.get("parked")))
@@ -442,10 +494,14 @@ def parked_of(home: str, tids: list[str]) -> set[str]:
     return {t for t, (_, p) in last.items() if p}
 
 
-def closed(home: str, tid: str) -> bool:
-    """Whether the person closed the thread tid: its row dropped, as a chat's close hands it to the app (still waiting
-    in CHAT_DECISIONS) or as the app decided it (decisions.json), and the thread not opened again since. A close asked
-    this turn and not yet handed over isn't here: pending_closes has it, for its own chat."""
+def is_thread_closed(home: str, tid: str) -> bool:
+    """Whether the person closed a task and hasn't opened it again since.
+
+    Thread tid's row was dropped, as a chat's close hands it to the app (still waiting in CHAT_DECISIONS) or as the
+    app decided it (decisions.json).
+
+    A close asked this turn and not yet handed over isn't here: pending_closes has it, for its own chat.
+    """
     key = f"|thread:{tid}"
     if any(k.endswith(key) for k, _ in _handed(home)):
         return True
@@ -454,12 +510,19 @@ def closed(home: str, tid: str) -> bool:
 
 
 def let_go(home: str, since: Mapping[str, float]) -> set[str]:
-    """Which of these threads, waiting to start or be carried on, the person closed (its row, its item in Not started,
-    or the thread itself) or started from Not started, unless it was opened again since. since: {thread id: when it last
-    got new work, in seconds}, its filing or what its caller counts; a close from before that is over. A close a chat
-    handed over and the app hasn't taken yet goes by the same times. Only for offering work: a thread let go in Not
-    started and taken up by a chat all the same is under way, so the merge gate, which reads closed, still waits for it.
-    Not started goes by the same rule (web/app/notstarted.js, letGo)."""
+    """Return which of these waiting tasks the person closed or started, and hasn't opened again since.
+
+    They wait to start or be carried on. Closed means its row, its item in Not started, or the thread itself; started
+    means from Not started.
+
+    since is {thread id: when it last got new work, in seconds}, its filing or what its caller counts; a close from
+    before that is over. A close a chat handed over and the app hasn't taken yet goes by the same times.
+
+    It's only for offering work: a thread let go in Not started and taken up by a chat all the same is under way, so
+    the merge gate, which reads is_thread_closed, still waits for it.
+
+    Not started goes by the same rule (web/app/notstarted.js, letGo).
+    """
     work, threads = _decided(home)
     rows: dict[str, list[object]] = {}  # thread:<id> or not-started:thread:<id> -> its decisions, one a company
     for k, v in (*work.items(), *_handed(home)):
@@ -478,14 +541,18 @@ def let_go(home: str, since: Mapping[str, float]) -> set[str]:
 _COMMITTED: tuple[tuple[str, int, int], dict[str, float]] | None = None
 
 
-def committed(home: str) -> dict[str, float]:
-    """{thread id: when its newest commit was made, in seconds}, by the hook's stamps on any branch, as
-    marks.thread_commits reads them: a commit's time is its first stamp's, and its last stamp says whose it is, so one
-    stamped again, claimed later, given to another thread or taken back is no new work of the thread's. Nor is a
-    rebase's copy. Read again only when the file changes: a folder of repos asks once for each."""
+def read_commit_times(home: str) -> dict[str, float]:
+    """Return when each task's newest commit was made, by the stamps the hooks wrote.
+
+    It's {thread id: seconds}, for commits on any branch, as marks.thread_commits reads them:
+
+    A commit's time is its first stamp's, and its last stamp says whose it is, so one stamped again, claimed later,
+    given to another thread or taken back is no new work of the thread's. Nor is a rebase's copy. Read again only when
+    the file changes: a folder of repos asks once for each.
+    """
     global _COMMITTED
     try:
-        st = own.stat(os.path.join(home, "commit-marks.jsonl"))
+        st = own.read_stat(os.path.join(home, "commit-marks.jsonl"))
     except OSError:  # nothing stamped yet
         return {}
     key = (home, st.st_mtime_ns, st.st_size)
@@ -512,15 +579,18 @@ def _newest_commits(stamps: list[dict[str, object]]) -> dict[str, float]:
     out: dict[str, float] = {}
     moved = threadid.old_to_new()  # read once for every stamp, not once a stamp (a stat each: 5,100 a prompt)
     for sha, named in whose.items():
-        tid = moved.get(named, named) if isinstance(named, str) else None  # threadid.resolve
+        tid = moved.get(named, named) if isinstance(named, str) else None  # threadid.resolve_any_id
         if tid and sha in made and sha not in copies:
             out[tid] = max(out.get(tid, 0), made[sha])
     return out
 
 
 def _moment(ts: object) -> float | None:
-    """An ISO time in seconds as the engine's clock.instant reads one (the hooks have no common): local when it names
-    no zone, a date alone its noon; None when it doesn't read."""
+    """Turn an ISO time into seconds, or None when it doesn't read.
+
+    It reads one as the engine's clock.parse_moment does (the hooks have no common): local when it names no zone, a
+    date alone its noon.
+    """
     text = str(ts or "").replace("Z", "+00:00")
     try:
         return datetime.fromisoformat(text + "T12:00:00" if len(text) == 10 else text).timestamp()
@@ -543,10 +613,13 @@ def _away(d: object) -> bool:
 
 
 def _handed(home: str) -> list[tuple[str, object]]:
-    """The closes chats handed over that the app hasn't taken yet (CHAT_DECISIONS), each with its row's key."""
+    """List the closes that sessions handed over and the app hasn't taken yet.
+
+    Each comes with its row's key, from CHAT_DECISIONS.
+    """
     d = os.path.join(home, CHAT_DECISIONS)
     try:
-        waiting = [f for f in own.listdir(d) if f.endswith(".json")]
+        waiting = [f for f in own.list_folder(d) if f.endswith(".json")]
     except OSError:  # none waiting
         return []
     out: list[tuple[str, object]] = []
@@ -560,7 +633,10 @@ def _handed(home: str) -> list[tuple[str, object]]:
 
 
 def _decided(home: str) -> tuple[dict[str, object], dict[str, object]]:
-    """The person's decisions on rows and on threads (decisions.json), by key; none when there's no file yet."""
+    """Return the person's decisions on rows and on tasks, each by key.
+
+    They're read from decisions.json; none when there's no file yet.
+    """
     try:
         with own.open_text(os.path.join(home, "decisions.json")) as fh:
             kept = json.load(fh)

@@ -62,7 +62,7 @@ def _open_list(company: str, tid: str) -> bool:
     Open means not put away, and some step not ticked (or none written)."""
     import listread
 
-    c = listread.find(company, thread=tid)
+    c = listread.find_list(company, thread=tid)
     return c is not None and not c.get("archived") and not (c["total"] and c["done"] >= c["total"])
 
 
@@ -163,7 +163,7 @@ def asks_at_tick(e: Event, home: str, sid: str) -> Said | None:
     tool that wrote no list."""
     import fixcheck, listindex
 
-    if not any(listindex.listed(fixcheck.tool_input(v).get("file_path")) for v in tool_call.edit_views(e)):
+    if not any(listindex.find_listed_path(fixcheck.tool_input(v).get("file_path")) for v in tool_call.edit_views(e)):
         return None
     try:
         said = asks_at_stop(e, home, sid, at_tick=True)
@@ -174,7 +174,7 @@ def asks_at_tick(e: Event, home: str, sid: str) -> Said | None:
         import event_log
 
         event_log.note_going(home, sid, told="asks")  # counted apart from a Stop's send (sent): it starts no turn
-        shabash_line.say(chat_lines.SENT_ASKS)
+        shabash_line.say(agentio.for_caller(chat_lines.SENT_ASKS))
     return said
 
 
@@ -252,7 +252,7 @@ def _finished_chat(e: Event, home: str, sid: str) -> tuple[str, str, ChatBranch,
 
     company = w.project["key"]
     chat = chat_marks.chat_home(home, company, sid)
-    rec = listindex.chats(company).get(chat) if chat else None
+    rec = listindex.read_chat_branches(company).get(chat) if chat else None
     if not (chat and rec):
         return None
     mine = [chat_marks.thread_of(m.get("id")) for m in chat_marks.session_marks(home, sid)]

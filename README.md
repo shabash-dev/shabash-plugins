@@ -1,16 +1,8 @@
-# Check what your agent finished in Claude Code and Codex
+# Standup, brag doc and session search for Claude Code and Codex
 
-Ask Shabash “What did I leave unfinished?” or “Did we cover everything I asked for?” In Claude Code use `/shabash:overview`. In Codex mention `@shabash` and ask for an overview.
+A free plugin that writes your daily standup and brag doc from your Claude Code and Codex sessions. It finds an old session from a word you remember and gives you the command to resume it. It exports a chat as markdown, and stops Claude Code deleting your sessions after 30 days. It can also check what your agent finished against what you asked for.
 
-Work shows the evidence for each request. Expand a row to prepare a follow-up prompt. Git and PRs show the repo checks you chose. Recap summarises confirmed outcomes. Open Connections for Shabash for Mac and Codex Cloud. Hosts without interactive cards get the same report as text.
-
-The free Claude Code and Codex plugin can show a report from this session alone. For one report you can also allow your agent to read the current repo’s changed file names, branches and upstream counts. GitHub is a separate choice. Your agent asks GitHub for PR titles, numbers, branches, merge status, links and merge dates for the repo you confirm. Choose Session only to skip both. The board receives the report in your session and saves no copy of its own.
-
-The optional shabash-workflow plugin receives prompt and shell tool events in memory to remind your agent about checklists and git steps. It writes no files and adds no blocks. Skip it if the Mac app already supplies hooks. Disable it in Plugins and start a fresh session to stop.
-
-For automatic reminders install `shabash-workflow` separately from the same marketplace and review the hooks before trusting them. It offers advice in local sessions. Your agent runs any git commands under your existing permissions. A hook event does not prove a command succeeded.
-
-## More ways to use Shabash
+## What it does
 
 - `/shabash:standup` writes your standup from your sessions and your own commits since the start of your last workday (all of Friday, on a Monday or a weekend), ready to paste into Slack.
 - `/shabash:search` finds an old session from words you typed in it, like a feature or an error, with the command to resume it. It looks through the prompts you typed in the last year.
@@ -20,6 +12,18 @@ For automatic reminders install `shabash-workflow` separately from the same mark
 - `/shabash:keep` shows how long Claude Code keeps your transcripts (30 days unless you've changed it) and how many are already gone. Only if you say yes, it raises the limit.
 
 You can also ask in your own words, like "what was I working on?", "find the session where I fixed the login bug" or "write my standup". In Codex, type `@shabash` or ask the same way.
+
+## Check what your agent finished
+
+Ask Shabash “What did I leave unfinished?” or “Did we cover everything I asked for?” In Claude Code use `/shabash:overview`. In Codex mention `@shabash` and ask for an overview.
+
+Work shows the evidence for each request. Expand a row to prepare a follow-up prompt. Git and PRs show the repo checks you chose. Recap summarises confirmed outcomes. Open Connections for Shabash for Mac and Codex Cloud. Hosts without interactive cards get the same report as text.
+
+The free Claude Code and Codex plugin can show a report from this session alone. For one report you can also allow your agent to read the current repo’s changed file names, branches and upstream counts. GitHub is a separate choice. Your agent asks GitHub for PR titles, numbers, branches, merge status, links and merge dates for the repo you confirm. Choose Session only to skip both. The board receives the report in your session and saves no copy of its own.
+
+## Reminders, for people without the Mac app
+
+The optional `shabash-workflow` plugin reminds your agent to keep a checklist and follow your git steps. It receives prompt and shell tool events in memory, writes no files and adds no blocks. Skip it if you have Shabash for Mac, which sends these reminders already. Review its hooks before you trust them: it offers advice in local sessions, your agent runs any git commands under your existing permissions, and a hook event doesn't prove a command succeeded. Disable it in Plugins and start a fresh session to stop.
 
 ## Install
 

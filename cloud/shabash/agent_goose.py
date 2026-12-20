@@ -1,16 +1,18 @@
-"""Goose, as Shabash knows it: its folder, its hooks plugin, its program, the files of its own in a repo, and what its
-hooks can and can't do.
+"""What Shabash knows about Goose, kept as plain data.
 
-Plain data for agents.Profile, its fields documented there; agents.py makes it a profile, as every agent_*.py. It
+It holds its folder, its hooks plugin, its program, the files of its own in a repo, and what its hooks can and can't
+do.
+
+The data is for agents.Profile, its fields documented there; agents.py makes it a profile, as every agent_*.py. It
 imports only agent_shared's pieces (Claude Code's event names and entries, and a hooks file of its own in Claude's
 shapes), and plugin/hooks/ holds a copy the hooks read (mac/build.sh).
 
 Goose's hooks (goose-docs.ai/docs/guides/context-engineering/hooks; aaif-goose/goose crates/goose/src/hooks/mod.rs)
-come from a plugin's hooks/hooks.json, in Claude Code's nested layout and event names, with fields of its
-own (HOOK_FIELDS). Only PreToolUse and Stop can answer: {"decision": "block", "reason"} refuses a step or sends the
-agent on; every other output is only watched, so nothing a hook says reaches the agent's context, and it gets no
-to-do note. A subagent runs its turns through the same steps as the chat that sent it (subagent_handler.rs
-run_subagent_turn), its hooks with them, so a block holds there too.
+come from a plugin's hooks/hooks.json, in Claude Code's nested layout and event names, with fields of its own
+(HOOK_FIELDS). Only PreToolUse and Stop can answer: {"decision": "block", "reason"} refuses a step or sends the agent
+on; every other output is only watched, so nothing a hook says reaches the agent's context, and it gets no to-do note.
+A subagent runs its turns through the same steps as the chat that sent it (subagent_handler.rs run_subagent_turn), its
+hooks with them, so a block holds there too.
 """
 
 from __future__ import annotations

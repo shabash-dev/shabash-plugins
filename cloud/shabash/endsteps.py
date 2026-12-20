@@ -56,7 +56,7 @@ def has_check(c: ListFile | None) -> bool:
     """Whether an old list has Shabash's production check step; never a recorded thread's list.
 
     It was written under one task, one commit. A recorded thread's record keeps no such step (a moved list's was
-    marked Shabash's own, threadview.step), so it's read by that flag and never by a step's words."""
+    marked Shabash's own, threadview.build_step), so it's read by that flag and never by a step's words."""
     if c and c.get("recorded"):
         return False
     return any(
@@ -97,13 +97,13 @@ def git_step(c: ListFile | None) -> int | None:
     return len(items) - 1 if items and GIT_STEP.search(items[-1]["text"]) else None
 
 
-def ending(c: ListFile | None) -> set[int]:
+def find_ending_steps(c: ListFile | None) -> set[int]:
     """Return the positions of an old list's steps that Shabash added after the work.
 
     Its git step, the check before it and the repo's steps before that (repo_rules.made_steps; none when that can't
     be loaded). They aren't the work, so they never hold it from finishing; newer lists don't have them (write_list)."""
     try:
-        import repo_rules
+        import repo_rules  # lazy: optional
 
         made = repo_rules.made_steps()
     except ImportError:  # the receipt's copy (plugin/scripts) carries no repo_rules: the git and check steps alone
@@ -126,10 +126,11 @@ def shabash_step(text: str, made: Iterable[str]) -> bool:
 def work_steps(c: ListFile | None) -> list[ListStep]:
     """Return the list's steps that are the work itself, leaving out Shabash's own; empty with no list.
 
-    Shabash's own are by its flag on a recorded thread's step (threadview.step), else an old list's ending (ending)."""
+    Shabash's own are by its flag on a recorded thread's step (threadview.build_step), else an old list's ending
+    (ending)."""
     if c and c.get("recorded"):
         return [i for i in c["items"] if not i.get("own")]
-    end = ending(c)
+    end = find_ending_steps(c)
     return [i for j, i in enumerate((c["items"] if c else [])) if j not in end]
 
 

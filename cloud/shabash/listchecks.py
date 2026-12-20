@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import base, kinds
-from checklist_text import ITEM, STEP_ID, TEST_BOX, TEST_LINE, words
+from checklist_text import ITEM, STEP_ID, TEST_BOX, TEST_LINE, read_matched_words
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -36,7 +36,7 @@ def tests_in(text: str, steps: bool = False) -> list[TestLine]:
     under = _under_steps(lines) if steps else [None] * len(lines)
     text = "\n".join(TEST_BOX.sub("- ", line.lstrip() if steps else line) for line in lines)
     for m in TEST_LINE.finditer(text):
-        if RISK_NONE.match(words(m, 3)):
+        if RISK_NONE.match(read_matched_words(m, 3)):
             continue
         part = under[text.count("\n", 0, m.start())]
         said = (m.group(2) or "").lower()
@@ -49,7 +49,7 @@ def tests_in(text: str, steps: bool = False) -> list[TestLine]:
         d = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", how)
         # who tried it, last (mark_test): "Test passed: the row opens · by you"; a failed one keeps what went wrong
         # before that: "Test failed: the row opens · Problem: it didn't · by Claude"
-        body, by = split_by(words(m, 3))
+        body, by = split_by(read_matched_words(m, 3))
         asked, _, problem = body.partition(kinds.PROBLEM)
         t: TestLine = {"text": asked.strip(), "kind": kind}  # then each key it has, in this order
         if d:
@@ -99,7 +99,7 @@ def split_by(text: str) -> tuple[str, str]:
     return (text[: m.start()], m.group(1).strip()) if m else (text, "")
 
 
-def marked(now: str, text: str, result: str | None, problem: str, by: str, steps: bool = False) -> str | None:
+def mark_check(now: str, text: str, result: str | None, problem: str, by: str, steps: bool = False) -> str | None:
     """Return the text with its first check asking text marked with its result, or None when it has none.
 
     The line becomes "Test(how) <result>: <asked>", with " · Problem: …" and " · by <who>" when said, keeping its
@@ -110,7 +110,7 @@ def marked(now: str, text: str, result: str | None, problem: str, by: str, steps
         line = whole.lstrip() if steps else whole
         box = TEST_BOX.match(line)  # a plan box's tried check: its box stays as it is
         m = TEST_LINE.match(line[box.end() :] if box else line)
-        asked = split_by(words(m, 3))[0].partition(kinds.PROBLEM)[0].strip() if m else ""
+        asked = split_by(read_matched_words(m, 3))[0].partition(kinds.PROBLEM)[0].strip() if m else ""
         if m and base.make_plain_line(asked) == base.make_plain_line(text):
             how = f" ({m.group(1).strip()})" if m.group(1) else ""
             said = (

@@ -1,11 +1,16 @@
-"""The line events.jsonl gets for each event: when, where, the agent's process and terminal, and how a turn ended
-(its NEEDS YOU line); and going.jsonl's line for each send at a turn's end and what the turn after it did
-(note_going). Part of the session-event hook (session_event.py)."""
+"""Write Shabash's log of each agent event, and its log of what each send at a turn's end did.
+
+The line events.jsonl gets for each event says when, where, the agent's process and terminal, and how a turn
+ended (its NEEDS YOU line). going.jsonl's line is for each send at a turn's end and what the turn after it
+did (note_going).
+
+Part of the session-event hook (session_event.py).
+"""
 
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, base, flags, kinds, own, reads  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, base, flags, kinds, own, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -15,8 +20,11 @@ if TYPE_CHECKING:
 
 
 def last_said(transcript: str, why: str) -> str | None:
-    """The last assistant message's text, from a Claude Code transcript or a Cursor one ({"role": "assistant",
-    "message": {"content": [...]}}), with Cursor's [REDACTED] reasoning stand-ins taken out; None if there isn't one."""
+    """Return the text of the agent's last message in a transcript, or None if there isn't one.
+
+    It reads a Claude Code transcript or a Cursor one ({"role": "assistant", "message": {"content": [...]}}),
+    with Cursor's [REDACTED] reasoning stand-ins taken out.
+    """
     chats = reads.at(os.path.dirname(transcript), why)  # the chat, named on its folder's line
     try:
         with chats.open_bytes(transcript) as fh:
@@ -73,15 +81,21 @@ def needs_line(transcript: str, why: str) -> str | None:
 
 
 def process() -> tuple[str | None, int | None]:
-    """(terminal, pid) of the Claude Code process running this hook: its terminal (/dev/ttys003), so Shabash can bring
-    that window forward, and its pid, so a terminal reused by a later session isn't mistaken for this one. Walks up
-    from this hook's parent; (None, pid or None) in an editor or the desktop app."""
+    """Return the terminal and process id of the agent running this hook, each None when not found.
+
+    The terminal (/dev/ttys003) lets Shabash bring that window forward, and the pid keeps a terminal reused by a
+    later session from being mistaken for this one. It walks up from this hook's parent; (None, pid or None) in
+    an editor or the desktop app.
+    """
     tty, pid, _ = _walk(surroundings=False)
     return tty, pid
 
 
 def note_window(rec: dict[str, object], tty: str | None, pid: int | None) -> None:
-    """Puts the window a record's session runs in on it: its terminal and Claude's pid (process()), each when known."""
+    """Add the window a session runs in to its record: its terminal and the agent's process id.
+
+    Each is added when it's known (process()).
+    """
     if tty:
         rec["tty"] = tty
     if pid:
@@ -89,14 +103,20 @@ def note_window(rec: dict[str, object], tty: str | None, pid: int | None) -> Non
 
 
 def surroundings() -> tuple[str | None, int | None, dict[str, object]]:
-    """process(), and where the session runs, from the same process list walked further up (rule 2: never the
-    environment): {"app": the first program inside an .app above Claude (Terminal, iTerm, an editor, Claude's desktop
-    app), "tmux": True inside tmux, "terminal": True when it has a terminal}."""
+    """Return the agent's terminal and process id, and which app or tmux the session runs in.
+
+    The first two are process()'s, and the rest comes from the same process list walked further up (rule 2:
+    never the environment): {"app": the first program inside an .app above Claude (Terminal, iTerm, an editor,
+    Claude's desktop app), "tmux": True inside tmux, "terminal": True when it has a terminal}.
+    """
     return _walk(surroundings=True)
 
 
 def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]]:
-    """The walk process() and surroundings() share: with surroundings it goes further up and fills the third part."""
+    """Walk up the processes above this hook to find the agent, its terminal and, if asked, its app.
+
+    process() and surroundings() share it: with surroundings it goes further up and fills the third part.
+    """
     import subprocess
 
     pid, tty, claude, app, tmux = os.getppid(), None, None, None, False
@@ -111,7 +131,7 @@ def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]
         else:
             ps = ["ps", "-o", "ppid=,tty=,comm=", "-p", str(pid)]
             try:
-                out = reads.run_captured(ps, "chat-tracking", timeout=2).stdout.split(None, 2)
+                out = programruns.run_captured(ps, "chat-tracking", timeout=2).stdout.split(None, 2)
             except (OSError, subprocess.TimeoutExpired):  # ps can't run: the walk stops with what it has
                 break
         if len(out) < 3:
@@ -145,12 +165,17 @@ def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]
 
 
 def _ps_table(start: int, steps: int) -> dict[bytes, bytes]:
-    """The processes the walk can reach from start, read in two: {pid: the bytes `ps -o ppid=,tty=,comm= -p <pid>`
-    prints for it (ppid, tty, then comm, which may hold spaces)}. First every process's parent alone (`ps -A -o
-    pid=,ppid=`), to find the chain of up to steps processes above start; then the tty and name of that chain only,
-    which ps is slow to look up for every process (about 60 ms of a prompt's hook for 1,000 processes, 17 ms for the
-    parents). The walk reads only these rows, so it steps as one read of every process did. Kept as bytes: a row is
-    decoded only when the walk reaches it (_ps_row), as `ps -p` text was. {} when ps can't run: the walk stops at once."""
+    """Read the rows of the process list that the walk up from one process can reach.
+
+    It gives {pid: the bytes `ps -o ppid=,tty=,comm= -p <pid>` prints for it (ppid, tty, then comm, which may
+    hold spaces)}, for the processes the walk can reach from start, read in two.
+
+    First every process's parent alone (`ps -A -o pid=,ppid=`), to find the chain of up to steps processes above
+    start; then the tty and name of that chain only, which ps is slow to look up for every process (about 60 ms of a
+    prompt's hook for 1,000 processes, 17 ms for the parents). The walk reads only these rows, so it steps as one read
+    of every process did. Kept as bytes: a row is decoded only when the walk reaches it (_ps_row), as `ps -p` text
+    was. {} when ps can't run: the walk stops at once.
+    """
     links = _ps_out(["ps", "-A", "-o", "pid=,ppid="])
     parent: dict[bytes, bytes] = {}
     for line in (links or b"").split(b"\n"):
@@ -180,14 +205,18 @@ def _ps_out(ps: list[str]) -> bytes | None:
     import subprocess
 
     try:
-        return reads.run_process(ps, "chat-tracking", capture_output=True, timeout=2).stdout
+        return programruns.run_process(ps, "chat-tracking", capture_output=True, timeout=2).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
 
 
 def _ps_row(table: dict[bytes, bytes], pid: int) -> list[str]:
-    """The walk's step from the table: what `ps -p` text gave, split the same way ([ppid, tty, comm]; fewer when the
-    process is gone). Decoded as subprocess's text mode decodes (the locale's encoding, strict, universal newlines)."""
+    """Return one process's parent, terminal and name from the table, or fewer when it's gone.
+
+    It's the walk's step: what `ps -p` text gave, split the same way ([ppid, tty, comm]).
+
+    Decoded as subprocess's text mode decodes (the locale's encoding, strict, universal newlines).
+    """
     import io
 
     raw = table.get(str(pid).encode())
@@ -202,13 +231,19 @@ def terminal() -> str | None:
 
 
 def _chat_file(e: Event) -> tuple[str, str] | None:
-    """The transcript the event names and the reason it may be read by (flags.chat_why), else None."""
+    """Return the transcript an event names and the reason it may be read, or None when it may not be.
+
+    The reason is flags.chat_why's. None too when the event names no transcript.
+    """
     path, why = e.get("transcript_path"), flags.chat_why(agentio.profile(e).id)
     return (path, why) if path and why else None
 
 
 def transcript_of(home: str, sid: str) -> str | None:
-    """The transcript the hooks last named for this chat (its lines in events.jsonl), or None."""
+    """Return the transcript the hooks last named for this session, or None.
+
+    It's read from the chat's lines in events.jsonl.
+    """
     try:
         with own.open_bytes(os.path.join(home, "events.jsonl")) as fh:
             lines = fh.read().splitlines()
@@ -222,16 +257,22 @@ def transcript_of(home: str, sid: str) -> str | None:
 
 
 def last_message(e: Event) -> object:
-    """The turn's last message: Claude Code and Codex hand it to the hook; Cursor and older Claude Codes only the
-    transcript, read where it may be (_chat_file)."""
+    """Return the turn's last message, from the event or else from the transcript.
+
+    Claude Code and Codex hand it to the hook; Cursor and older Claude Codes only the transcript, read where it
+    may be (_chat_file).
+    """
     last = e.get("last_assistant_message")
     chat = None if isinstance(last, str) or agentio.profile(e).stop_gives_last else _chat_file(e)
     return last_said(*chat) if chat else last
 
 
 def _turn_end(e: Event) -> dict[str, str]:
-    """How a turn ended, for its record: {"needs": the NEEDS YOU line} when Claude asked the person something, else
-    {"said": its last line}, else {}."""
+    """Say how a turn ended: what the agent asked the person, else the last line it said.
+
+    It's for the turn's record: {"needs": the NEEDS YOU line} when Claude asked the person something, else
+    {"said": its last line}, else {}.
+    """
     last = last_message(e)
     m = NEEDS.search(last) if isinstance(last, str) else None
     chat = None if isinstance(last, str) else _chat_file(e)
@@ -244,8 +285,11 @@ def _turn_end(e: Event) -> dict[str, str]:
 
 
 def record(e: Event, kind: str) -> dict[str, object]:
-    """The line events.jsonl gets for this event: when, where, the agent, what a notification or prompt said, the
-    window the session runs in (one ps), and how a turn ended."""
+    """Build the line the event log gets for this event.
+
+    It's events.jsonl's line: when, where, the agent, what a notification or prompt said, the window the session
+    runs in (one ps), and how a turn ended.
+    """
     import datetime
 
     rec: dict[str, object] = {
@@ -278,7 +322,7 @@ def record(e: Event, kind: str) -> dict[str, object]:
         # took it in
         rec["where"] = "cloud"
         if e.get("server"):
-            rec["server"] = e["server"][:80]  # on a server of the person's own, by its name (cloudinbox.server_script)
+            rec["server"] = e["server"][:80]  # on a server of the person's own, by its name (cloudserver.server_script)
         if isinstance(e.get("at"), str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", e["at"]):
             rec["at"] = e["at"]
     elif kind in (kinds.STOP, kinds.NOTIFICATION, kinds.PROMPT, "Resumed"):
@@ -295,8 +339,12 @@ def record(e: Event, kind: str) -> dict[str, object]:
 
 
 def note_going(home: str, sid: str, **k: str) -> None:
-    """One line in ~/.shabash/going.jsonl: a send and what it was for, or what the turn after it did. Counts only,
-    never what was said: the count that shows whether sends on do something."""
+    """Log one send at a turn's end and what it was for, or what the turn after it did.
+
+    It's one line in ~/.shabash/going.jsonl.
+
+    Counts only, never what was said: the count that shows whether sends on do something.
+    """
     import datetime
 
     try:
@@ -307,17 +355,24 @@ def note_going(home: str, sid: str, **k: str) -> None:
 
 
 def log(home: str, rec: Mapping[str, object]) -> None:
-    """One line in ~/.shabash/events.jsonl, with an ID of its own, by which the app takes a push or a turn's end once
-    (ghdue.py) and a cut of the log by size tells which lines it kept (base.append_lines)."""
+    """Add one line to the event log, with an ID of its own.
+
+    The log is ~/.shabash/events.jsonl. By the ID the app takes a push or a turn's end once (ghdue.py), and a
+    cut of the log by size tells which lines it kept (base.append_lines).
+    """
     line = {**rec, "event_id": os.urandom(8).hex()}
     base.append_lines(os.path.join(home, "events.jsonl"), [line], still_running)
 
 
 def still_running(head: bytes, tail: bytes) -> bytes:
-    """From the lines a cut drops, each chat's last stretch (its lines from its latest prompt on) when the chat has no
-    line in what's kept and its process still runs: the only record of that chat's window, which Resume brings forward,
-    and of what its turn ended on, so a quiet chat still open in Terminal isn't reopened by Resume. A few lines per open
-    chat, so the log stays bounded; a chat whose process ended goes with the cut, as before."""
+    """Pick the lines to save from a log cut: the last stretch of each session whose process still runs.
+
+    From the lines a cut drops, that's a chat's lines from its latest prompt on, when the chat has no line in
+    what's kept. They're the only record of that chat's window, which Resume brings forward, and of what its
+    turn ended on, so a quiet chat still open in Terminal isn't reopened by Resume.
+
+    A few lines per open chat, so the log stays bounded; a chat whose process ended goes with the cut, as before.
+    """
     kept = {rec.get("sid") for rec in map(_parsed, tail.splitlines()) if rec}
     stretch: dict[str, list[bytes]] = {}
     pids: dict[str, int] = {}
@@ -348,9 +403,13 @@ def _parsed(line: bytes) -> dict[str, object] | None:
 
 
 def alive(pid: int, mine: bool = False) -> bool:
-    """Whether a process with this pid runs now (signal 0 checks, sends nothing), mine: as this person. A pid taken by
-    another program since reads as running here; live._from_procs counts the chat open only when ps shows an agent with
-    that pid."""
+    """Whether a process with this id runs now, and as this person when that's asked.
+
+    Signal 0 checks, sends nothing. mine: as this person.
+
+    A pid taken by another program since reads as running here; live._from_procs counts the chat open only when ps
+    shows an agent with that pid.
+    """
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

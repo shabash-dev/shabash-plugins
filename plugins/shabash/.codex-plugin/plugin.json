@@ -1,7 +1,7 @@
 {
   "name": "shabash",
-  "version": "0.4.1",
-  "description": "Check what your agent finished, review Git and PRs, and recap your work. Includes standup, brag doc, session search, export and retention tools.",
+  "version": "0.4.2",
+  "description": "Write your daily standup and brag doc from your Claude Code and Codex sessions. Find, resume and export old sessions, stop Claude Code deleting them after 30 days, and check what your agent finished.",
   "author": {
     "name": "Shabash",
     "url": "https://shaba.sh"
@@ -29,25 +29,36 @@
     "cleanupPeriodDays",
     "what was I working on",
     "claude code",
-    "codex"
+    "codex",
+    "claude code plugin",
+    "codex plugin",
+    "claude code history",
+    "claude code standup",
+    "resume claude code session",
+    "export claude code chat",
+    "claude code sessions deleted",
+    "what did my agent do",
+    "git",
+    "pull requests"
   ],
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Shabash",
-        "shortDescription": "Check work, Git and PRs",
-        "longDescription": "Check what your agent finished, review Git and PRs, and recap your work. Includes standup, brag doc, session search, export and retention tools.",
+        "displayName": "Shabash Standup & Session Search",
+        "shortDescription": "Standup, brag doc and session search",
+        "longDescription": "Write your daily standup and brag doc from your Claude Code and Codex sessions. Find, resume and export old sessions, stop Claude Code deleting them after 30 days, and check what your agent finished.",
         "developerName": "Shabash",
         "category": "Productivity",
         "websiteURL": "https://shaba.sh",
         "privacyPolicyURL": "https://shaba.sh/privacy/#free-plugins-for-claude-code",
         "termsOfServiceURL": "https://shaba.sh/terms/",
-        "defaultPrompt": "What did I leave unfinished?",
+        "defaultPrompt": "Write my standup from my sessions",
         "logo": "./.claude-plugin/icon.png",
         "composerIcon": "./.claude-plugin/icon.png",
         "supportURL": "https://github.com/shabash-dev/shabash-plugins/issues"
       }
     }
   },
-  "mcpServers": "./codex-mcp.json"
+  "mcpServers": "./codex-mcp.json",
+  "displayName": "Shabash Standup & Session Search"
 }

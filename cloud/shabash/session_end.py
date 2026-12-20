@@ -24,7 +24,7 @@ def main() -> None:
     if event is None or not agentio.heard(event, "session_end"):
         # Shabash deleted or in the Trash, not JSON, an agent that's off, a chat Shabash isn't in, or Cursor's second copy
         return
-    home = flags.home()
+    home = flags.find_data_home()
     os.makedirs(home, exist_ok=True)
     record = {
         "session_id": event.get("session_id"),
@@ -44,26 +44,26 @@ def main() -> None:
         pass  # no marker: the session wasn't asking
     except OSError:
         base.log_failure("session_end.asking")  # anything else is a failure, said; the same fallback follows
-    try:  # nor waiting on a marked check's step: what its starts still keep goes (check_runs.started)
+    try:  # nor waiting on a marked check's step: what its starts still keep goes (check_runs.keep_step_start)
         import check_runs
 
-        check_runs.ended(home, agentio.session_id(event))
+        check_runs.clear_session_starts(home, agentio.session_id(event))
     except OSError:
         agentio.trace("session_end check starts")
-    try:  # a Tidy up chat: a step it was in the middle of isn't running any more (tidystate.turn)
+    try:  # a Tidy up chat: a step it was in the middle of isn't running any more (tidystate.record_turn_end)
         import openedchats
 
         tidy = openedchats.tidy_of(agentio.session_id(event))
         if tidy:
             import tidystate
 
-            tidystate.turn(tidy)
+            tidystate.record_turn_end(tidy)
     except Exception:
         agentio.trace("tidystate.turn")
     path = event.get("transcript_path")
     p = agentio.profile(event)
     # Codex and Cursor chats are kept by archive.py; a copy of the history only with a yes to it, which the hooks' isn't
-    if path and p.archived_at_end and flags.history_yes(p.id) and reads.exists(path, "claude-history"):
+    if path and p.archived_at_end and flags.history_yes(p.id) and reads.is_path_there(path, "claude-history"):
         bg = agentio.background()
         here = os.path.dirname(os.path.abspath(__file__))
         # the app's hooks are one compiled program, run by each one's name; from a checkout, the script with python3
@@ -75,11 +75,14 @@ def main() -> None:
         # archive_one's run, recorded by its own name; started as Shabash's own program, which copies the chat into the
         # data folder and records what it reads itself
         reads.record_run(run, "claude-history")
-        own.detached(bg + run + [path], env={**os.environ, "SHABASH_HOME": home})
+        own.start_detached_process(bg + run + [path], env={**os.environ, "SHABASH_HOME": home})
 
 
 def program_main() -> None:
-    """The hook for a session's end, started by name (mac/shabash_engine.py) or as a script."""
+    """Run the hook for a session's end, writing down any error so the session still ends.
+
+    It's started by name (mac/shabash_engine.py) or as a script.
+    """
     with agentio.traced("session_end"):  # a hook must never get in the way of ending a session
         main()
 

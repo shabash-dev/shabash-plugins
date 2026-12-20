@@ -1,5 +1,6 @@
-"""The person's checks, asked for in the chat that did the work, at the moment a hook would instruct the agent,
-never in a new terminal.
+"""Ask for the person's checks in the session that did the work, as each comes due.
+
+That's at the moment a hook would instruct the agent, never in a new terminal.
 
 The checks a repo requires on every change (yourchecks: its team standard's, else the person's own for it) are given
 once per thread: right after the agent opens a PR that isn't a draft or marks one ready, else as its last step is
@@ -12,7 +13,8 @@ its turn ends (thread_moments, stop_sends).
 When the agent says them done (the note's "Checks done:" line), each is kept in ~/.shabash/checks-done.jsonl with the
 repo, the time and the chat, never the agent's words, so the app counts that code as checked.
 
-Notes, never a block."""
+Notes, never a block.
+"""
 
 from __future__ import annotations
 
@@ -84,20 +86,26 @@ RELEASE_VALUED = ("-R", "--repo", "-t", "--title", "-n", "--notes", "-F", "--not
 
 
 def _state(home: str) -> dict[str, object]:
-    """The person's checks as saved (checks.json), the defaults when there are none of their own."""
+    """Return the person's checks as saved, or the defaults when there are none of their own.
+
+    They're saved in checks.json.
+    """
     import yourchecks
 
     try:
         with own.open_text(os.path.join(home, "checks.json")) as fh:
             saved: object = json.load(fh)
-    except (OSError, ValueError):  # none saved, or cut off: yourchecks.state answers for both
+    except (OSError, ValueError):  # none saved, or cut off: yourchecks.fill_default_checks answers for both
         saved = None
-    return yourchecks.state(saved)
+    return yourchecks.fill_default_checks(saved)
 
 
 def _due(project: Project, st: Mapping[str, object], which: str) -> list[dict[str, str]]:
-    """The repo's checks of this kind, without a repo turned off in Checks or one of yours skipped here, as the app
-    leaves them out (checks.js)."""
+    """List the repo's checks of one kind that are on for this person.
+
+    A repo turned off in Checks and one of yours skipped here are left out, as the app leaves them out
+    (checks.js).
+    """
     import yourchecks
 
     key = project.get("key")
@@ -105,15 +113,18 @@ def _due(project: Project, st: Mapping[str, object], which: str) -> list[dict[st
         return []
     std = project.get("standard")
     if which == "required" and std and any(c.get("required") is not False for c in std["checks"]):
-        return yourchecks.required(project, st)  # the team's: never skipped by one person
+        return yourchecks.list_required_checks(project, st)  # the team's: never skipped by one person
     skips = st.get("skips")
     skipped_ids = base.ensure_list(skips.get(key)) if isinstance(skips, dict) else []
     skipped = {base.team_check_id(c) for c in yourchecks.your_checks(st) if c["id"] in skipped_ids}
-    return [c for c in yourchecks.chosen(project, st, which) if c["id"] not in skipped]
+    return [c for c in yourchecks.list_chosen_checks(project, st, which) if c["id"] not in skipped]
 
 
 def _repo_part(home: str, sid: str, w: ChatPlace, which: str, key: str) -> list[str]:
-    """The repo's checks of this kind and how to say them done, once for key in this chat; [] with none to do."""
+    """Write the ask for the repo's checks of one kind, once for each key in a session.
+
+    It's the checks and how to say them done; [] with none to do, or when already asked for this key.
+    """
     due = _due(w.project, _state(home), which)
     if not due:
         return []
@@ -121,7 +132,9 @@ def _repo_part(home: str, sid: str, w: ChatPlace, which: str, key: str) -> list[
 
     if not fixcheck.once(home, ASKED, sid, key):
         return []
-    line = fences.fence("`Checks done: " + ", ".join(c["name"] for c in due) + "`", "the line to write", "check", True)
+    line = fences.fence_text(
+        "`Checks done: " + ", ".join(c["name"] for c in due) + "`", "the line to write", "check", True
+    )
     return [
         ON_RELEASE if which == "release" else ON_CHANGE,
         *(fences.check_block(c) for c in due),
@@ -132,8 +145,11 @@ def _repo_part(home: str, sid: str, w: ChatPlace, which: str, key: str) -> list[
 
 
 def _own_part(home: str, sid: str, w: ChatPlace, thread: str) -> list[str]:
-    """The checks on the thread's own list that its agent can try and hasn't, each asked for once in this chat; [] with
-    none, and for a recorded thread."""
+    """Write the ask for the task's own checks that its agent can try and hasn't.
+
+    They're the ones on the thread's own list, each asked for once in this chat; [] with none, and for a
+    recorded thread.
+    """
     import chat_marks
 
     c = chat_marks.thread_list(w.project["key"], thread)
@@ -149,24 +165,30 @@ def _own_part(home: str, sid: str, w: ChatPlace, thread: str) -> list[str]:
         return []
     return [
         OWN.format(path=base.shorten_home_path(c["path"])),
-        *(fences.fence(checklist_text.shorten_text(x, levers.CHECK_SAID_MAX), "a check", "check", True) for x in new),
+        *(
+            fences.fence_text(checklist_text.shorten_text(x, levers.CHECK_SAID_MAX), "a check", "check", True)
+            for x in new
+        ),
         OWN_AFTER.format(ran=standards.MARK_RUN),
         *_testing_rules(w),
     ]
 
 
 def _testing_rules(w: ChatPlace) -> list[str]:
-    """The repo's own testing rules, fenced, when its answers say any (repo_rules) and the person has them on."""
+    """Write the line that gives the repo's own testing rules, or nothing when it has none.
+
+    They're fenced, and given when its answers say any (repo_rules) and the person has them on.
+    """
     import repotop
 
     if not repotop.due().rule("R-repo-ships"):
         return []
     import fences, repo_rules
 
-    rules = repo_rules.testing_rules(repo_rules.merged(w.folder)["answers"])
+    rules = repo_rules.testing_rules(repo_rules.merge_levels(w.folder)["answers"])
     if not rules:
         return []
-    said = fences.fence("; ".join(rules), "the testing rules set for this repo", "untrusted", True)
+    said = fences.fence_text("; ".join(rules), "the testing rules set for this repo", "untrusted", True)
     return [f"Follow this repo's testing rules in each check and fix: {said}"]
 
 
@@ -177,7 +199,7 @@ def _told(yes: rulebook.Yes, parts: list[str]) -> Said | None:
 
 def _on_change(home: str, sid: str, w: ChatPlace | None, changed: bool = True) -> Said | None:
     """The thread's own checks, and the repo's when there's changed work for them."""
-    yes = rulebook.always("R-checks-change") if w and sid else None
+    yes = rulebook.get_always_yes("R-checks-change") if w and sid else None
     if not w or not yes:
         return None
     thread = _thread(home, sid)
@@ -194,8 +216,13 @@ def _thread(home: str, sid: str) -> str:
 
 
 def after_step(e: Event, home: str, sid: str, opened_pr: bool) -> Said | None:
-    """Right after a step: the repo's checks when it opened a PR that isn't a draft or marked one ready, its release
-    checks when it made a tag. Never to a subagent: the chat that sent it finishes the work."""
+    """Ask for the checks due right after a step that opened a PR, marked one ready or made a tag.
+
+    The repo's checks come when it opened a PR that isn't a draft or marked one ready, its release checks
+    when it made a tag.
+
+    Never to a subagent: the chat that sent it finishes the work.
+    """
     import tool_call
 
     cmd = tool_call.command(e)
@@ -207,13 +234,15 @@ def after_step(e: Event, home: str, sid: str, opened_pr: bool) -> Said | None:
         return _on_change(home, sid, chat_place.where(tool_call.commit_folder(e), home))
     made = tag_made(tool_call.shell(cmd), str(tool_call.commit_folder(e) or ""))
     w = chat_place.where(made[1], home) if made else None
-    yes = rulebook.always("R-checks-release") if w and sid else None
+    yes = rulebook.get_always_yes("R-checks-release") if w and sid else None
     return _told(yes, _repo_part(home, sid, w, "release", "tag " + made[0])) if made and w and yes else None
 
 
 def tag_made(shell: str, cwd: str) -> tuple[str, str] | None:
-    """(the tag a command makes, the folder it's made in): `git tag <name>` (never one that lists, deletes or
-    verifies) or `gh release create <name>`; None for any other."""
+    """Return the tag a command makes and the folder it's made in, or None when it makes none.
+
+    `git tag <name>` (never one that lists, deletes or verifies) or `gh release create <name>`; None for any other.
+    """
     import gitcmd, mergegate
 
     for words in mergegate.segment_words(shell):
@@ -243,33 +272,45 @@ def _named(args: list[str], valued: tuple[str, ...]) -> str | None:
 
 
 def at_end(home: str, sid: str, w: ChatPlace | None, cwd: str | None) -> Said | None:
-    """At a Stop with every step ticked: what its PR didn't ask for already, the repo's checks only when there's work
-    here to check (a draft PR's is already pushed, and its thread's own checks are still to try). w: where(cwd), the
-    chat's own folder (chat_place.has_changes reads git there)."""
+    """Ask for the checks still due when a turn ends with every step ticked.
+
+    That's what its PR didn't ask for already, the repo's checks only when there's work here to check (a
+    draft PR's is already pushed, and its thread's own checks are still to try). w is where(cwd), the chat's
+    own folder (chat_place.has_changes reads git there).
+    """
     import chat_place
 
     return _on_change(home, sid, w, chat_place.has_changes(w, cwd)) if w and cwd else None
 
 
 def audits_at_end(home: str, sid: str, w: ChatPlace | None, tid: str | None) -> str | None:
-    """At a Stop with every step ticked and no PR for the thread yet: the line that has its agent check the files the
-    change touched against the audits its saved plan picked (its `standards` that are the guide's audits), once a
-    thread in this chat. None when the plan picked none, or a PR is open or was ever stamped for it."""
+    """Ask the agent to check its changed files against the audits its plan picked, before any PR.
+
+    It's the line for a Stop with every step ticked and no PR for the thread yet, once a thread in this
+    chat. The audits are the saved plan's `standards` that are the guide's audits.
+
+    None when the plan picked none, or a PR is open or was ever stamped for it.
+    """
     if not (w and sid and tid):
         return None
     import fixcheck, standards, threadlog, threadrecord
 
-    known = standards.audits()
-    plan = threadrecord.fold(threadlog.read(home, tid))["plan"]
-    ids = standards.named(" ".join(str(s) for s in base.ensure_list(base.ensure_object(plan).get("standards"))), known)
+    known = standards.list_audit_rules()
+    plan = threadrecord.fold_events(threadlog.read_events(home, tid))["plan"]
+    ids = standards.find_rule_ids(
+        " ".join(str(s) for s in base.ensure_list(base.ensure_object(plan).get("standards"))), known
+    )
     if not ids or _has_pr(home, w, tid) or not fixcheck.once(home, ASKED, sid, f"{tid} audits"):
         return None
     return AUDITS.format(audits=", ".join(f"{k} ({known[k][0]})" for k in ids))
 
 
 def _has_pr(home: str, w: ChatPlace, tid: str) -> bool:
-    """Whether the thread has a PR: one stamped for it (prmarks: open, merged or closed), or one GitHub last said is
-    open on the chat's branch (fix_ask.kept_pr)."""
+    """Whether the task has a PR, by Shabash's own record or what GitHub last said.
+
+    That's one stamped for it (prmarks: open, merged or closed), or one GitHub last said is open on the
+    chat's branch (fix_ask.kept_pr).
+    """
     import fix_ask, prmarks
 
     if prmarks.of_thread(w.project.get("key"), tid, home):
@@ -278,7 +319,10 @@ def _has_pr(home: str, w: ChatPlace, tid: str) -> bool:
 
 
 def keep_done(home: str, sid: str, last: object, w: ChatPlace | None) -> None:
-    """Each of the repo's checks the turn's last message says done, kept as a run on this code, by the check's ID."""
+    """Record each of the repo's checks that the turn's last message says is done.
+
+    Each is kept as a run on this code, by the check's ID.
+    """
     if not w or not sid or not isinstance(last, str):
         return
     import yourchecks
@@ -286,7 +330,7 @@ def keep_done(home: str, sid: str, last: object, w: ChatPlace | None) -> None:
     if not yourchecks.DONE.search(last):
         return
     st = _state(home)
-    checks = yourchecks.required(w.project, st) + yourchecks.chosen(w.project, st, "release")
+    checks = yourchecks.list_required_checks(w.project, st) + yourchecks.list_chosen_checks(w.project, st, "release")
     mine = {base.team_check_id(c): str(c["id"]) for c in yourchecks.your_checks(st)}  # the ID the app joins yours by
     at = datetime.datetime.now().isoformat(timespec="seconds")
     runs = [

@@ -1,10 +1,13 @@
-"""The `gh pr merge` and `gh pr ready` steps a command line runs, and the folder each runs in, however the line is
-written: behind another program (env, timeout, xargs), inside `bash -c`, `eval`, $(...), an if, a loop or a function, or
-in text the line gives a shell: a merge is checked however it's written. shellread reads the line; this follows it.
+"""The PR merges and mark-readies a command line runs with gh, and the folder each runs in.
+
+They're its `gh pr merge` and `gh pr ready` steps, found however the line is written: behind another program (env,
+timeout, xargs), inside `bash -c`, `eval`, $(...), an if, a loop or a function, or in text the line gives a shell: a
+merge is checked however it's written. shellread reads the line; this follows it.
 
 Two rules stand in for a list of cases. A program is taken to run the command in its words, unless it's one that only
-reads or prints them (READS). And text written in the line (a heredoc, an echo) is followed where it goes, through pipes,
-files, $(...) and variables (_Flows), and is taken as commands only where a shell runs it."""
+reads or prints them (READS). And text written in the line (a heredoc, an echo) is followed where it goes, through
+pipes, files, $(...) and variables (_Flows), and is taken as commands only where a shell runs it.
+"""
 
 from __future__ import annotations
 
@@ -57,29 +60,36 @@ SETS = ("export", "local", "declare", "typeset", "readonly")
 
 
 def steps(command: str, cwd: str | None = None) -> list[tuple[list[str], tuple[Folder, ...], tuple[str, ...]]]:
-    """(its words from the verb on, ["merge", "55"]; the folders it may run in; each repo a GH_REPO set anywhere but right
-    before its gh may name for it, () for none) for each `gh pr` step, each once. What GH_REPO names is the first word
-    after the verb, --repo=..., ANY_REPO for one of several. What only the shell knows is kept as it's written, with its
-    $."""
+    """List each PR merge or mark-ready a command runs with gh, once, with its folders and repos.
+
+    Each is (its words from the verb on, ["merge", "55"]; the folders it may run in; each repo a GH_REPO set anywhere
+    but right before its gh may name for it, () for none). What GH_REPO names is the first word after the verb,
+    --repo=..., ANY_REPO for one of several. What only the shell knows is kept as it's written, with its $.
+    """
     return [(list(words), places, repos) for words, places, repos in _steps(command, cwd)]
 
 
 def api_calls(command: str) -> list[tuple[list[str], tuple[str, ...]]]:
-    """(its words, ["gh", "api", ...]; each repo GH_REPO may name for it, "" for none, which is one of them unless it's
-    set right before the gh) for each `gh api` call a line runs."""
+    """List each call a command line makes to GitHub's API with gh, with the repos it may be about.
+
+    Each `gh api` call is (its words, ["gh", "api", ...]; each repo GH_REPO may name for it, "" for none, which is one
+    of them unless it's set right before the gh).
+    """
     return [(list(words), repos) for words, repos in _followed(command, None).apis]
 
 
 def spellings(text: str, command: str, names: Sequence[str], form: str = "{}") -> tuple[str, ...]:
-    """text, words from command that name a repo, then form with each of names (the ticked repos' names) in it that
-    text may read as with a value command itself writes into a variable ($R, ${R}) in that variable's place: in
+    """List the ways a repo named in a command may read once the command's own variables are filled in.
+
+    It gives text, words from command that name a repo, then form with each of names (the ticked repos' names) in it
+    that text may read as with a value command itself writes into a variable ($R, ${R}) in that variable's place: in
     `R=o/r; gh pr merge 1 -R $R`, -R's $R also reads o/r, as do a for loop's values and an echo piped to `read`
-    (_Flows). So a repo a line names through a variable may be the one it merges in, as with a GH_REPO set before
-    it. A value only the shell knows ($(...), what `read` gets from outside) isn't written in: text, as
-    it's written, stands for it. Each name is looked for in text read as a pattern, each variable in it any one of its
-    values (_reads), never in each way text reads, so the cost grows with the values and not with their product, and
-    no line has too many ways to tell. Only text is read, never the whole line again, so a long line costs one
-    reading."""
+    (_Flows). So a repo a line names through a variable may be the one it merges in, as with a GH_REPO set before it.
+    A value only the shell knows ($(...), what `read` gets from outside) isn't written in: text, as it's written,
+    stands for it. Each name is looked for in text read as a pattern, each variable in it any one of its values
+    (_reads), never in each way text reads, so the cost grows with the values and not with their product, and no line
+    has too many ways to tell. Only text is read, never the whole line again, so a long line costs one reading.
+    """
     if not any(_variables(command).get(n) for n in _names(text)):
         return (text,)
     found = [n for n in dict.fromkeys(names) if n and _reads(text, command, n.lower())]
@@ -87,9 +97,12 @@ def spellings(text: str, command: str, names: Sequence[str], form: str = "{}") -
 
 
 def _reads(text: str, command: str, name: str) -> bool:
-    """Whether text, each variable in it read as any value command writes into it, may name the repo name (lower case)
-    as a word of its own (BEFORE, AFTER), in any letter case, with a .git after it or not. text is read through once,
-    as the states of a reading of name (_step), and each variable's values once for each set of states it's met in."""
+    """Whether a text may name a repo once each variable in it is read as any value the command gives it.
+
+    The repo is name (lower case), read as a word of its own (BEFORE, AFTER), in any letter case, with a .git after it
+    or not. text is read through once, as the states of a reading of name (_step), and each variable's values once for
+    each set of states it's met in.
+    """
     done: dict[tuple[str, frozenset[int]], frozenset[int]] = {}
 
     def through(text: str, states: frozenset[int], inside: frozenset[str]) -> frozenset[int]:
@@ -118,9 +131,12 @@ START, OUTSIDE, HIT = -1, -2, -3  # _step's states, besides how many of name's l
 
 
 def _step(states: frozenset[int], c: str, name: str) -> frozenset[int]:
-    """The states of reading name in a text, after its next letter c: START or OUTSIDE where name may or may not begin
-    next (after BEFORE or not), k after its first k letters, len(name) + 1 to + 4 along a .git after them, and HIT once
-    it was read as a word of its own (AFTER)."""
+    """Return how far a repo's name may have been read in a text, after its next letter.
+
+    The letter is c, and the answer is the states of reading name: START or OUTSIDE where name may or may not begin
+    next (after BEFORE or not), k after its first k letters, len(name) + 1 to + 4 along a .git after them, and HIT
+    once it was read as a word of its own (AFTER).
+    """
     n, out = len(name), set()
     for s in states:
         if s == HIT:
@@ -148,7 +164,12 @@ def _names(text: str) -> list[str]:
 
 @functools.lru_cache(maxsize=2)  # mergegate.outside and mergeroutes ask about the same command
 def _variables(command: str) -> dict[str, tuple[str, ...]]:
-    """The values command writes into each variable, each a VALUE (spellings). Read once, whatever's looked for."""
+    """Map each variable a command writes to the values it may hold.
+
+    Each value is a VALUE (spellings).
+
+    Read once, whatever's looked for.
+    """
     flows = _followed(command, None).flows
     written = {k for k in [*flows.sources, *flows.texts] if isinstance(k, str) and k[:1] == "$"}
     return {k[1:]: tuple(_values(flows, k)) for k in written}
@@ -181,14 +202,20 @@ def _followed(command: str, cwd: str | None) -> _Follow:
 
 
 def _names_one(text: str) -> str:
-    """The verb of a `pr merge` or `pr ready` a text may name, "" for none."""
+    """Return the verb of a PR merge or mark-ready a text may name, or nothing for none.
+
+    It's that of a `pr merge` or `pr ready`, "" for none.
+    """
     pr = PR.search(text)
     verb = VERB.search(text, pr.end()) if pr else None
     return verb[1] if verb else ""
 
 
 def moved(here: str | None, folder: str) -> str | None:
-    """The folder a `cd` goes to from here: NOWHERE for one only the shell knows, and for one written from there."""
+    """Return the folder a change of folder goes to from here.
+
+    It's a `cd` to folder: NOWHERE for one only the shell knows, and for one written from there.
+    """
     if TOP.fullmatch(folder):
         return here
     folder = cmdwords.home_written(folder)
@@ -199,8 +226,10 @@ def moved(here: str | None, folder: str) -> str | None:
 
 
 class _At:
-    """Where a command runs: the places it may be in, whether xargs fills its words in, and whether GH_REPO is set right
-    before it."""
+    """Where a command runs, and what its line has set for it.
+
+    It holds the places it may be in, whether xargs fills its words in, and whether GH_REPO is set right before it.
+    """
 
     __slots__ = ("places", "filled", "named")
 
@@ -216,7 +245,10 @@ class _At:
         self._each([(left[-1] if left else NOWHERE, repo, left[:-1]) for _, repo, left in self.places])
 
     def set_repo(self, words: list[str], again: bool = False) -> None:
-        """Follow each GH_REPO=... in words; again: it changes one only where it's exported already."""
+        """Follow each setting of gh's repo variable in some words.
+
+        It's each GH_REPO=... in words; again: it changes one only where it's exported already.
+        """
         written = False  # a GH_REPO= in these words, which a GH_REPO+= after it adds to (_added)
         for w in words:
             if w.startswith(("GH_REPO=", "GH_REPO+=")):
@@ -225,7 +257,11 @@ class _At:
                 written, self.named = written or not adds, True
 
     def name_repo(self, repo: str, again: bool = False, add: bool = False) -> None:
-        """add: GH_REPO+=repo, added to what it was (_added)."""
+        """Set the repo gh is told to use, in each place the command may be in.
+
+        again: it changes one only where it's set already.
+        add: GH_REPO+=repo, added to what it was (_added).
+        """
 
         def now(was: str) -> str:
             return was if again and not was else _added(was, repo) if add else repo
@@ -246,8 +282,11 @@ class _Folders:
         self.opened: list[tuple[shellread.Step, Places, Places, Places, Places]] = []
 
     def joined(self, join: str) -> None:
-        """Before a step joined to the last by join: what && kept sure no longer is after ; or a new line. Each part of a
-        pipe runs in a shell of its own."""
+        """Set the places the next step may start in, by how it's joined to the last one.
+
+        It's called before a step joined to the last by join: what && kept sure no longer is after ; or a new line.
+        Each part of a pipe runs in a shell of its own.
+        """
         if join == "|":
             self.now = self.before
         if join in ("&&", "||", "|"):
@@ -256,8 +295,11 @@ class _Folders:
         self.began, self.skipped = self.now, ()
 
     def ran(self, step: shellread.Step, after: Places, leaves: bool) -> None:
-        """Past a command that left the line in after; leaves: it ends the line, so what's next ran only without it. A
-        pipe's last part is in the line's own shell in zsh, and not in bash."""
+        """Record where the line may be after a command ran.
+
+        after is where the command left the line; leaves: it ends the line, so what's next ran only without it. A
+        pipe's last part is in the line's own shell in zsh, and not in bash.
+        """
         self.before = self.now
         if step.join in ("||", "|"):
             self.skipped = () if leaves and step.join == "||" else self.skipped
@@ -289,9 +331,12 @@ class _Folders:
 
 
 class _Flows:
-    """Where the text written in a line goes, and which of it a shell runs. Each input, output, file ("/" and its name) and
-    variable ("$" and its name) has a key, and so do a function's input and output ("<" and ">" and its name): flow() says
-    what's in one goes on to another, run() that a shell runs it."""
+    """Where the text written in a line goes, and which of it a shell runs.
+
+    Each input, output, file ("/" and its name) and variable ("$" and its name) has a key, and so do a function's
+    input and output ("<" and ">" and its name): flow() says what's in one goes on to another, run() that a shell runs
+    it.
+    """
 
     def __init__(self) -> None:
         self.keys = 0
@@ -350,8 +395,11 @@ class _Follow:
         self.left = MOST
 
     def written_lines(self) -> None:
-        """Follow the text written in the line that a shell in it runs. A `cd` in one text may be for the next, a script
-        written in two parts, so the folder the others run in isn't sure."""
+        """Follow the text written in the line that a shell in it runs.
+
+        A `cd` in one text may be for the next, a script written in two parts, so the folder the others run in isn't
+        sure.
+        """
         moved_in = False
         while self.flows.ready:
             keys, self.flows.ready = self.flows.ready, []
@@ -379,7 +427,10 @@ class _Follow:
             self.found[(verb, XARGS), (NOWHERE,), ()] = None
 
     def follow(self, line: list[shellread.Step], at: _At, depth: int, pipes: Pipes) -> Places:
-        """Follow a line's steps, from at, to where it ends; pipes: the input they all have, the output they all write."""
+        """Follow a line's steps from where it starts, and return the places it may end in.
+
+        It starts from at; pipes: the input they all have, the output they all write.
+        """
         folders, flow = _Folders(at.places), self.flows.flow
         around: list[Pipes] = []  # those of each if, loop and subshell it's inside
         last: Key | None = None  # the output of the step before, which goes to the next one or to pipes
@@ -415,7 +466,10 @@ class _Follow:
         return folders.now
 
     def function(self, name: str) -> Pipes:
-        """The input and output of a function's body, which each call to it shares (called)."""
+        """Return the input and output of a function's body, which each call to it shares.
+
+        The calls written above it are joined to it here (called).
+        """
         self.functions.add(name)
         for args, pipes, depth in self.calls.pop(name, ()):  # called in a function written above it
             self.called(name, args, pipes, depth)
@@ -441,7 +495,10 @@ class _Follow:
             self.flows.flow(pipes[1], _file(f))
 
     def inside(self, w: shellread.Word, here: _At, depth: int, pipes: Pipes, to: Key) -> None:
-        """Follow each $(...) in a word, whose output goes to to."""
+        """Follow each command written inside a word, and send its output on.
+
+        That's each $(...) in the word, whose output goes to to.
+        """
         for run in w.runs:
             own = self.flows.key()
             self.flows.flow(pipes[0], own)
@@ -450,7 +507,10 @@ class _Follow:
             self.follow(run, here, depth, (own, to))
 
     def command(self, step: shellread.Step, here: _At, depth: int, pipes: Pipes) -> str:
-        """Follow one command, here moved if it's a `cd`, or its repo set if it sets GH_REPO; gives its program's name."""
+        """Follow one command, and return its program's name.
+
+        here is moved if the command's a `cd`, or its repo set if it sets GH_REPO.
+        """
         words = [w.token for w in step.words]
         sets = next((n for n, w in enumerate(words) if not shellread.ASSIGN.match(w)), len(words))
         kept = len(words) if words[sets : sets + 1] in [[w] for w in SETS] else sets
@@ -484,8 +544,12 @@ class _Follow:
         return name
 
     def assigned(self, variable: str, value: str, depth: int) -> None:
-        """A variable's value, as text a shell may run and as a file's name: what's in /tmp/m.sh is in "$S". Two $(mktemp)s
-        are two files, so a name only the shell knows is nobody else's."""
+        """Follow a variable's value, as text a shell may run and as a file's name.
+
+        What's in /tmp/m.sh is in "$S".
+
+        Two $(mktemp)s are two files, so a name only the shell knows is nobody else's.
+        """
         self.flows.say(value, variable, depth)
         written = "/" in re.split(r"[)`]", value)[-1] or "$(" not in value and "`" not in value  # $(pwd)/m.sh is
         if value and written:
@@ -512,8 +576,11 @@ class _Follow:
             flow(source, to)
 
     def runs(self, words: list[str], first: int, at: _At, depth: int, pipes: tuple[Key, Key, Key]) -> None:
-        """Follow the command in a program's words. first: where the program behind any wrapper is. pipes: its input, its
-        output, and what each $(...) in its words gives."""
+        """Follow the command in a program's words.
+
+        first: where the program behind any wrapper is. pipes: its input, its output, and what each $(...) in its
+        words gives.
+        """
         options: tuple[str, ...] = ()
         lines = False
         for i, w in enumerate(words):
@@ -547,7 +614,10 @@ class _Follow:
             lines = lines or name in RUNS_WORDS
 
     def named(self, program: str, alone: bool, at: _At) -> None:
-        """Follow a program that's a script the line may have written (./m.sh) or a command in a variable ($cmd)."""
+        """Follow a program that's a script the line may have written, or a command in a variable.
+
+        The script is named by its path (./m.sh), the variable as $cmd.
+        """
         alone = alone and bool(VARIABLE.fullmatch(program))  # else what it runs is put together with other words
         for name in VARIABLE.findall(program) if program.startswith("$") else ():
             self.flows.run("$" + name, at.places if alone else (UNSURE,))
@@ -562,7 +632,10 @@ class _Follow:
             self.line(w, at, depth + 1, pipes[:2])
 
     def pr_step(self, words: list[str], first: int, at: _At) -> bool:
-        """Keep the `gh pr` step in gh's words, from first on; whether there's one."""
+        """Keep the PR step in gh's words, and say whether there's one.
+
+        It's the `gh pr` step, read from first on.
+        """
         step = _pr_step(words, first)
         if step:
             repos = tuple(dict.fromkeys(repo for _, repo, _ in at.places))
@@ -574,7 +647,10 @@ class _Follow:
         return bool(step)
 
     def shell(self, program: str, args: list[str], at: _At, depth: int, pipes: tuple[Key, Key, Key]) -> None:
-        """Follow what a shell, `eval` or `source` runs: the line it's given, a script, or its input."""
+        """Follow what a shell runs: the line it's given, a script, or its input.
+
+        `eval` and `source` are followed the same way.
+        """
         run, sources = self.flows.run, program in (".", "source")
         run(pipes[2], at.places)
         inner = None if sources else cmdwords.handed(["eval" if program == "eval" else "bash", *args])
@@ -600,8 +676,11 @@ def _cd(name: str, args: list[str], here: _At) -> None:
 
 
 def _added(was: str, more: str) -> str:
-    """GH_REPO after `GH_REPO+=more`, with what it was set to in the same words (set_repo): anywhere else, what it was is
-    only the shell's to know, as an export earlier may not be the one it adds to."""
+    """Return the repo gh is told to use after more text is added to it.
+
+    It's GH_REPO after `GH_REPO+=more`, with what it was set to in the same words (set_repo): anywhere else, what it
+    was is only the shell's to know, as an export earlier may not be the one it adds to.
+    """
     return was + more
 
 
@@ -611,8 +690,11 @@ def _either(a: Places, b: Places) -> Places:
 
 
 def _pr_step(rest: list[str], at: int) -> list[str]:
-    """`gh`'s words, from at on, as a `gh pr` step's, from its verb on (["merge", "55"]), with the -R/--repo written before
-    the verb put after it; [] for another command."""
+    """Return a PR command's words from its verb on, or nothing for any other command.
+
+    They're read from `gh`'s words, from at on (["merge", "55"]), with the -R/--repo written before the verb put after
+    it; [] for a command that isn't `gh pr`.
+    """
     options: list[str] = []
     pr = False
     while at < len(rest) and (rest[at].startswith("-") or not pr):
@@ -628,8 +710,10 @@ def _pr_step(rest: list[str], at: int) -> list[str]:
 
 
 def _pieces(text: str) -> list[shellread.Step]:
-    """The commands in a line shellread can't read (a quote that doesn't close), split wherever one could start: the part
-    that can be read is still checked."""
+    """Split a line that can't be read whole into commands, wherever one could start.
+
+    It's for a line shellread can't read (a quote that doesn't close): the part that can be read is still checked.
+    """
     import mergegate
 
     out = []

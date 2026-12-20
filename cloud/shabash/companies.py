@@ -1,4 +1,6 @@
-"""The companies a person names: groups of their work in All threads, such as Sprint, Reported bugs or New product.
+"""The companies a person names: groups that say where their work is shown.
+
+Each is a group of their work in All threads, such as Sprint, Reported bugs or New product.
 
 D55: they're called companies, and the sorting underneath works the same. docs/WHERE-WORK-LIVES.md.
 
@@ -34,9 +36,13 @@ if TYPE_CHECKING:
 PREFIX = "co/"  # a named company's key, so it never clashes with a repo's company (a folder's name)
 
 
-def named(cfg: Mapping[str, object] | None) -> list[Company]:
-    """The person's companies, in their order: [{"key", "name", "about", "repos"}]. A company with no name, or a
-    second with the same name, is left out; repos are real paths."""
+def read_named_companies(cfg: Mapping[str, object] | None) -> list[Company]:
+    """List the companies the person named, in their order.
+
+    Each is {"key", "name", "about", "repos"}, with its "rule" when it has one.
+
+    A company with no name, or a second with the same name, is left out; repos are real paths.
+    """
     out: list[Company] = []
     seen: set[str] = set()
     raw = (cfg or {}).get("companies")
@@ -61,8 +67,11 @@ def named(cfg: Mapping[str, object] | None) -> list[Company]:
 
 
 def rule_of(x: object) -> CompanyRule:
-    """A company's ticket rule, as kept: {"cycle": "current"} for the sprint or cycle running now, or {"label": name};
-    {} for anything else."""
+    """Return a company's ticket rule as it's kept, or an empty one when it isn't a rule.
+
+    It's {"cycle": "current"} for the sprint or cycle running now, or {"label": name}; {} for anything
+    else.
+    """
     if not isinstance(x, dict):
         return {}
     if x.get("cycle") == "current":
@@ -73,8 +82,11 @@ def rule_of(x: object) -> CompanyRule:
     return {}
 
 
-def takes(rule: CompanyRule, ticket: Mapping[str, object] | None) -> bool:
-    """Whether a row's ticket (data.json's linear.issues entry) falls under a company's rule."""
+def takes_ticket(rule: CompanyRule, ticket: Mapping[str, object] | None) -> bool:
+    """Whether a row's ticket falls under a company's rule.
+
+    The ticket is data.json's linear.issues entry.
+    """
     if not ticket or not rule:
         return False
     if rule.get("cycle") == "current":
@@ -87,9 +99,12 @@ def takes(rule: CompanyRule, ticket: Mapping[str, object] | None) -> bool:
 def shown_in(
     cos: list[Company], picked: str | None, roots: Iterable[str], ticket: Mapping[str, object] | None = None
 ) -> str | None:
-    """The key of the company a row is shown under: the one Claude picked for its thread (by name, any case), else the
-    first whose ticket rule takes the row's ticket (the running sprint, a label), else the first whose repos hold the
-    row's repo (roots: its company's folders), else None (its repo's company)."""
+    """Return the key of the company a row is shown under, or None for its repo's own company.
+
+    It's the one Claude picked for its thread (by name, any case), else the first whose ticket rule takes
+    the row's ticket (the running sprint, a label), else the first whose repos hold the row's repo (roots:
+    its company's folders).
+    """
     if not cos:
         return None
     if picked:
@@ -97,19 +112,23 @@ def shown_in(
         hit = next((c for c in cos if c["name"].lower() == p), None)
         if hit:
             return str(hit["key"])
-    hit = next((c for c in cos if takes(c.get("rule") or {}, ticket)), None)
+    hit = next((c for c in cos if takes_ticket(c.get("rule") or {}, ticket)), None)
     if hit:
         return str(hit["key"])
     real = {os.path.realpath(r) for r in roots}
     return next((str(c["key"]) for c in cos if real & set(c["repos"])), None)
 
 
-def folders(places: Places | None, title: Titled = None) -> list[Company]:
-    """The folders of repos the person works from: each a company by default, when they've named none:
-    people start Claude at the root of a folder of repos and Claude picks the repo, so the folder is one employer's
-    work). Only where most chats in its repos started at the folder itself or in a planning repo inside it: someone who
-    keeps unrelated products in one folder and starts Claude inside each repo keeps a company per repo.
-    [{"key", "name", "about", "repos", "folder"}]. title(folder) names it (the folder's own heading or name)."""
+def find_folder_companies(places: Places | None, title: Titled = None) -> list[Company]:
+    """List the folders of repos the person works from, each as a company.
+
+    Each is a company by default, when they've named none: people start Claude at the root of a folder of
+    repos and Claude picks the repo, so the folder is one employer's work.
+
+    Only where most chats in its repos started at the folder itself or in a planning repo inside it: someone who keeps
+    unrelated products in one folder and starts Claude inside each repo keeps a company per repo. [{"key", "name",
+    "about", "repos", "folder"}]. title(folder) names it (the folder's own heading or name).
+    """
     starts = [s for s in (places or {}).get("starts") or [] if isinstance(s, dict) and s.get("path")]
     by_path = {s["path"]: s for s in starts}
     out: list[Company] = []
@@ -138,15 +157,21 @@ def folders(places: Places | None, title: Titled = None) -> list[Company]:
     return out
 
 
-def effective(cfg: Mapping[str, object] | None, places: Places | None = None, title: Titled = None) -> list[Company]:
-    """The companies All threads groups by: the ones the person named first, then the folders of repos they work from
-    (folders), so a row none of theirs takes still lands in its folder (without the folders, naming Sprint alone would
-    drop every other row back to a company per repo). None of either: a company per
-    repo, as before."""
-    return named(cfg) + folders(places, title)
+def list_effective_companies(
+    cfg: Mapping[str, object] | None, places: Places | None = None, title: Titled = None
+) -> list[Company]:
+    """List the companies that rows are grouped by: the ones the person named, then their folders of repos.
+
+    The folders they work from (find_folder_companies) are there so a row none of theirs takes still lands
+    in its folder (without the folders, naming Sprint alone would drop every other row back to a company
+    per repo).
+
+    None of either: a company per repo, as before.
+    """
+    return read_named_companies(cfg) + find_folder_companies(places, title)
 
 
-def assign(
+def assign_companies(
     items: list[Row],
     projects: Iterable[Mapping[str, object]],
     cfg: Mapping[str, object] | None,
@@ -154,9 +179,13 @@ def assign(
     title: Titled = None,
     issues: Mapping[str, object] | None = None,
 ) -> None:
-    """Each row's "co": the company it's shown under (effective), when one takes it. issues: data.json's tickets by
-    key, for the companies made from the board."""
-    cos = effective(cfg, places, title)
+    """Mark each row with the company it's shown under, when one takes it.
+
+    It's the row's "co", from list_effective_companies.
+
+    issues: data.json's tickets by key, for the companies made from the board.
+    """
+    cos = list_effective_companies(cfg, places, title)
     if not cos:
         return
     roots = {p.get("key"): [r for r in ensure_list(p.get("paths")) if isinstance(r, str)] for p in projects}
@@ -169,15 +198,18 @@ def assign(
             it["co"] = k
 
 
-def listing(
+def list_page_companies(
     cfg: Mapping[str, object] | None,
     projects: Iterable[Mapping[str, object]],
     places: Places | None = None,
     title: Titled = None,
 ) -> list[Company]:
-    """The companies for the page (effective): each with the repo companies whose rows can show under it (its repos'),
-    in the person's order. [] when there are none."""
-    cos = effective(cfg, places, title)
+    """List the companies for the page, each with the projects whose rows can show under it.
+
+    They're list_effective_companies' in the person's order, [] when there are none. A company's "members"
+    are the repo companies of its repos.
+    """
+    cos = list_effective_companies(cfg, places, title)
     by_root = {
         os.path.realpath(x): k
         for p in projects
@@ -190,9 +222,14 @@ def listing(
     return cos
 
 
-def upsert(cfg: Config, name: str, about: str, repos: Iterable[str], rule: object = None) -> None:
-    """The person's company of this name (any case) made or changed in cfg (shabash.config.json, parsed), in place:
-    its line and its repos (real paths). A new one goes last, so the person's order holds."""
+def upsert_company(cfg: Config, name: str, about: str, repos: Iterable[str], rule: object = None) -> None:
+    """Add the person's company of this name to their settings, or change the one that's there.
+
+    The name matches in any case. cfg (shabash.config.json, parsed) is changed in place: the company's
+    line and its repos (real paths).
+
+    A new one goes last, so the person's order holds.
+    """
     name = str(name or "").strip()[:60]
     if not name:
         return
@@ -215,17 +252,22 @@ def upsert(cfg: Config, name: str, about: str, repos: Iterable[str], rule: objec
     cfg["companies"] = cos
 
 
-def proposals(issues: Mapping[str, object] | None, cfg: Mapping[str, object] | None) -> list[CompanyProposal]:
-    """Companies Shabash proposes from the person's ticket board (Shabash proposes, the person edits in place):
-    the sprint or cycle running now, when some of their open tickets are in it, and each label on at least
-    LABEL_MIN of their open tickets, most used first, at most LABELS. A rule already among their companies, or one
-    they dropped, isn't proposed again. [{name, about, rule, count, came}]: came says where it was read."""
+def propose_companies(issues: Mapping[str, object] | None, cfg: Mapping[str, object] | None) -> list[CompanyProposal]:
+    """Propose companies from the person's ticket board: the running sprint and their most used labels.
+
+    Shabash proposes, the person edits in place: the sprint or cycle running now, when some of their open
+    tickets are in it, and each label on at least LABEL_MIN of their open tickets, most used first, at
+    most LABELS.
+
+    A rule already among their companies, or one they dropped, isn't proposed again. [{name, about, rule, count,
+    came}]: came says where it was read.
+    """
     mine = [
         i
         for i in (issues or {}).values()
         if isinstance(i, dict) and i.get("mine") and i.get("type") in ("unstarted", "started")
     ]
-    have = {json_key(c.get("rule")) for c in named(cfg) if c.get("rule")}
+    have = {json_key(c.get("rule")) for c in read_named_companies(cfg) if c.get("rule")}
     dropped = {json_key(r) for r in ensure_list((cfg or {}).get("companies_dropped"))}  # not a list: none dropped
     out: list[CompanyProposal] = []
     running = [i for i in mine if i.get("cycle_now")]
@@ -267,14 +309,20 @@ SOURCES = {"linear": "Linear", "jira": "Jira", "github": "GitHub Issues"}
 
 
 def json_key(rule: object) -> str:
-    """A rule as one comparable string: {"label": "Bug"} and {"label": "bug"} are the same rule."""
+    """Return a company's rule as one string, so two rules can be compared.
+
+    {"label": "Bug"} and {"label": "bug"} are the same rule.
+    """
     r = rule_of(rule)
     return f"cycle:{r['cycle']}" if r.get("cycle") else f"label:{r.get('label', '').lower()}" if r else ""
 
 
-def note(cfg: Mapping[str, object] | None) -> str:
-    """For a new task's note: the person's companies, each with what goes in it, for Claude to pick one; "" with none."""
-    cos = named(cfg)
+def write_companies_note(cfg: Mapping[str, object] | None) -> str:
+    """List the person's companies in words, for a new task's note.
+
+    Each comes with what goes in it, for Claude to pick one; "" with none.
+    """
+    cos = read_named_companies(cfg)
     if not cos:
         return ""
     return "; ".join(f"{c['name']}" + (f" ({c['about']})" if c["about"] else "") for c in cos)

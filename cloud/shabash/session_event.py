@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit / Stop / Notification hook: what each Claude Code session is doing right now, as facts.
+"""Record what each session is doing right now, and tell its agent what Shabash has for it.
+
+It's the UserPromptSubmit / Stop / Notification hook, and what it records are facts:
 
   UserPromptSubmit  you sent a prompt: Claude is working
   Stop              Claude finished its turn: it's waiting for you (and if it ended with a "NEEDS YOU:" line,
@@ -8,17 +10,21 @@
   PostToolUse       a tool ran: if Claude was asking, you answered and it's working again (written once, not per tool);
                     in a background playbook run Shabash is running, each step counted in its run-steps file
 
-On every prompt it also tells Claude the task this session is on, and to name the new one when the work moves on, with
-its to-do list (a short file Claude writes in ~/.shabash/checklists/_now/). After the next tool runs, it moves that mark
-into ~/.shabash/marks/<session>.jsonl, adds a "Task" line to events.jsonl, and writes the list as the task's checklist
-(checklists/<company>/thread-<id>.md, never over one it has). Shabash splits the session at the marks.
+On every prompt it also tells Claude the task this session is on, and to name the new one when the work
+moves on, with its to-do list (a short file Claude writes in ~/.shabash/checklists/_now/). After the
+next tool runs, it moves that mark into ~/.shabash/marks/<session>.jsonl, adds a "Task" line to
+events.jsonl, and writes the list as the task's checklist (checklists/<company>/thread-<id>.md, never
+over one it has). Shabash splits the session at the marks.
 
-On a prompt in a folder Shabash knows, it also hands Claude the current task's checklist (where it is, how far along,
-what's next; found by the task, else the branch or session) so Claude keeps it true as the conversation changes what
-the work needs.
+On a prompt in a folder Shabash knows, it also hands Claude the current task's checklist (where it is,
+how far along, what's next; found by the task, else the branch or session) so Claude keeps it true as
+the conversation changes what the work needs.
 
-Appends one short line to ~/.shabash/events.jsonl (or $SHABASH_HOME): the session id, the event, the time, the
-folder, the first words of a prompt, and for Stop/Notification a short reason. It stays on this Mac. Never blocks or fails the session; returns at once.
+Appends one short line to ~/.shabash/events.jsonl (or $SHABASH_HOME): the session id, the event, the
+time, the folder, the first words of a prompt, and for Stop/Notification a short reason. It stays on
+this Mac. It never fails the session, and returns at once. It can hold one back in two places: a Stop
+can be answered with more work (stop_sends.stop_send), and a subagent that left changes uncommitted is
+sent back once (agent_stopped).
 """
 
 from __future__ import annotations
@@ -38,7 +44,7 @@ from base import ensure_text
 # the hook's parts, one concern each: this file is its main() and the events it answers alone. A module is compiled
 # once and kept between runs; the file a hook starts as is compiled on every run
 import after_tool, chat_branch, chat_place, cleanup_ask, compact_note, day_start, event_log, mark_box, parks, prompt_note
-import standing_rules, stop_sends, turns
+import standing_rules, step_folder, stop_sends, turns
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
 
@@ -50,7 +56,10 @@ if TYPE_CHECKING:
 
 
 def _keep_checks(e: Event, home: str, sid: str) -> None:
-    """The repo's checks this turn says it did (checks_note.keep_done)."""
+    """Record the repo's checks this turn says it did.
+
+    checks_note.keep_done keeps them.
+    """
     import checks_note
 
     # the turn ends as it would; the PR's receipt still finds the line in the chat
@@ -59,8 +68,13 @@ def _keep_checks(e: Event, home: str, sid: str) -> None:
 
 
 def _asking(mark: str, kind: str, e: Event, rec: Mapping[str, object]) -> None:
-    """The marker file that says Claude is asking: made by a notification that asks, removed once the person has
-    answered (a tool ran, a prompt came, the turn ended). An idle notice isn't a question."""
+    """Make or remove the marker file that says the agent is asking the person something.
+
+    It's made by a notification that asks, and removed once the person has answered (a tool ran, a prompt
+    came, the turn ended).
+
+    An idle notice isn't a question.
+    """
     try:
         idle = kind == kinds.NOTIFICATION and (
             e.get("notification_type") == "idle_prompt"
@@ -69,7 +83,7 @@ def _asking(mark: str, kind: str, e: Event, rec: Mapping[str, object]) -> None:
         if kind == kinds.NOTIFICATION and not idle:
             os.makedirs(os.path.dirname(mark), exist_ok=True)
             open(mark, "w").close()
-        elif kind in ("Resumed", kinds.PROMPT, kinds.STOP) and own.exists(mark):
+        elif kind in ("Resumed", kinds.PROMPT, kinds.STOP) and own.is_path_there(mark):
             os.remove(mark)
     except OSError:  # the marker is a courtesy: the next event sets it right
         pass
@@ -89,24 +103,39 @@ ANSWERED_ALONE: dict[str, Callable[[Event], None]] = {
 
 
 def step_failed(e: Event) -> None:
-    """A shell step failed (Claude Code's PostToolUseFailure, Cursor's postToolUseFailure): when the agent marked it
-    as a run of one of its thread's checks, that check's failed result is kept (after_tool.check_ran). Nothing else is
-    read or kept of it, and the agent is told nothing."""
-    home, sid = flags.home(), agentio.session_id(e)
+    """Keep what a failed shell step still tells: a check's failed result, and any commit it made.
+
+    The event is Claude Code's PostToolUseFailure or Cursor's postToolUseFailure. When the agent marked the
+    step as a run of one of its thread's checks, that check's failed result is kept (after_tool.check_ran),
+    and a commit a script made before it failed is stamped (after_tool.scripted_commits).
+
+    Nothing else is read or kept of it, and the agent is told nothing.
+    """
+    home, sid = flags.find_data_home(), agentio.session_id(e)
     tidy_event(e, kinds.POST_TOOL)
     e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
+    step_folder.give_back(e, home, sid)
     after_tool.check_ran(e, home, sid, tell=False)
+    ran = after_tool.scripted_commits(e, home, sid)  # read once, so nothing of the step is left
+    if ran and ran[1]:
+        import commit_stamps
+
+        commit_stamps.stamp_commit(home, sid, e, ran=ran)
 
 
 def agent_started(e: Event) -> None:
-    """SubagentStart: an agent the chat sent is written down with its thread (agentwork), and told before its first
-    step how to work for it: Claude Code hands this context to the agent alone. Shabash's plan reader is also told
-    first which files to read, and its start is kept in the thread's log (planread). agentwork's note still goes with
-    it, since an agent of the reader's name may be the person's own (rule 3: the one-branch note), and when planread
-    has nothing to say it goes alone, as for any agent."""
+    """Record a subagent the session sent with its task, and tell it how to work for that task.
+
+    That's at SubagentStart: agentwork writes it down with its thread, and it's told before its first step:
+    Claude Code hands this context to the agent alone.
+
+    Shabash's plan reader is also told first which files to read, and its start is kept in the thread's log
+    (planread). agentwork's note still goes with it, since an agent of the reader's name may be the person's own (rule
+    3: the one-branch note), and when planread has nothing to say it goes alone, as for any agent.
+    """
     import agentwork, planread  # only for an agent's start and stop
 
-    home = flags.home()
+    home = flags.find_data_home()
     note = agentwork.started(e, home)
     reader = planread.started(e, home) if planread.is_reader(e) else None
     said = "\n\n".join(x for x in (reader, note) if x)
@@ -115,12 +144,15 @@ def agent_started(e: Event) -> None:
 
 
 def agent_stopped(e: Event) -> None:
-    """SubagentStop: an agent the chat sent finished. Held back once if it left changes uncommitted in a folder of its
-    own (Claude Code delivers the reason to the agent alone); else its last commit is written down (agentwork), and
-    what Shabash's plan reader made of its plan is kept in the thread's log (planread)."""
+    """Record what a finished subagent did, or hold it back once when it left changes uncommitted.
+
+    That's at SubagentStop. It's held for changes left in a folder of its own (Claude Code delivers the
+    reason to the agent alone); else its last commit is written down (agentwork), and what Shabash's plan
+    reader made of its plan is kept in the thread's log (planread).
+    """
     import agentwork, planread
 
-    home = flags.home()
+    home = flags.find_data_home()
     why = agentwork.finished(e, home)
     if why:
         print(json.dumps({"decision": "block", "reason": why}))
@@ -129,8 +161,12 @@ def agent_stopped(e: Event) -> None:
 
 
 def _wrote(tool: str, said: object) -> tuple[str | None, str] | None:
-    """The text of the file an Edit or Write changed, before and after it, as Claude Code's result says (tidystate.after);
-    None when it doesn't: another tool, a step that failed, or a file too long for its result to carry."""
+    """Return a file's text before and after an edit, or None when the step's result doesn't say.
+
+    The step is an Edit or Write, and the text is as Claude Code's result says
+    (tidystate.record_after_step). None for another tool, a step that failed, or a file too long for its
+    result to carry. The text before is None for a file a Write made.
+    """
     if not isinstance(said, dict):
         return None
     was, old, new = said.get("originalFile"), said.get("oldString"), said.get("newString")
@@ -150,8 +186,11 @@ def _wrote(tool: str, said: object) -> tuple[str | None, str] | None:
 
 
 def tidy_event(e: Event, kind: str) -> None:
-    """In a Tidy up chat, a step that can change files ended, or the turn did, or the person's next message came: whose
-    each change since is, is kept for Undo (tidystate). Never in the chat's way."""
+    """Record whose each change is in a clean-up session, so it can be undone.
+
+    That's in a Tidy up chat, when a step that can change files ended, or the turn did, or the person's next
+    message came: whose each change since is, is kept for Undo (tidystate). Never in the chat's way.
+    """
     with agentio.traced("tidystate.after"):
         tidy = openedchats.tidy_of(agentio.session_id(e))
         if not tidy:
@@ -159,21 +198,24 @@ def tidy_event(e: Event, kind: str) -> None:
         import tidystate
 
         if kind in (kinds.STOP, kinds.PROMPT):
-            tidystate.turn(tidy)
+            tidystate.record_turn_end(tidy)
         elif kind == kinds.POST_TOOL and (step := agentio.writes(e)):
-            tidystate.after(tidy, *step, _wrote(str(e.get("tool_name")), e.get("tool_response")))
+            tidystate.record_after_step(tidy, *step, _wrote(str(e.get("tool_name")), e.get("tool_response")))
 
 
 def chore_event(e: Event, kind: str, ours: bool) -> None:
-    """Log any message in a chore chat Shabash opened (openedchats.chore_chat: a clean-up, Tidy up, Share...).
+    """Log an event of a session Shabash opened for one small job, with no task made of it.
+
+    It's a chore chat (openedchats.chore_chat: a clean-up, Tidy up, Share...).
 
     What it's doing is logged, marked "chore", so the app knows the window and the folder are in use and makes no
-    thread of it (live.events, rows.new_sessions), and what it sends to GitHub is. No task is taken, no list, branch or
-    issue is linked to it, and its Stop is never answered with more work, so it never joins the thread whose list its
-    job names (Generate steps). /thread is answered (row_link.open_row). ours: Shabash sent this prompt, so the line
-    about macOS's popup may show (prompt_note.say_popup)."""
+    thread of it (live.read_last_events, rows.new_sessions), and what it sends to GitHub is. No task is taken, no
+    list, branch or issue is linked to it, and its Stop is never answered with more work, so it never joins the thread
+    whose list its job names (Generate steps). /thread is answered (row_link.open_row). ours: Shabash sent this
+    prompt, so the line about macOS's popup may show (prompt_note.say_popup).
+    """
     tidy_event(e, kind)
-    home = flags.home()
+    home = flags.find_data_home()
     sid, mark = _chat_of(e, home)
     turns.note_said(e, kind, home, sid)
     if prompt_note.opens_row(e, kind):
@@ -187,8 +229,11 @@ def chore_event(e: Event, kind: str, ours: bool) -> None:
 
 
 def no_thread(e: Event, kind: str, ours: bool) -> bool:
-    """Whether this event is a chat's that never has a thread, logged here and nothing more: Start of day's, or a chore
-    chat Shabash opened. ours: Shabash sent this prompt (openedchats.on_event)."""
+    """Whether this event is from a session that never has a task, logged here when it is.
+
+    Nothing more is done for it: it's Start of day's chat, or a chore chat Shabash opened. ours says Shabash
+    sent this prompt (openedchats.on_event).
+    """
     if day_start.day_chat_logged(e, kind, ours):
         prompt_note.opens_row(e, kind)  # /thread in a Start chat still opens the app, on All threads
         return True
@@ -224,16 +269,19 @@ def main() -> None:
     ours = openedchats.on_event(kind, agentio.session_id(e), e.get("prompt"))
     if no_thread(e, kind, ours):
         return
-    home = flags.home()
+    home = flags.find_data_home()
     sid, mark = _chat_of(e, home)
     place, took = _note_turn(e, kind, home, sid)
     if prompt_note.opens_row(e, kind):
         return
+    ended = e.get("cwd")
     if kind == kinds.POST_TOOL:
+        step_folder.give_back(e, home, sid)  # what the step did to git is read from where it started
         _answer_tool(e, home, sid, took)
     logged = _logged_as(e, kind, home, mark)
     if logged is None:
         return  # the usual tool step: two stats, nothing written
+    e["cwd"] = ended  # its line says where the agent is now
     rec = _record(e, logged, home, ours, mark)
     _answer_turn(e, logged, home, sid, rec, place)
 
@@ -278,7 +326,9 @@ def _logged_as(e: Event, kind: str, home: str, mark: str | None) -> str | None:
 def _record(e: Event, kind: str, home: str, ours: bool, mark: str | None) -> dict[str, object]:
     """Return the event's log line, with what it says of the popup and the asking mark.
 
-    event_log.record builds the line for events.jsonl.     ours: Shabash sent this prompt, so the line about macOS's popup may show (prompt_note.say_popup)."""
+    event_log.record builds the line for events.jsonl.
+
+    ours: Shabash sent this prompt, so the line about macOS's popup may show (prompt_note.say_popup)."""
     os.makedirs(home, exist_ok=True)
     rec = event_log.record(e, kind)
     prompt_note.say_popup(e, home, ours, rec.get("where"))
@@ -313,9 +363,12 @@ def _answer(out: Mapping[str, object] | None) -> None:
 
 
 def _answer_tool(e: Event, home: str, sid: str, took: TookMark | None) -> None:
-    """Count the run's step, then print the hook's answer for one tool call: what Shabash tells Claude after it, in
-    each agent's shape, or the line alone when Claude is told nothing. Writes the step count, commit stamps and task
-    state on the way (_run_step, after_tool)."""
+    """Count the run's step, then print what Shabash tells the agent after one tool call.
+
+    It's in each agent's shape, or the line alone when Claude is told nothing.
+
+    Writes the step count, commit stamps and task state on the way (_run_step, after_tool).
+    """
     _run_step(home, sid)
     said = after_tool.said_after_tool(e, home, sid, took)
     after = after_tool.after_tool(e, home, sid)
@@ -325,16 +378,23 @@ def _answer_tool(e: Event, home: str, sid: str, took: TookMark | None) -> None:
 
 
 def _tool_logged(e: Event, home: str, mark: str | None) -> bool:
-    """A tool step's sends to GitHub and applied changes logged; whether Claude was asking (its marker is there), so
-    the step means the person answered and the event goes on as "Resumed"."""
+    """Log what a tool step sent to GitHub or applied, and return whether the agent had been asking.
+
+    It was asking when its marker is there: the step then means the person answered, and the event goes on
+    as "Resumed".
+    """
     after_tool.log_sent(e, home)
     after_tool.log_applied(e, home)
-    return bool(mark and own.exists(mark))
+    return bool(mark and own.is_path_there(mark))
 
 
 def _stop(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | None:
-    """A turn's end: a rewind with no tool step checked (else checked at its first: nothing to say), whether the turn
-    was already carried on (Cursor's read from its loop_count), the checks it says it did kept, then what Stop sends."""
+    """Settle what a turn's end leaves to check, then return what the agent is sent on with, or None.
+
+    In order: a rewind with no tool step checked (else checked at its first: nothing to say), whether the
+    turn was already carried on (Cursor's read from its loop_count), keeping the checks it says it did, then
+    what Stop sends.
+    """
     standing_rules.rewound(e, home, sid)
     e["stop_hook_active"] = agentio.carried_on(e, home)
     _keep_checks(e, home, sid)
@@ -342,11 +402,15 @@ def _stop(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | None:
 
 
 def _run_step(home: str, sid: str | None) -> None:
-    """A background playbook run's tool step: its count in run-steps/<session>, in Shabash's own folder, which the
-    app's file watcher tells the engine of, so the run's card reads what it wrote partway (runs.STEPS_DIRTY). The
-    engine makes that file as the run starts and removes it as it ends (runs._background); the hook only counts in a
-    file that's there, never makes one, so a session that isn't a running run (one resumed after its run ended, any
-    other chat) writes nothing. A count that can't be written is lost, and the rest of the hook goes on."""
+    """Count one tool step of a playbook run Shabash is running in the background.
+
+    The count is in run-steps/<session>, in Shabash's own folder, which the app's file watcher tells the
+    engine of, so the run's card reads what it wrote partway (runs.STEPS_DIRTY).
+
+    The engine makes that file as the run starts and removes it as it ends (runs._background); the hook only counts in
+    a file that's there, never makes one, so a session that isn't a running run (one resumed after its run ended, any
+    other chat) writes nothing. A count that can't be written is lost, and the rest of the hook goes on.
+    """
     path = turns.run_steps(home, sid)
     if not path:
         return
@@ -369,13 +433,17 @@ def _run_step(home: str, sid: str | None) -> None:
 
 
 def given_again(e: Event) -> None:
-    """Give a chat its standing rules in full again when Claude Code started, resumed, cleared or compacted it.
+    """Make a session's standing rules due in full again once it started, resumed, cleared or compacted.
+
+    Claude Code says when it did.
 
     After a compaction they go at once, with the note, since the rest of a turn can run after it before the person's
     next message; a resumed or cleared chat gets them with its next message. A subagent's own compaction (Claude
     Code's agent_id on the event; its session_id is the chat's) is neither: the chat still holds what it was told, and
-    the agent gets its SubagentStart words back from Claude Code itself. A chat's start also prunes the chats' records."""
-    home, sid = flags.home(), agentio.session_id(e)
+    the agent gets its SubagentStart words back from Claude Code itself. A chat's start also prunes the chats'
+    records.
+    """
+    home, sid = flags.find_data_home(), agentio.session_id(e)
     if not sid or e.get("agent_id") or not agentio.profile(e).says_compacted:
         return
     _rules_due_again(e, home, sid)
@@ -430,8 +498,13 @@ def _compacted_note(e: Event, home: str, sid: str) -> None:
 
 
 def _say_notes(e: Event, home: str, sid: str, place: PlaceFn) -> None:
-    """The prompt's note (notes()), given to the agent with the prompt when there is one: in Claude Code, in full only
-    when it changed since it last went (standing_rules.note_as_said). The person's line is the full note's."""
+    """Give the agent the prompt's note when there is one.
+
+    It's notes()' note, given with the prompt: in Claude Code, in full only when it changed since it last
+    went (standing_rules.note_as_said).
+
+    The person's line is the full note's.
+    """
     standing_rules.settle_note(e, home, sid)
     ctx = prompt_note.notes(e, home, sid, place=place)
     if ctx:
@@ -444,11 +517,14 @@ def _say_notes(e: Event, home: str, sid: str, place: PlaceFn) -> None:
 
 
 def start_note(e: Event) -> None:
-    """Cursor's chat is starting: logged, so Shabash knows the chat and its folder before its first prompt, and told
-    how to name its task (Cursor takes notes here and after a tool step, not with each prompt: keep_command)."""
+    """Log that a Cursor session is starting, and tell its agent how to name its task.
+
+    It's logged so Shabash knows the chat and its folder before its first prompt. It's told here because
+    Cursor takes notes here and after a tool step, not with each prompt (keep_command).
+    """
     import datetime
 
-    home = flags.home()
+    home = flags.find_data_home()
     sid = agentio.session_id(e)
     if sid and agentio.helper_here(e):
         ctx = prompt_note.notes(e, home, sid)
@@ -468,7 +544,10 @@ def start_note(e: Event) -> None:
 
 
 def program_main() -> None:
-    """The hook for a session's event, started by name (mac/shabash_engine.py) or as a script."""
+    """Run the hook for one session event, so that a failure never reaches the session.
+
+    It's started by name (mac/shabash_engine.py) or as a script.
+    """
     with agentio.traced("session_event"):  # a hook must never get in the way of a session
         main()
 

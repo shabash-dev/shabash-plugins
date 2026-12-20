@@ -1,7 +1,9 @@
-"""A PR opened, marked ready or merged through GitHub's REST API with `gh api`, read as the `gh pr` command it is, so
-every hook checks it the way it checks that command: a REST call goes through only with the same checks. In a Claude
-cloud session GitHub's GraphQL API is blocked, and `gh pr create`, `gh pr ready` and `gh pr merge` use it, so there `gh api` is the agent's only way to open, ready or merge a PR; mergeroutes.py refused
-it, which left the agent no route at all.
+"""PR steps made through GitHub's REST API, read as the gh commands they stand for.
+
+It's a PR opened, marked ready or merged with `gh api`, read as the `gh pr` command it is, so every hook checks it the
+way it checks that command: a REST call goes through only with the same checks. In a Claude cloud session GitHub's
+GraphQL API is blocked, and `gh pr create`, `gh pr ready` and `gh pr merge` use it, so there `gh api` is the agent's
+only way to open, ready or merge a PR; mergeroutes.py refused it, which left the agent no route at all.
 
   gh api call                                          read as
   POST repos/<o>/<r>/pulls -f title= -f head=           gh pr create -R <o>/<r> --head <head> --base <base>
@@ -16,13 +18,14 @@ it, which left the agent no route at all.
 agentio.normalize reads every hook's event through as_gh, so the hook before a step holds it as the gh command, and
 the hooks after it stamp the PR it opened as one gh opened: the PR's link is taken from GitHub's answer (its
 html_url) as gh prints it. A PR's number only the shell knows ($(...), ${N:-4}) is read as NUMBER, the commands in its
-$(...) written before the call, with a `cd` back after any of theirs (_ran), and a method in a variable as the one that
-opens, readies or merges, so each block on those steps holds them. A command whose call can't be read that way stays as
-it was, and mergeroutes refuses it, naming the command to run: a PR opened with a body from a file (--input), a PR's
-number written as a placeholder ({n}, :number), a call after a shell's own word (do, then) or in a line handed to a
-shell (bash -c, eval), a command line with a heredoc other than a description written inline (tool_call.inlined), with
-$(...) in a command beside the call, or with a `cd` in a number's $(...) where the folder's own name has a ; or | in it
-(CUT). curl isn't read: `gh api` is the one REST route the refusal names.
+$(...) written before the call, with a `cd` back after any of theirs (_ran), and a method in a variable as the one
+that opens, readies or merges, so each block on those steps holds them. A command whose call can't be read that way
+stays as it was, and mergeroutes refuses it, naming the command to run: a PR opened with a body from a file (--input),
+a PR's number written as a placeholder ({n}, :number), a call after a shell's own word (do, then) or in a line handed
+to a shell (bash -c, eval), a command line with a heredoc other than a description written inline (tool_call.inlined),
+with
+$(...) in a command beside the call, or with a `cd` in a number's $(...) where the folder's own name has a ; or | in
+it (CUT). curl isn't read: `gh api` is the one REST route the refusal names.
 """
 
 from __future__ import annotations
@@ -58,16 +61,22 @@ HOW = {"squash": "--squash", "rebase": "--rebase"}  # gh pr merge's flag for a m
 
 
 def as_gh(cmd: str, cwd: str) -> str | None:
-    """The command with each `gh api` call that opens, readies or merges a PR written as its `gh pr` command, the
-    other commands as they were, joined as they were; None when it has no such call, or one that can't be read. cwd is
-    the folder it runs in."""
+    """Rewrite a command's API calls on PRs as gh's own, or None when it has none or can't be read.
+
+    Each `gh api` call that opens, readies or merges a PR is written as its `gh pr` command, the other commands as
+    they were, joined as they were; None when it has no such call, or one that can't be read. cwd is the folder it
+    runs in.
+    """
     if "api" not in cmd or "pulls" not in cmd:
         return None  # two string tests for every other step
     return _written(tool_call.inlined(cmd), cwd, 0)
 
 
 def _written(whole: str, here: str, depth: int) -> str | None:
-    """as_gh for a command line run in the folder here, or for one in a $(...) that gives a number, depth deep."""
+    """Rewrite one command line's API calls on PRs as gh's own, or None when it has none or can't be read.
+
+    It's as_gh for a command line run in the folder here, or for one in a $(...) that gives a number, depth deep.
+    """
     if cmdwords.without_heredocs(whole) != whole:
         return None  # a heredoc's text isn't the command's words: read as it was
     text, inner = _runs_out(cmdwords.uncommented(whole), numbers=True)
@@ -100,10 +109,13 @@ def _written(whole: str, here: str, depth: int) -> str | None:
 
 
 def _ran(run: str, here: str, depth: int) -> str:
-    """What a $(...) in the folder here runs, as commands to write before the call it gives a number to: its own, each
-    `gh api` call as gh's, after those of each $(...) in it, a few levels deep, in the folder that one runs in. A `cd` in
-    it ends with it, so one back to here follows, for a `cd` in quotes too, as the blocks follow those. The line is
-    split once, however many $(...) are in it: a hook has 5 seconds."""
+    """Write out the commands that give a call its PR number, so they can go before the call.
+
+    They're what a $(...) in the folder here runs: its own, each `gh api` call as gh's, after those of each $(...) in
+    it, a few levels deep, in the folder that one runs in. A `cd` in it ends with it, so one back to here follows, for
+    a `cd` in quotes too, as the blocks follow those. The line is split once, however many $(...) are in it: a hook
+    has 5 seconds.
+    """
     run = cmdwords.uncommented(run).strip()
     gh = _written(run, here, depth) if depth < 4 else None
     out: list[str] = []
@@ -117,7 +129,12 @@ def _ran(run: str, here: str, depth: int) -> str:
 
 
 def _moved(words: list[str], here: str) -> str:
-    """The folder after a command that ran in here: the one a `cd` goes to, else here. A subshell's ends with it."""
+    """Return the folder the line is in after a command that ran here.
+
+    It's the one a `cd` goes to, else here.
+
+    A subshell's ends with it.
+    """
     folder = stepwrites.cd_folder(cmdwords.strip(words))
     return here if folder is None else os.path.normpath(os.path.join(here, cmdwords.home_written(folder)))
 
@@ -127,9 +144,11 @@ def _cd(folder: str) -> str:
 
 
 def _runs_out(cmd: str, numbers: bool) -> tuple[str, list[str]]:
-    """The command line with each $(...) or `...` in it written as a variable (RUN), as its own words (a |) would split
-    the command it's in; and the command line inside each. numbers: only those that give a PR's number, quotes around
-    one or not."""
+    """Replace each command written inside a command line with a variable, and list what each one runs.
+
+    It's each $(...) or `...`, written as a variable (RUN), as its own words (a |) would split the command it's in;
+    and the command line inside each. numbers: only those that give a PR's number, quotes around one or not.
+    """
     out, at = "", 0
     inner: list[str] = []
     for start, end, run in cmdwords.runs(cmd):
@@ -146,7 +165,10 @@ def _runs_out(cmd: str, numbers: bool) -> tuple[str, list[str]]:
 
 
 def _runs_in(words: list[str], inner: list[str]) -> list[str]:
-    """The command line of each $(...) a command's words had, from _runs_out's."""
+    """List the command lines that were written inside a command's words.
+
+    They're those of each $(...) the words had, from _runs_out's.
+    """
     return [inner[int(n)] for w in words for n in RUN.findall(w) if int(n) < len(inner)]
 
 
@@ -154,13 +176,19 @@ _UNREAD: list[str] = []  # a call that does open, ready or merge a PR, but whose
 
 
 def may_be(method: str, wanted: str) -> bool:
-    """Whether a call's method is the one wanted, or one only the shell knows (a variable, $(...))."""
+    """Whether a call's method is the one wanted, or one only the shell knows.
+
+    Only the shell knows a variable or a $(...).
+    """
     return method == wanted or "$" in method or "`" in method
 
 
 def call_parts(rest: list[str]) -> tuple[str, str, dict[str, str], set[str], bool]:
-    """What a `gh api` call's words (after `api`) ask: (its method, upper case, "" when none is named; its endpoint; its
-    fields; which of them are typed (-F); whether its body comes from a file)."""
+    """Split an API call's words into its method, endpoint, fields and where its body comes from.
+
+    They're a `gh api` call's words, after `api`. It gives (its method, upper case, "" when none is named; its
+    endpoint; its fields; which of them are typed (-F); whether its body comes from a file).
+    """
     method, path, unread = "", "", False
     fields: dict[str, str] = {}
     typed: set[str] = set()
@@ -191,8 +219,10 @@ def call_parts(rest: list[str]) -> tuple[str, str, dict[str, str], set[str], boo
 
 
 def _call(words: list[str]) -> list[str] | None:
-    """gh's words for one command that is a `gh api` call opening, readying or merging a PR; _UNREAD for one that is
-    but can't be read; None for any other command."""
+    """Return the gh PR command that does what one API call does, or None for any other command.
+
+    It's for a `gh api` call opening, readying or merging a PR; _UNREAD for one that is but can't be read.
+    """
     if len(words) < 3 or not words[0].endswith("gh") or words[1] != "api":
         return None
     method, path, fields, typed, unread = call_parts(words[2:])
@@ -214,8 +244,11 @@ def _call(words: list[str]) -> list[str] | None:
 
 
 def _repo(at: re.Match[str]) -> list[str]:
-    """The flag that names an endpoint's repo; none for gh's own {owner}/{repo} or :owner/:repo, which is the repo
-    GH_REPO names or the folder's, as it is for a `gh pr` command with no -R."""
+    """Return the flag that names an endpoint's repo to gh, or nothing when gh fills the repo in itself.
+
+    Nothing for gh's own {owner}/{repo} or :owner/:repo, which is the repo GH_REPO names or the folder's, as it is for
+    a `gh pr` command with no -R.
+    """
     return [] if (at[1], at[2]) in (("{owner}", "{repo}"), (":owner", ":repo")) else ["-R", f"{at[1]}/{at[2]}"]
 
 
@@ -234,8 +267,11 @@ def _pairs(fields: dict[str, str], names: tuple[tuple[str, str], ...]) -> list[s
 
 
 def read_as_gh(e: Event) -> Event:
-    """The event with its shell step's `gh api` PR calls read as gh's (as_gh), and, after a PR opened that way,
-    GitHub's answer read as what gh prints: the PR's link alone. The event as it was otherwise."""
+    """Return an event with its API calls on PRs read as gh's own commands.
+
+    They're its shell step's `gh api` PR calls (as_gh), and, after a PR opened that way, GitHub's answer read as what
+    gh prints: the PR's link alone. The event as it was otherwise.
+    """
     inp = e.get("tool_input")
     cmd = inp.get("command") if e.get("tool_name") == "Bash" and isinstance(inp, dict) else None
     gh = as_gh(cmd, str(e.get("cwd") or os.getcwd())) if isinstance(cmd, str) else None
@@ -249,7 +285,10 @@ def read_as_gh(e: Event) -> Event:
 
 
 def _link(answer: str) -> str | None:
-    """The PR's page from GitHub's answer to a PR opened (its html_url), else the one link in a --jq answer."""
+    """Return the link to a PR that was just opened, from GitHub's answer, or None with no one link.
+
+    It's the answer's html_url, else the one link in a --jq answer.
+    """
     try:
         got = json.loads(answer)
     except ValueError:

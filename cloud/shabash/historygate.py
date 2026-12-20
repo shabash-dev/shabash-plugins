@@ -1,6 +1,8 @@
-"""No branch's history on GitHub is written over, so the agent can't ignore Shabash's notes. Shabash's notes say "merge,
-never rebase or force-push" once a branch is on GitHub (gitwho.keep_current); now the step is refused, saying to merge instead; and a step that goes against the person's
-Merge or Rebase is refused, naming the step their choice takes:
+"""Refuse a step that writes over a branch's history on GitHub, or goes against Merge or Rebase.
+
+It's refused so the agent can't ignore Shabash's notes. They say "merge, never rebase or force-push"
+once a branch is on GitHub (gitwho.keep_current); now the step is refused, saying to merge instead; and
+a step that goes against the person's Merge or Rebase is refused, naming the step their choice takes:
 
   step                                                            held
   git push --force, -f (alone or -uf), --force-with-lease,      with no-force-push: it writes over commits on GitHub
@@ -67,8 +69,11 @@ REBASE_REFUSED = (
 
 
 def held(e: Event, home: str) -> Said | None:
-    """Why this command's push, rebase or pull would write over a branch's history on GitHub, or why its way of
-    bringing the default branch (or the chat's branch) in goes against the person's Merge or Rebase; else None."""
+    """Say why a command's push, rebase, pull or merge is refused, or return None when it may go on.
+
+    It's refused when it would write over a branch's history on GitHub, or when its way of bringing the
+    default branch (or the chat's branch) in goes against the person's Merge or Rebase.
+    """
     import chat_place, gitcmd, repotop, tool_call, whogate
 
     cmd, cwd = tool_call.command(e), e.get("cwd")
@@ -106,9 +111,12 @@ def held(e: Event, home: str) -> Said | None:
 
 
 def _bringing(sub: str, args: list[str], words: list[str], where: str) -> tuple[str, str, str | None, str] | None:
-    """(rebase or merge, what it replays onto or merges in, the branch it changes or None for the one checked out, the
-    same step as a merge) for a rebase, a pull or a merge that brings commits in; None for one backing out or going on
-    (--abort, --continue), and for a merge that only fast-forwards (--ff-only) or names nothing."""
+    """Read what a rebase, a pull or a merge brings in, or return None when it brings in no one branch.
+
+    The answer is (rebase or merge, what it replays onto or merges in, the branch it changes or None for the
+    one checked out, the same step as a merge). None for one backing out or going on (--abort, --continue),
+    and for a merge that only fast-forwards (--ff-only) or names nothing, or several.
+    """
     if GOES_ON & set(args):
         return None
     if sub == "rebase":
@@ -131,15 +139,19 @@ def _bringing(sub: str, args: list[str], words: list[str], where: str) -> tuple[
 
 
 def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: ChatPlace, where: str) -> Said | None:
-    """The refusal when a step bringing the default branch or the chat's branch into another branch goes against the
-    person's Merge or Rebase in Workflow → Push (gitwho.bring_in), so the agent can't ignore the setting:
-    a rebase where they chose Merge; a merge into a branch not yet on GitHub where they chose Rebase. A branch on
-    GitHub always merges, as Workflow says under the choice ("Once a branch is on GitHub, always a merge"): a rebase
-    that would rewrite its pushed commits is refused here too, not only under no-force-push (R-rebase-pushed), and a
-    merge into one goes on either way."""
-    import chatbranches, chat_place, choices
+    """Refuse a step that goes against the person's Merge or Rebase, or return None when it doesn't.
 
-    defaults = chat_place.default_here(where, w.project)
+    The step brings the default branch or the chat's branch into another branch, and the choice is Workflow
+    → Push's (gitwho.bring_in), held so the agent can't ignore the setting. Refused are a rebase where they
+    chose Merge, and a merge into a branch not yet on GitHub where they chose Rebase.
+
+    A branch on GitHub always merges, as Workflow says under the choice ("Once a branch is on GitHub, always a
+    merge"): a rebase that would rewrite its pushed commits is refused here too, not only under no-force-push
+    (R-rebase-pushed), and a merge into one goes on either way.
+    """
+    import chatbranches, default_branch, choices
+
+    defaults = default_branch.default_here(where, w.project)
     if not defaults or branch in defaults:
         return None  # Shabash can't say which is the default branch, or it's the default branch keeping up itself
     into = chatbranches.pr_base(str(w.project.get("key") or ""), branch)
@@ -149,7 +161,7 @@ def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: ChatPlac
     ref = upstream.removeprefix("refs/heads/").removeprefix("refs/remotes/")
     if not any(ref in (b, f"origin/{b}") for b in names):
         return None  # not bringing either in: its own copy on GitHub, another thread's branch, an agent's
-    choice = choices.value("bring_in")
+    choice = choices.read_choice("bring_in")
     if kind == "rebase" and choice == "merge":
         return yes.refuse(CHOSEN["merge"].format(branch=branch, ref=upstream))
     if kind == "rebase" and _rewrites_pushed(where, upstream, branch):
@@ -164,8 +176,13 @@ VALUED = {"--onto", "-x", "--exec", "-s", "--strategy", "-X", "--strategy-option
 
 
 def _rebase_args(args: list[str]) -> tuple[str, str | None]:
-    """(the upstream a rebase replays onto, the branch it rewrites or None for the one checked out). With --onto,
-    the commits rewritten are still those after the upstream argument; with none, the branch's own upstream."""
+    """Return what a rebase replays onto and the branch it rewrites.
+
+    The branch is None for the one checked out.
+
+    With --onto, the commits rewritten are still those after the upstream argument; with none, the branch's own
+    upstream.
+    """
     plain, skip = [], False
     for a in args:
         if skip:
@@ -198,7 +215,10 @@ REBASE_ON = {"true", "yes", "on", "1", "merges", "interactive", "i", "m", "prese
 
 
 def options_given(words: list[str]) -> list[str]:
-    """git's own -c options before its subcommand, each as it was typed (git -c pull.rebase=true pull)."""
+    """List the settings a git command gives before its subcommand, each as it was typed.
+
+    They're git's own -c options (git -c pull.rebase=true pull).
+    """
     import gitcmd
 
     out, i = [], 1
@@ -210,14 +230,20 @@ def options_given(words: list[str]) -> list[str]:
 
 
 def settings_given(words: list[str]) -> dict[str, str]:
-    """{key: value} of those options, keys lower-cased as git reads them."""
+    """Return the settings a git command gives for itself, by key.
+
+    They're options_given's, as {key: value}, keys lower-cased as git reads them.
+    """
     given = (x.partition("=") for x in options_given(words))
     return {key.lower(): value or "true" for key, _, value in given}
 
 
 def _pull_rebases(args: list[str], given: dict[str, str], where: str) -> bool:
-    """Whether this git pull rebases, as git decides: its last --rebase/-r/--no-rebase/--ff-only wins, else
-    branch.<name>.rebase, else pull.rebase (each from -c first, then git's own settings files, read by git)."""
+    """Whether a git pull rebases, as git decides it.
+
+    Its last --rebase/-r/--no-rebase/--ff-only wins, else branch.<name>.rebase, else pull.rebase (each from
+    -c first, then git's own settings files, read by git).
+    """
     said = None  # type: bool | None
     for a in args:
         if a in ("--rebase", "-r") or a.startswith("--rebase="):
@@ -237,8 +263,11 @@ def _pull_rebases(args: list[str], given: dict[str, str], where: str) -> bool:
 
 
 def _pull_args(args: list[str]) -> tuple[str, str]:
-    """(what a git pull rebases onto, as this Mac last fetched it; the same pull as a merge). git pull with no remote
-    pulls the branch's upstream; with a remote and a branch, that remote's copy of it."""
+    """Return what a git pull brings in, and the same pull written as a merge.
+
+    What it brings in is what it would rebase onto, as this Mac last fetched it. A `git pull` with no remote
+    pulls the branch's upstream; with a remote and a branch, that remote's copy of it.
+    """
     plain, skip = [], False
     for a in args:
         if skip:
@@ -254,16 +283,20 @@ def _pull_args(args: list[str]) -> tuple[str, str]:
 
 
 def _rewrites_pushed(where: str, upstream: str, branch: str) -> bool:
-    """Whether the rebase rewrites a commit already on GitHub: one on origin/<branch> (as this Mac last fetched it)
-    that the upstream doesn't have. A rebase that replays only commits never pushed goes on."""
+    """Whether a rebase rewrites a commit already on GitHub.
+
+    That's one on origin/<branch> (as this Mac last fetched it) that the upstream doesn't have.
+
+    A rebase that replays only commits never pushed goes on.
+    """
     n = git(where, "rev-list", "--count", f"origin/{branch}", f"^{upstream}", "--")
     return bool(n and n.isdigit() and int(n) > 0)
 
 
 def git(where: str, *argv: str) -> str | None:
     """git's answer in the folder, or None when it fails."""
-    import flags, reads
+    import programpaths, programruns
 
-    r = reads.run_captured([flags.program("git"), "-C", where, *argv], "chat-tracking", timeout=2)
+    r = programruns.run_captured([programpaths.require_program("git"), "-C", where, *argv], "chat-tracking", timeout=2)
     out = r.stdout.strip()
     return out if r.returncode == 0 and out and out != "HEAD" else None

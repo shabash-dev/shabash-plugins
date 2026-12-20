@@ -1,6 +1,10 @@
-"""The checks a repo gets: yours (~/.shabash/checks.json) as you chose them for it on Workflow, or its team
-standard's. One rule for the engine (a job's checks, the app's Checks) and for the hooks, which ask the agent to do
-them in its own chat (checks_note). And the line an agent says them done with, read alike by the receipt and the hooks."""
+"""Say which checks a repo gets, the person's own or its team's, and which ones an agent said are done.
+
+Yours (~/.shabash/checks.json) are as you chose them for it on Workflow; the team's are its standard's.
+
+One rule for the engine (a job's checks, the app's Checks) and for the hooks, which ask the agent to do them in its
+own chat (checks_note). And the line an agent says them done with, read alike by the receipt and the hooks.
+"""
 
 from __future__ import annotations
 
@@ -18,15 +22,20 @@ if TYPE_CHECKING:
 DONE = re.compile(r"^[^\w\n]*checks done:\s*(\S.*)$", re.I | re.M)
 
 
-def state(saved: object) -> dict[str, object]:
-    """checks.json as read (saved), with the default checks when it holds none of your own: no file, one that's empty
-    or isn't an object (cut off or edited by hand), or one holding only what Shabash keeps beside them
-    (srv_checks.link_once's "linked"), so the defaults stay this version's until you save a check of your own."""
+def fill_default_checks(saved: object) -> dict[str, object]:
+    """Return the person's saved checks, or the default ones when they saved none of their own.
+
+    saved is checks.json as read.
+
+    No file, one that's empty or isn't an object (cut off or edited by hand), or one holding only what Shabash keeps
+    beside them (srv_checks.link_once's "linked"), so the defaults stay this version's until you save a check of your
+    own.
+    """
     if holds_checks(saved):
         for c in base.ensure_list(saved["checks"]):
-            current(c)
+            update_check_words(c)
         return saved
-    from checks import DEFAULT_CHECKS
+    from checks import DEFAULT_CHECKS  # lazy: start-up
 
     return {
         "checks": [dict(c, builtin=True) for c in DEFAULT_CHECKS],
@@ -37,15 +46,23 @@ def state(saved: object) -> dict[str, object]:
 
 
 def holds_checks(saved: object) -> TypeGuard[dict[str, object]]:
-    """Whether checks.json as read holds checks of your own: an object with "checks". One without (no file, or only
-    link_once's record) is the defaults, here and wherever the file is named (srv_work.post_open_file)."""
+    """Whether the saved file holds checks of the person's own.
+
+    That's checks.json as read, an object with "checks".
+
+    One without (no file, or only link_once's record) is the defaults, here and wherever the file is named
+    (srv_work.post_open_file).
+    """
     return isinstance(saved, dict) and "checks" in saved
 
 
-def current(c: object) -> None:
-    """One of your saved checks, put in this version's words when it's a default kept exactly as an earlier version said
-    it (checks.EARLIER): checks.json copies every default once you save any check. One you edited stays yours."""
-    from checks import DEFAULT_CHECKS, EARLIER
+def update_check_words(c: object) -> None:
+    """Put a saved check in this version's words when it's a default nobody edited.
+
+    That's one kept exactly as an earlier version said it (checks.EARLIER): checks.json copies every default once you
+    save any check. One you edited stays yours.
+    """
+    from checks import DEFAULT_CHECKS, EARLIER  # lazy: start-up
 
     if isinstance(c, dict):
         for d in DEFAULT_CHECKS:
@@ -53,10 +70,13 @@ def current(c: object) -> None:
                 c["prompt"] = d["prompt"]
 
 
-def wordings(prompt: object) -> list[str]:
-    """Every text whose run counts for a check with this prompt: its own, and for one that's a default's, now or before
-    (checks.EARLIER), the other too. None for a prompt that isn't text."""
-    from checks import DEFAULT_CHECKS, EARLIER
+def list_check_wordings(prompt: object) -> list[str]:
+    """List every wording whose run counts for a check with this prompt.
+
+    That's its own, and for one that's a default's, now or before (checks.EARLIER), the other too. None for a prompt
+    that isn't text.
+    """
+    from checks import DEFAULT_CHECKS, EARLIER  # lazy: start-up
 
     if not isinstance(prompt, str):
         return []
@@ -65,9 +85,13 @@ def wordings(prompt: object) -> list[str]:
 
 
 def your_checks(st: Mapping[str, object]) -> list[dict[str, object]]:
-    """The checks in checks.json as read (checks_state): each entry that's a check, an object with a text id, name
-    and prompt, the same objects the file holds, so a change to one is written. An entry edited by hand into
-    something else is passed over by every reader, and kept in the file."""
+    """List the saved checks that are whole, passing over any entry broken by hand.
+
+    They're those in checks.json as read (checks_state): each entry that's an object with a text id, name and prompt,
+    the same objects the file holds, so a change to one is written.
+
+    An entry edited by hand into something else is passed over by every reader, and kept in the file.
+    """
     return [
         c
         for c in base.ensure_list(st.get("checks"))
@@ -76,17 +100,25 @@ def your_checks(st: Mapping[str, object]) -> list[dict[str, object]]:
 
 
 def own_standard(p: Mapping[str, object], saved: Mapping[str, object] | None = None) -> repochoices.Standard | None:
-    """The checks you chose for repo p on Workflow, saved under each of its folders; None until you did.
-    saved: repo-choices.json, read once by a caller asking about every repo."""
+    """Return the checks the person chose for a repo on Workflow, or None until they did.
+
+    They're saved under each of the repo's folders.
+
+    Saved: repo-choices.json, read once by a caller asking about every repo.
+    """
     return next(
-        (c for f in base.ensure_list(p.get("paths")) if (c := repochoices.standard(f, saved)) is not None), None
+        (c for f in base.ensure_list(p.get("paths")) if (c := repochoices.read_standard(f, saved)) is not None), None
     )
 
 
 def repo_standard(st: Mapping[str, object], p: Mapping[str, object]) -> dict[str, list[str]]:
-    """The checks your repo p gets, by check id: on every change (required) and before a release. The repo's own
-    (repochoices, set on Workflow, under each of its folders), else your choice for every repo (checks.json's
-    standard)."""
+    """Return the IDs of the checks a repo of the person's gets on every change and before a release.
+
+    Those are its required and release lists.
+
+    The repo's own (repochoices, set on Workflow, under each of its folders), else your choice for every repo
+    (checks.json's standard).
+    """
     mine = own_standard(p)
     if mine is not None:
         return {"required": mine["required"], "release": mine["release"]}
@@ -94,9 +126,12 @@ def repo_standard(st: Mapping[str, object], p: Mapping[str, object]) -> dict[str
     return {k: [x for x in base.ensure_list(every.get(k)) if isinstance(x, str)] for k in repochoices.STANDARD}
 
 
-def required(p: Project, st: Mapping[str, object]) -> list[dict[str, str]]:
-    """The checks this repo requires before a merge: the repo's team standard, else your own. [{id, name, prompt}],
-    the id the team check each is (base.team_check_id), so a squad's standard is matched to them by it."""
+def list_required_checks(p: Project, st: Mapping[str, object]) -> list[dict[str, str]]:
+    """List the checks a repo requires before a merge, its team's or else the person's own.
+
+    [{id, name, prompt}], the id the team check each is (base.team_check_id), so a squad's standard is matched to them
+    by it.
+    """
     std = p.get("standard")
     team = [c for c in (std["checks"] if std else []) if c.get("required") is not False]
     if team:
@@ -108,11 +143,14 @@ def required(p: Project, st: Mapping[str, object]) -> list[dict[str, str]]:
             }
             for c in team
         ]
-    return chosen(p, st, "required")
+    return list_chosen_checks(p, st, "required")
 
 
-def chosen(p: Mapping[str, object], st: Mapping[str, object], which: str) -> list[dict[str, str]]:
-    """Yours for repo p, as repo_standard has them: on every change (required) or before a release (release)."""
+def list_chosen_checks(p: Mapping[str, object], st: Mapping[str, object], which: str) -> list[dict[str, str]]:
+    """List the person's own checks for a repo, either on every change or before a release.
+
+    They're as repo_standard has them: which is required (on every change) or release (before a release).
+    """
     ids = repo_standard(st, p)[which]
     return [
         {"id": base.team_check_id(c), "name": base.ensure_text(c["name"]), "prompt": base.ensure_text(c["prompt"])}
@@ -122,9 +160,14 @@ def chosen(p: Mapping[str, object], st: Mapping[str, object], which: str) -> lis
 
 
 def said_done(text: str, checks: Iterable[Mapping[str, str]]) -> list[str]:
-    """The IDs of the checks ({id, name}) said done on text's "Checks done:" lines, each once. The line names them, the
-    only key it carries: a name is matched as a whole phrase whatever its case and punctuation ("Test pass ✅"), a
-    longer one before one inside it ("Test pass" before "Test"), and checks of one name are all said done by it."""
+    """List the IDs of the checks an agent said it finished, each once.
+
+    checks are {id, name}, said done on text's "Checks done:" lines.
+
+    The line names them, the only key it carries: a name is matched as a whole phrase whatever its case and
+    punctuation ("Test pass ✅"), a longer one before one inside it ("Test pass" before "Test"), and checks of one name
+    are all said done by it.
+    """
     phrases: dict[str, list[str]] = {}
     for c in checks:
         if _words(c["name"]):

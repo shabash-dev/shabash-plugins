@@ -1,6 +1,6 @@
 """Write a typed thread's PR description from its record, beside its list.
 
-The file is `<list>.pr.md`. pr_text gives the description from a Record (threadrecord.fold), in prbody's parts; write_pr puts it beside the list
+The file is `<list>.pr.md`. pr_text gives the description from a Record (threadrecord.fold_events), in prbody's parts; write_pr puts it beside the list
 when /pr or /merge asks for it, for `gh pr create --body-file`: written then and not again, so what the agent adds to
 it (the review's part, a step for after the merge) stays until the next command. pr_file tells a hook which files are
 such descriptions.
@@ -33,7 +33,7 @@ def pr_path(lst: str) -> str:
 
     Return where a list's PR description goes: `<list>.pr.md` beside it.
     """
-    return threaddocs.beside(lst, PR)
+    return threaddocs.build_sibling_path(lst, PR)
 
 
 def pr_file(p: str) -> bool:
@@ -52,7 +52,7 @@ def _left(record: threadrecord.Record, tests: list[TestLine]) -> list[str]:
     unanswered and each check of the person's or a teammate's not passed, by its ID.
     """
     p = base.make_plain_line
-    out = [f"{p(a['text'])} ({a['id']})" for a in record["asks"] if threadrecord.holding(a)]
+    out = [f"{p(a['text'])} ({a['id']})" for a in record["asks"] if threadrecord.keeps_thread_open(a)]
     out += [f"{p(q['text'])} ({q['id']})" for q in record["questions"] if q["answer"] is None]
     out += [f"Try: {p(t['text'])} ({t['id']})" for t in tests if t["kind"] != "claude" and t["state"] != "passed"]
     return [checklist_text.item_line(x) for x in out]
@@ -130,7 +130,7 @@ def pr_text(record: threadrecord.Record) -> str:
     closed = {a["id"] for a in record["asks"] if a["state"] == "closed"}
     ask_of = {c["id"]: c["ask"] for c in record["checks"]}
     tests = [
-        t for t in threadview.checks(record) if ask_of.get(t["id"]) not in closed
+        t for t in threadview.list_tab_checks(record) if ask_of.get(t["id"]) not in closed
     ]  # a closed ask's checks hold nothing
     parts = (
         (prbody.BEFORE, _left(record, tests) or [prbody.NOTHING_LEFT]),
@@ -150,12 +150,12 @@ def write_pr(home: str, tid: str) -> str | None:
     description as it does for an old thread.
     """
     try:
-        events = threadlog.read(home, tid)
-        c = listread.by_id(tid) if threadlog.typed(events) else None
+        events = threadlog.read_events(home, tid)
+        c = listread.by_id(tid) if threadlog.is_typed(events) else None
         if not c or c["archived"]:
             return None
         p = pr_path(c["path"])
-        belowfiles.replace_below(listindex.ROOT, p, pr_text(threadrecord.fold(events)))
+        belowfiles.replace_below(listindex.ROOT, p, pr_text(threadrecord.fold_events(events)))
         return p
     except OSError:
         base.log_failure(f"threadpr.write_pr {tid}")

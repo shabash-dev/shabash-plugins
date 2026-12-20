@@ -1,8 +1,9 @@
-"""Which repo a folder is in, which branch is checked out there, and whether a branch exists, read from git's own files:
-no git process, so the answer doesn't wait on a busy Mac (a hook has 5 s in all, and a git asked under load took
-longer than its 2).
+"""Say which repo and branch a folder is on, and whether a branch exists, from git's own files.
 
-git keeps these answers in a few small files: the `.git` folder above the folder (or, in a worktree, a `.git` file
+No git process is run, so the answer doesn't wait on a busy Mac (a hook has 5 s in all, and a git asked
+under load took longer than its 2).
+
+Git keeps these answers in a few small files: the `.git` folder above the folder (or, in a worktree, a `.git` file
 that points to the worktree's own git folder, whose `commondir` points to the repo's), that git folder's HEAD, which
 names the branch (`ref: refs/heads/<name>`) or a commit (detached), and the refs, one file each or a line in
 packed-refs. The functions here read those as git does, and say None for everything they don't settle the way git
@@ -16,7 +17,7 @@ would, so the caller asks git:
     (git then says `heads/<name>`); a ref file that isn't a commit (empty, or itself a `ref:`)
   - a file that doesn't read
 
-Environment variables (GIT_DIR and the like) are never read (CLAUDE.md rule 2): a chat started with them set is
+Environment variables (GIT_DIR and the like) are never read (AGENTS.md rule 2): a chat started with them set is
 answered as git answers without them. A ref is taken as existing when its file names a commit, without opening the
 object it names (git --verify also checks the object is there: a repo missing objects differs).
 
@@ -37,7 +38,7 @@ _KNOWN = {"objectformat", "worktreeconfig", "noop", "preciousobjects", "partialc
 
 
 class GitCheckout(NamedTuple):
-    """A checkout as find reads it, every path real.
+    """A checkout as git's own files give it, every path real.
 
     Still a tuple, so `top, _, _, branch = found` unpacks it."""
 
@@ -47,9 +48,12 @@ class GitCheckout(NamedTuple):
     branch: str | None  # None: detached
 
 
-def find(folder: str | None, why: str | None) -> GitCheckout | None:
-    """The checkout `folder` is in, as `git rev-parse --show-toplevel --git-common-dir --abbrev-ref HEAD` would say it,
-    or None when git's files don't settle it the way git would (the module's docstring lists those): ask git then."""
+def find_checkout(folder: str | None, why: str | None) -> GitCheckout | None:
+    """Return the checkout a folder is in, or None when git's files don't settle it.
+
+    It's as `git rev-parse --show-toplevel --git-common-dir --abbrev-ref HEAD` would say it. On None (the
+    module's docstring lists when), ask git.
+    """
     dirs = _repo(folder, why)
     if not dirs:
         return None
@@ -59,15 +63,20 @@ def find(folder: str | None, why: str | None) -> GitCheckout | None:
 
 
 def has_ref(folder: str | None, ref: str, why: str | None) -> bool | None:
-    """Whether `ref` (refs/heads/<b>, refs/remotes/origin/<b>) names a commit in the repo `folder` is in, as
-    `git rev-parse --verify --quiet <ref>` would say, or None when git's files don't settle it: ask git then."""
+    """Whether a branch names a commit in a folder's repo, or None when git's files don't settle it.
+
+    ref is refs/heads/<b> or refs/remotes/origin/<b>. It's as `git rev-parse --verify --quiet <ref>` would say;
+    on None, ask git.
+    """
     dirs = _repo(folder, why)
     return _ref(dirs[2], ref, why) if dirs else None
 
 
-def commit(folder: str | None, why: str | None) -> str | None:
-    """The commit checked out in the checkout folder is in (its branch's, or a detached HEAD's), as `git rev-parse
-    HEAD` would say it, or None when git's files don't settle it: ask git then."""
+def find_head_commit(folder: str | None, why: str | None) -> str | None:
+    """Return the commit checked out in a folder's checkout, or None when git's files don't settle it.
+
+    It's its branch's, or a detached HEAD's, as `git rev-parse HEAD` would say it; on None, ask git.
+    """
     dirs = _repo(folder, why)
     if not dirs:
         return None
@@ -82,9 +91,13 @@ _REF_BAD_CHARS = frozenset(" ~^:?*[\\\x7f")
 
 
 def head_branch(gitdir: str, why: str | None) -> tuple[str | None] | None:
-    """(the branch the checkout's HEAD names, or None when it's detached at a commit), from its own HEAD file alone, or
-    None when that file doesn't say it plainly (gone, a link, another shape): one small read, without find's checks of
-    the repo's refs and settings, for a caller that only needs the ref file HEAD points at (gitstatus._shared_files)."""
+    """Return the branch a checkout is on, from its HEAD file alone.
+
+    The answer is (the branch HEAD names, or None when it's detached at a commit), or None when that file
+    doesn't say it plainly (gone, a link, another shape): one small read, without find_checkout's checks of the
+    repo's refs and settings, for a caller that only needs the ref file HEAD points at
+    (gitstatus._shared_files).
+    """
     if reads.at(gitdir, why).islink("HEAD"):
         return None
     head = (_text(gitdir, "HEAD", why) or "").strip()
@@ -95,10 +108,13 @@ def head_branch(gitdir: str, why: str | None) -> tuple[str | None] | None:
 
 
 def ref_name_ok(name: str) -> bool:
-    """Whether git would take name as a branch (`git check-ref-format --branch`'s rules): no `..`, no `/` at either end
-    or twice, no part that starts with `.` or ends `.lock`, no space, control character or any of `~ ^ : ? * [ \\`,
-    no `@{`, not `@`, not ending `.`, not starting `-`, not HEAD. Stricter than git only for `@` (git takes it as the
-    branch checked out). A name from a command's text is checked before it's put in a path."""
+    """Whether git would take a name as a branch's.
+
+    By `git check-ref-format --branch`'s rules: no `..`, no `/` at either end or twice, no part that starts with
+    `.` or ends `.lock`, no space, control character or any of `~ ^ : ? * [ \\`, no `@{`, not `@`, not ending
+    `.`, not starting `-`, not HEAD. Stricter than git only for `@` (git takes it as the branch checked out). A
+    name from a command's text is checked before it's put in a path.
+    """
     return not (
         not name
         or name in ("@", "HEAD")
@@ -114,9 +130,12 @@ def ref_name_ok(name: str) -> bool:
 
 
 def branch_commit(folder: str | None, branch: str, why: str | None) -> str | None:
-    """The commit a local branch is at, in the repo folder is in (refs/heads/<branch>, loose or packed), as `git
-    rev-parse <branch>` would say it, or None when git's files don't settle it, or when git wouldn't take the name
-    (ref_name_ok: it's never put in a path then)."""
+    """Return the commit a local branch is at, or None when git's files don't settle it.
+
+    The branch is in the repo folder is in (refs/heads/<branch>, loose or packed), and the answer is as `git
+    rev-parse <branch>` would say it. None too when git wouldn't take the name (ref_name_ok: it's never put in a
+    path then).
+    """
     if not ref_name_ok(branch):
         return None
     dirs = _repo(folder, why)
@@ -124,7 +143,10 @@ def branch_commit(folder: str | None, branch: str, why: str | None) -> str | Non
 
 
 def _sha(common: str, ref: str, why: str | None) -> str | None:
-    """The commit a ref names (its own file, or its line in packed-refs), or None when it names none git's files settle."""
+    """Return the commit a ref names, or None when it names none git's files settle.
+
+    It's read from the ref's own file, or its line in packed-refs.
+    """
     place = reads.at(common, why)
     if place.lexists(ref) and not place.isdir(ref):
         if place.islink(ref):
@@ -139,15 +161,17 @@ def _sha(common: str, ref: str, why: str | None) -> str | None:
 
 
 def _repo(folder: str | None, why: str | None) -> tuple[str, str, str] | None:
-    """(the work tree's top, this checkout's git folder, the repo's shared one) for a folder whose repo git's files
-    settle, else None."""
+    """Return where a folder's repo and its git folders are, or None when git's files don't settle it.
+
+    They're (the work tree's top, this checkout's git folder, the repo's shared one).
+    """
     if not folder:
         return None
     here = _on_disk(os.path.realpath(folder), why)
     if not here or ".git" in here.split(os.sep):
         return None  # not there (a worktree removed with its chat still open), or inside a git folder
     top = _top(here, why)
-    dirs = gitdirs(top, why) if top else None
+    dirs = find_git_dirs(top, why) if top else None
     if not (top and dirs):
         return None
     gitdir, common = (os.path.realpath(d) for d in dirs)
@@ -157,9 +181,12 @@ def _repo(folder: str | None, why: str | None) -> tuple[str, str, str] | None:
 
 
 def _shaped(top: str, gitdir: str, common: str, why: str | None) -> bool:
-    """Whether the checkout has the plain shape these files are read in: a `.git` folder, or a `.git` file of exactly
-    `gitdir: <path>` (git refuses any other); a HEAD file that isn't a link; and a shared git folder with its objects
-    and refs (git keeps looking up past a `.git` without them)."""
+    """Whether a checkout has the plain layout these files are read in.
+
+    That's a `.git` folder, or a `.git` file of exactly `gitdir: <path>` (git refuses any other); a HEAD file
+    that isn't a link; and a shared git folder with its objects and refs (git keeps looking up past a `.git`
+    without them).
+    """
     dot = reads.at(top, why)
     if dot.isfile(".git") and not re.fullmatch(r"gitdir: [^\n]+\n?", _text(top, ".git", why) or ""):
         return False
@@ -168,12 +195,14 @@ def _shaped(top: str, gitdir: str, common: str, why: str | None) -> bool:
 
 
 def _on_disk(path: str, why: str | None) -> str | None:
-    """The folder's path as the disk spells it (on a Mac's case-insensitive disk, `code/App` typed as `code/app` is
-    `code/App`, as git's getcwd says it), or None when it isn't a folder."""
+    """Return a folder's path as the disk spells it, or None when it isn't a folder.
+
+    On a Mac's case-insensitive disk, `code/App` typed as `code/app` is `code/App`, as git's getcwd says it.
+    """
     place = reads.at(path, why)
     if not place.isdir():
         return None
-    import fcntl
+    import fcntl  # lazy: start-up
 
     get = getattr(fcntl, "F_GETPATH", None)  # macOS: the path of an open file, from the file system
     if get is None:
@@ -191,22 +220,30 @@ def _on_disk(path: str, why: str | None) -> str | None:
 
 
 def _top(here: str, why: str | None) -> str | None:
-    """The nearest folder at or above here with a .git in it, looked for as git looks, or None (_walk)."""
+    """Return the nearest folder at or above this one that holds a .git, or None.
+
+    It's looked for as git looks (_walk).
+    """
     found = _walk(here, why)
     return found or None
 
 
-def outside(folder: str | None, why: str | None) -> bool:
-    """Whether git would say the folder is in no repo at all: it's there, and no .git or git folder is at or above it
-    on its disk (git stops looking at a disk's edge). A folder with no git (research, writing) needs no git asked."""
+def is_outside_git(folder: str | None, why: str | None) -> bool:
+    """Whether git would say a folder is in no repo at all.
+
+    It's there, and no .git or git folder is at or above it on its disk (git stops looking at a disk's edge). A folder
+    with no git (research, writing) needs no git asked.
+    """
     here = _on_disk(os.path.realpath(folder), why) if folder else None
     return here is not None and ".git" not in here.split(os.sep) and _walk(here, why) == ""
 
 
 def _walk(here: str, why: str | None) -> str | None:
-    """Up from here, as git looks: the folder holding the nearest .git; "" when there's none up to the top of the disk
-    the folder is on; None for a git folder on the way (a bare repo, which git answers as one) or a folder that
-    can't be looked at."""
+    """Look up from a folder, as git does, for the nearest folder that holds a .git.
+
+    "" when there's none up to the top of the disk the folder is on; None for a git folder on the way (a bare repo,
+    which git answers as one) or a folder that can't be looked at.
+    """
     tried: list[str] = []
     top, out = here, None
     try:
@@ -232,8 +269,10 @@ def _walk(here: str, why: str | None) -> str | None:
 
 
 def _plain(top: str, gitdir: str, common: str, why: str | None) -> bool:
-    """Whether the repo is the person's and its settings leave git reading it as these files are read: git's answer is
-    then the files' answer."""
+    """Whether a repo is the person's own, with settings that let git's files be read plainly.
+
+    Its settings must leave git reading it as these files are read: git's answer is then the files' answer.
+    """
     try:
         if any(reads.at(d, why).stat().st_uid != os.getuid() for d in (top, gitdir, common)):
             return False  # someone else's: git refuses it unless told it's safe (safe.directory)
@@ -252,10 +291,12 @@ def _plain(top: str, gitdir: str, common: str, why: str | None) -> bool:
 
 
 def remote_url(folder: str | None, remote: str, why: str | None) -> str | None:
-    """The URL a remote of the repo folder is in has, as its config file says it (`[remote "<remote>"]`'s `url`, the
-    value git's `remote set-url` writes): what git was told, before any `insteadOf` rewrites it. None when git's files
-    don't settle it: no repo they settle (_repo), a URL quoted, commented or given more than once, or one set in a
-    worktree's own config."""
+    """Return a remote's URL as the repo's config file says it, or None when git's files don't settle it.
+
+    The repo is the one folder is in, and the URL is `[remote "<remote>"]`'s `url`, the value git's `remote
+    set-url` writes: what git was told, before any `insteadOf` rewrites it. None for no repo they settle
+    (_repo), a URL quoted, commented or given more than once, or one set in a worktree's own config.
+    """
     dirs = _repo(folder, why)
     if not dirs:
         return None
@@ -272,8 +313,11 @@ def remote_url(folder: str | None, remote: str, why: str | None) -> str | None:
 
 
 def _settings(text: str, lower: bool = True) -> list[tuple[str, str, str]] | None:
-    """A git config file's (section, key, value) lines, sections and keys lowercased (`[remote "origin"]` is
-    `remote "origin"`), values too unless lower is False, or None for a line it doesn't read as git would."""
+    """List the settings in a git config file, or None when a line can't be read as git would.
+
+    Each is (section, key, value), sections and keys lowercased (`[remote "origin"]` is `remote "origin"`),
+    values too unless lower is False.
+    """
     out, section = [], ""
     for raw in text.splitlines():
         line = raw.strip()
@@ -309,7 +353,10 @@ def _reads_as_files(settings: list[tuple[str, str, str]]) -> bool:
 
 
 def _head(gitdir: str, common: str, why: str | None) -> tuple[str | None] | None:
-    """(the branch checked out, or None when detached), or None when HEAD doesn't settle it as git would."""
+    """Return the branch checked out, or None when HEAD doesn't settle it as git would.
+
+    It's in a tuple of one: (the branch,), or (None,) when detached.
+    """
     head = (_text(gitdir, "HEAD", why) or "").strip()
     if head.startswith(_HEAD_REF):
         branch = head[len(_HEAD_REF) :]
@@ -322,7 +369,10 @@ def _head(gitdir: str, common: str, why: str | None) -> tuple[str | None] | None
 
 
 def _ambiguous(gitdir: str, common: str, branch: str, why: str | None) -> bool:
-    """Whether git would spell the branch `heads/<name>`: another ref or a file in the git folder has its name."""
+    """Whether something else in the repo shares a branch's name, so git would spell it out longer.
+
+    Git then says `heads/<name>`: another ref or a file in the git folder has its name.
+    """
     for d in (gitdir, common):
         if reads.at(d, why).lexists(branch):
             return True  # a file of git's by that name (a branch called ORIG_HEAD, say)
@@ -333,8 +383,11 @@ def _ambiguous(gitdir: str, common: str, branch: str, why: str | None) -> bool:
 
 
 def _ref(common: str, ref: str, why: str | None) -> bool | None:
-    """True when the ref's file names a commit (its own file, or its line in packed-refs), False when it has neither,
-    None when it has a file that isn't a commit (empty, or itself a `ref:`)."""
+    """Whether a ref names a commit, or None when its file isn't one.
+
+    True for its own file, or its line in packed-refs; False when it has neither; None for a file that's empty,
+    or itself a `ref:`.
+    """
     place = reads.at(common, why)
     if place.lexists(ref) and not place.isdir(ref):  # a folder by that name (refs/remotes/origin) isn't the ref
         if place.islink(ref):
@@ -345,10 +398,15 @@ def _ref(common: str, ref: str, why: str | None) -> bool | None:
     return any(line.split(" ", 1)[1:] == [ref] for line in packed.splitlines() if _SHA.match(line))
 
 
-def gitdirs(path: str | None, why: str | None) -> tuple[str, str] | None:
-    """(this checkout's git dir, the repo's common git dir), or None when path isn't the top of a checkout. Recorded as
-    git's (reads.py): a look at .git, and the read of its pointer file in a worktree. The paths as git's files spell
-    them (normalised, links not followed): gitstate's fingerprint and watch are keyed by them."""
+def find_git_dirs(path: str | None, why: str | None) -> tuple[str, str] | None:
+    """Return a checkout's git folder and its repo's shared one, or None when there's no checkout here.
+
+    They're (this checkout's git dir, the repo's common git dir), and None is for a path that isn't the top of a
+    checkout.
+
+    Recorded as git's (reads.py): a look at .git, and the read of its pointer file in a worktree. The paths as git's
+    files spell them (normalised, links not followed): gitstate's fingerprint and watch are keyed by them.
+    """
     own = _own_gitdir(path, why)
     if own is None:
         return None
@@ -357,8 +415,11 @@ def gitdirs(path: str | None, why: str | None) -> tuple[str, str] | None:
 
 
 def _own_gitdir(path: str | None, why: str | None) -> tuple[str, bool] | None:
-    """This checkout's own git dir, and whether its .git is a pointer file (a second checkout, a git worktree), or None
-    when path isn't the top of a checkout. Reads only path's own .git."""
+    """Return a checkout's own git folder and whether it's a worktree's, or None when it isn't a checkout.
+
+    A worktree's .git is a pointer file (a second checkout). None when path isn't the top of a checkout. Reads
+    only path's own .git.
+    """
     git = reads.at(os.path.join(path or "", ".git"), why)
     g = git.path
     if git.isdir():
@@ -387,11 +448,14 @@ def common_dir(gd: str, why: str | None) -> str:
 
 
 def main_checkout(top: str, why: str | None, allowed: Callable[[str], bool]) -> str:
-    """The repo's main checkout for the top of a checkout, links resolved: a second checkout of it (a git worktree,
-    which Claude makes when two chats work in one repo) answers with the folder its shared git folder is in; any other,
-    itself. Where the person's own choices for a repo are kept (repochoices.py), so every checkout of it has them.
-    allowed: whether the person ticked a folder. The main checkout's git folder is read only when it is; else top.
-    top itself must be one they ticked: its .git is read."""
+    """Return the repo's main checkout for a checkout of it, or the same folder when there's none to name.
+
+    Links are resolved: a second checkout of it (a git worktree, which Claude makes when two chats work in one
+    repo) answers with the folder its shared git folder is in; any other, itself. Where the person's own choices
+    for a repo are kept (repochoices.py), so every checkout of it has them. allowed: whether the person ticked a
+    folder. The main checkout's git folder is read only when it is; else top. top itself must be one they
+    ticked: its .git is read.
+    """
     own = _own_gitdir(top, why)
     if own is None or not own[1]:
         return top
@@ -405,15 +469,36 @@ def main_checkout(top: str, why: str | None, allowed: Callable[[str], bool]) -> 
     return os.path.realpath(main)
 
 
+def head_of(remote: str, git: Callable[..., str | None]) -> str | None:
+    """Return the repo's default branch as git's copy of a remote's HEAD names it, or None.
+
+    That copy is refs/remotes/<remote>/HEAD, which clone and fetch take from the remote. It's None too when the branch
+    it names is gone: after a rename on GitHub, a pruning fetch removes the old branch and leaves HEAD naming it. Every
+    reader asks here, so a stale name never stands for the default. git runs git in the repo, the caller's way, and
+    gives None or "" for no answer.
+    """
+    ref = f"refs/remotes/{remote}/HEAD"
+    name = (git("symbolic-ref", "--short", "-q", ref) or "").strip().removeprefix(f"{remote}/")
+    return name if name and git("rev-parse", "-q", "--verify", ref) else None
+
+
 def remote_head(common: str, remote: str, why: str | None) -> str | None:
-    """The branch the remote's HEAD names (refs/remotes/<remote>/HEAD, as `git remote set-head` or a clone writes it),
-    the repo's default branch, from the checkout's common git folder (find's third part). None when the file isn't
-    there or doesn't read as a symbolic ref."""
+    """Return the repo's default branch as its remote names it, or None when git's files don't say.
+
+    It's head_of's answer read from git's own files: the branch refs/remotes/<remote>/HEAD names, in the checkout's
+    common git folder (find's third part).
+
+    None when the file isn't there, doesn't read as a symbolic ref, or names a branch that's gone (it has neither a
+    file of its own nor a packed-refs line).
+    """
     ref = (_text(common, f"refs/remotes/{remote}/HEAD", why) or "").strip()
     pre = f"ref: refs/remotes/{remote}/"
-    if not ref.startswith(pre):
+    if not ref.startswith(pre) or ref == pre:
         return None
-    return ref[len(pre) :] or None
+    target = ref.removeprefix("ref: ")
+    packed = (_text(common, "packed-refs", why) or "").splitlines()
+    there = _text(common, target, why) is not None or any(x.split(" ")[-1] == target for x in packed)
+    return ref.removeprefix(pre) if there else None
 
 
 def _text(d: str, f: str, why: str | None) -> str | None:

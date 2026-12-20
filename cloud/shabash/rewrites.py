@@ -1,24 +1,24 @@
-"""A thread keeps its commits after a rebase, so every part of the app works the same after one.
+"""Keep a task's commits known after a rebase, so every part of the app works the same after one.
+
 Shabash knows a thread's commits by the ID each had when it was made: the hook's stamp in commit-marks.jsonl. A rebase
 replays them under new IDs, so each stamped commit's copy is stamped too, with its original's chat, task and thread,
-as one more line of commit-marks.jsonl whose copy_of names the original (stamp_copies). Every reader keeps matching
-by ID; one that lists or counts a thread's commits takes each copy in its original's place (current).
+as one more line of commit-marks.jsonl whose copy_of names the original (stamp_copies). Every reader keeps matching by
+ID; one that lists or counts a thread's commits takes each copy in its original's place (list_current_stamps).
 
 A rebase is read from git's own record: a branch's reflog note of a rebase's end (MOVED), the branch's tip before it
 and after. That move's own commits on each side are paired by patch id (what each changes, whatever its ID), as
 git's cherry check pairs them; a commit the rebase dropped, or one whose change it altered (a conflict fixed), has no
-copy. Seen right after Claude's rebasing step (after_tool) and at each refresh (a rebase run in Terminal). Imports only modules the hooks carry a copy of (mac/build.sh copies this one too)."""
+copy. Seen right after Claude's rebasing step (after_tool) and at each refresh (a rebase run in Terminal). Imports only modules the hooks carry a copy of (mac/build.sh copies this one too).
+"""
 
 from __future__ import annotations
 
-import json, os, re
-import flags, reads
+import json, os, re, subprocess, time
+import base, flags, gitplace, levers, own, programpaths, programruns, reads, threadlog
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Iterable, Mapping
-
-    import threadlog
 
     Move = tuple[str, str, str]  # one rebase of a branch: (the tip before, the tip after, the commit it replayed onto)
 
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 MOVED = re.compile(r"^(rebase|pull)( [^(]*)? \(finish\)")
 ONTO = re.compile(r" onto ([0-9a-f]{7,64})(:|$)")  # the commit it replayed onto, as each of those notes names it
 MARKS = "commit-marks.jsonl"
-LINES = ("added", "removed")  # a commit's lines each way, in its stamp and its thread's log line (counted)
+LINES = ("added", "removed")  # a commit's lines each way, in its stamp and its thread's log line (count_commit_lines)
 # each rebase's pairs and the commits it dropped, by "<tip before> <tip after>": commits never change, so an answer git
 # gave is kept for good (in the data folder, so a hook run doesn't pair again what an earlier one did), and one it
 # didn't give is asked again next time. onto is read from the same note as the tip after, so never differs for one key
@@ -37,24 +37,30 @@ _PAIRED: dict[str, tuple[dict[str, str], list[str]]] = {}
 
 
 class Unanswered(Exception):
-    """git didn't answer by the caller's deadline (a hook's time): which copies there are can't be told."""
+    """Raised when git doesn't answer in time, so which copies there are can't be told.
+
+    The time is the caller's deadline (a hook's time).
+    """
 
 
 def _git(at: str, *args: str, stdin: str | None = None, deadline: float | None = None) -> str | None:
-    """git's answer in the folder, or None when it fails or isn't allowed there. With a deadline (time.monotonic's), git
-    has only the time left, and a git that doesn't answer in it raises Unanswered: a hook's caller tells "can't be
-    told" from "no copy"."""
-    import subprocess, time
+    """Return git's answer in a folder, or None when it fails or isn't allowed there.
+
+    With a deadline (time.monotonic's), git has only the time left, and a git that doesn't answer in it raises
+    Unanswered: a hook's caller tells "can't be told" from "no copy".
+    """
 
     left = 10.0 if deadline is None else min(10.0, deadline - time.monotonic())
     if left <= 0:
         raise Unanswered()
-    argv = [flags.program("git"), "-C", at, *args]
+    argv = [programpaths.require_program("git"), "-C", at, *args]
     try:
         if stdin is None:
-            r = reads.run_captured(argv, "chat-tracking", timeout=left)
+            r = programruns.run_captured(argv, "chat-tracking", timeout=left)
         else:
-            r = reads.run_process(argv, "chat-tracking", input=stdin, capture_output=True, text=True, timeout=left)
+            r = programruns.run_process(
+                argv, "chat-tracking", input=stdin, capture_output=True, text=True, timeout=left
+            )
     except (OSError, subprocess.TimeoutExpired):  # not answered: no copy found now, looked for again next time
         if deadline is not None:
             raise Unanswered() from None
@@ -62,15 +68,17 @@ def _git(at: str, *args: str, stdin: str | None = None, deadline: float | None =
     return r.stdout if r.returncode == 0 else None  # git's no (a folder that isn't a repo): no copy, as an answer
 
 
-def counted(folder: str, sha: str, files: int | None = None) -> tuple[int, int] | None:
-    """A commit's lines (added, removed) from `git diff-tree --numstat -z`, each file's `<added>\t<removed>\t<path>`,
-    `-` for a binary file's, which git counts no lines in (trust rule 1). None for one of more files
-    than levers.LINES_COUNTED_FILES_AT_MOST, whose count would hold its hook past its budget (git takes about 0.08 ms a
-    file), and where git gives no answer. files: how many files it changed, so a commit past that is never counted;
-    not given only for a rebase's copy of a counted original (stamp_copies), whose files its original's count
-    already bounded, so its one numstat is checked against the same cap after. A copy of an uncounted original is
-    never counted."""
-    import levers
+def count_commit_lines(folder: str, sha: str, files: int | None = None) -> tuple[int, int] | None:
+    """Count the lines a commit added and removed, or None when it's too big or git gives no answer.
+
+    They come from `git diff-tree --numstat -z`, each file's `<added>\\t<removed>\\t<path>`, `-` for a binary file's,
+    which git counts no lines in (trust rule 1). Too big is more files than levers.LINES_COUNTED_FILES_AT_MOST, whose
+    count would hold its hook past its budget (git takes about 0.08 ms a file).
+
+    Files: how many files it changed, so a commit past that is never counted; not given only for a rebase's copy of a
+    counted original (stamp_copies), whose files its original's count already bounded, so its one numstat is checked
+    against the same cap after. A copy of an uncounted original is never counted.
+    """
 
     if files is not None and files > levers.LINES_COUNTED_FILES_AT_MOST:
         return None
@@ -83,16 +91,20 @@ def counted(folder: str, sha: str, files: int | None = None) -> tuple[int, int] 
     return sum(int(x[0]) for x in said if x[0].isdigit()), sum(int(x[1]) for x in said if x[1].isdigit())
 
 
-def moves(
+def list_rebases(
     at: str,
     branches: Iterable[str],
     logs: Mapping[str, list[tuple[str, str]]] | None = None,
     deadline: float | None = None,
 ) -> dict[str, list[Move]]:
-    """{branch: [(the tip before, the tip after, the commit it replayed onto)]} for each rebase of each branch, from its
-    reflog, oldest first; a branch with none left out. A rebase whose note names no onto is left out: its own commits
-    can't be told from what it replayed them onto. logs: the branches' reflogs a caller already read ({refs/heads/<b>:
-    [(commit, git's note)]}, newest first, as `git log -g` lists them), else read here in one git process for them all."""
+    """List each branch's rebases, oldest first, from its reflog.
+
+    It gives {branch: [(the tip before, the tip after, the commit it replayed onto)]}; a branch with none is left out.
+
+    A rebase whose note names no onto is left out: its own commits can't be told from what it replayed them onto.
+    logs: the branches' reflogs a caller already read ({refs/heads/<b>: [(commit, git's note)]}, newest first, as `git
+    log -g` lists them), else read here in one git process for them all.
+    """
     refs = [f"refs/heads/{b}" for b in branches]
     if not refs:
         return {}
@@ -110,7 +122,10 @@ def moves(
 
 
 def _reflogs(at: str, refs: list[str], deadline: float | None = None) -> dict[str, list[tuple[str, str]]]:
-    """{ref: [(commit, git's note)]}, newest first: the refs' reflogs, in one git process."""
+    """Read several refs' reflogs in one git process, newest first.
+
+    It gives {ref: [(commit, git's note)]}.
+    """
     fmt = "--format=%gD%x09%H%x09%gs"
     log = _git(at, "log", "-g", fmt, "--ignore-missing", *refs, "--", deadline=deadline) or ""
     by_ref: dict[str, list[tuple[str, str]]] = {}
@@ -121,10 +136,15 @@ def _reflogs(at: str, refs: list[str], deadline: float | None = None) -> dict[st
     return by_ref
 
 
-def pairs(at: str, move: Move, deadline: float | None = None) -> tuple[dict[str, str], set[str]]:
-    """({a commit only before the move: its copy after it}, the commits only before it that have none: dropped),
-    paired by patch id. A patch id two commits on one side share pairs neither: which is which can't be told. ({},
-    set()) when git can't say now, asked again next time."""
+def pair_commits(at: str, move: Move, deadline: float | None = None) -> tuple[dict[str, str], set[str]]:
+    """Pair each commit a rebase replayed with its copy, and list those it dropped.
+
+    It gives ({a commit only before the move: its copy after it}, the commits only before it that have none: dropped),
+    paired by patch id.
+
+    A patch id two commits on one side share pairs neither: which is which can't be told. ({}, set()) when git can't
+    say now, asked again next time.
+    """
     key = f"{move[0]} {move[1]}"
     if not _PAIRED:
         _PAIRED.update(_kept())
@@ -139,11 +159,13 @@ def pairs(at: str, move: Move, deadline: float | None = None) -> tuple[dict[str,
 
 
 def _kept() -> dict[str, tuple[dict[str, str], list[str]]]:
-    """The pairs kept in the data folder (_keep), {} when there are none or the file can't be read."""
-    import own
+    """Return the commit pairs kept in the data folder, or none when the file isn't there or can't be read.
+
+    _keep writes them. With none it's {}.
+    """
 
     try:
-        with own.open_text(os.path.join(flags.home(), PAIRS)) as fh:
+        with own.open_text(os.path.join(flags.find_data_home(), PAIRS)) as fh:
             d = json.load(fh)
     except (OSError, ValueError):  # none kept yet, or cut short as it was written: paired again
         return {}
@@ -152,13 +174,15 @@ def _kept() -> dict[str, tuple[dict[str, str], list[str]]]:
 
 
 def _keep() -> None:
-    import own
 
-    own.write_json(os.path.join(flags.home(), PAIRS), {k: [v[0], v[1]] for k, v in _PAIRED.items()})
+    own.write_json(os.path.join(flags.find_data_home(), PAIRS), {k: [v[0], v[1]] for k, v in _PAIRED.items()})
 
 
 def _paired(at: str, move: Move, deadline: float | None = None) -> tuple[dict[str, str], set[str]] | None:
-    """The move's own commits on each side (before's that after lacks; after's above onto), paired by patch id."""
+    """Ask git to pair a rebase's commits with their copies, or return None when it doesn't answer.
+
+    They're the move's own commits on each side (before's that after lacks; after's above onto), paired by patch id.
+    """
     before, after, onto = move
     old = _git(at, "rev-list", "--no-merges", before, f"^{after}", f"^{onto}", "--", deadline=deadline)
     new = _git(at, "rev-list", "--no-merges", after, f"^{before}", f"^{onto}", "--", deadline=deadline)
@@ -191,23 +215,31 @@ def _by_id(commits: list[str], ids: Mapping[str, str]) -> dict[str, list[str]]:
     return out
 
 
-def copies(
+def map_copies(
     at: str,
     branches: Iterable[str],
     logs: Mapping[str, list[tuple[str, str]]] | None = None,
     deadline: float | None = None,
 ) -> dict[str, dict[str, str]]:
-    """{branch: {a commit: its copy now}} across every rebase of each branch its reflog records (moves; logs as there),
-    a copy rebased again followed from its first original to its newest; a branch with none left out. Only the branch's own rebases: another
-    branch's rebase that replays one of its commits (a branch made from it) makes that branch's copy, never this one's.
-    No git process for a branch never rebased, once the reflogs are read. deadline: as _git's."""
-    mv_of = moves(at, branches, logs, deadline)
+    """Map each rebased commit to its copy now, for each branch that has any.
+
+    It gives {branch: {a commit: its copy now}} across every rebase of each branch its reflog records (list_rebases;
+    logs as there), a copy rebased again followed from its first original to its newest; a branch with none left out.
+
+    Only the branch's own rebases: another branch's rebase that replays one of its commits (a branch made from it)
+    makes that branch's copy, never this one's. No git process for a branch never rebased, once the reflogs are read.
+    deadline: as _git's.
+    """
+    mv_of = list_rebases(at, branches, logs, deadline)
     return {b: got for b, mv in mv_of.items() for got in [_followed(at, mv, deadline)] if got}
 
 
-def newest(step: Mapping[str, str]) -> dict[str, str]:
-    """{an original: its newest copy} from {a commit: the copy one rebase made of it}: a copy rebased again is followed
-    from its first original to its newest, and is no original of its own; a loop of copies stops where it comes back."""
+def map_newest_copies(step: Mapping[str, str]) -> dict[str, str]:
+    """Map each original commit to its newest copy, following one that was rebased again.
+
+    It gives {an original: its newest copy} from {a commit: the copy one rebase made of it}. A copy rebased again is
+    no original of its own; a loop of copies stops where it comes back.
+    """
     out = {}
     made = set(step.values())
     for old in step:
@@ -222,35 +254,45 @@ def newest(step: Mapping[str, str]) -> dict[str, str]:
 
 
 def _followed(at: str, mv: list[Move], deadline: float | None = None) -> dict[str, str]:
-    """{a commit: its copy after the last of these rebases (one branch's moves, oldest first)}, for each commit no
-    rebase made: a copy rebased again is followed from its first original to its newest."""
+    """Map each commit no rebase made to its copy after the last of one branch's rebases.
+
+    mv is the branch's moves, oldest first.
+
+    A copy rebased again is followed from its first original to its newest.
+    """
     step: dict[str, str] = {}
     dropped: set[str] = set()
     for move in mv:
-        got, gone = pairs(at, move, deadline)
+        got, gone = pair_commits(at, move, deadline)
         step.update(got)
         dropped |= gone
     # a copy a later rebase dropped is left out: its change reached the branch another way
-    return {old: now for old, now in newest(step).items() if now not in dropped}
+    return {old: now for old, now in map_newest_copies(step).items() if now not in dropped}
 
 
 def copy_on(
     at: str, branches: Iterable[str], sha: object, kept: dict[str, dict[str, str]], deadline: float | None = None
 ) -> str | None:
-    """The copy of commit sha that one of these branches' own rebases made, or None: what "this branch holds that
-    commit" asks once a rebase replayed it under a new ID (another thread's PR it's built on). kept: the branches'
-    copies, read of git once for a caller's questions. With a deadline, Unanswered when git doesn't answer in time."""
+    """Return the copy of a commit that one of these branches' own rebases made, or None.
+
+    What "this branch holds that commit" asks once a rebase replayed it under a new ID (another thread's PR it's built
+    on). kept: the branches' copies, read of git once for a caller's questions. With a deadline, Unanswered when git
+    doesn't answer in time.
+    """
     if not isinstance(sha, str) or not sha:
         return None
     want = [b for b in branches if b and b not in kept]
     if want:
-        got = copies(at, want, deadline=deadline)
+        got = map_copies(at, want, deadline=deadline)
         kept.update({b: got.get(b, {}) for b in want})
     return next((kept[b][sha] for b in branches if b and sha in kept.get(b, {})), None)
 
 
 def branches_at(at: str, commit: object, deadline: float | None = None) -> list[str]:
-    """This Mac's branches whose tip is commit (a PR's head as GitHub has it), however each was named when pushed."""
+    """List this Mac's branches whose tip is a given commit, however each was named when pushed.
+
+    The commit is a PR's head as GitHub has it.
+    """
     if not isinstance(commit, str) or not commit:
         return []
     out = _git(
@@ -260,12 +302,15 @@ def branches_at(at: str, commit: object, deadline: float | None = None) -> list[
 
 
 def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
-    """Stamps each stamped commit's rebased copy, on the branch it was stamped on, with the stamp in force for the
-    original (its last: a commit stamped again for another thread is that thread's, one taken back with `unfiled` is
-    no thread's), as copy_of the original, once. With folders, only the stamps made in the repos they're in (a step's
-    own); else every stamp's. How many copies it stamped."""
+    """Stamp each stamped commit's rebased copy as its original is, and return how many it stamped.
+
+    Each copy is stamped once, on the branch its original was stamped on, as copy_of the original, with the stamp in
+    force for the original (its last: a commit stamped again for another thread is that thread's, one taken back with
+    `unfiled` is no thread's). With folders, only the stamps made in the repos they're in (a step's own); else every
+    stamp's.
+    """
     path = os.path.join(home, MARKS)
-    marks = stamps(home)
+    marks = read_stamps(home)
     if not marks:
         return 0
     stamped = {str(m.get("sha")) for m in marks}
@@ -284,7 +329,7 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
         by_repo.setdefault(key, (cwd, set()))[1].add(branch)
         todo.append((m, key, sha, branch))
     # each repo's branches' copies, asked of git once for all its branches and work copies
-    found = {key: copies(cwd, branches) for key, (cwd, branches) in by_repo.items()}
+    found = {key: map_copies(cwd, branches) for key, (cwd, branches) in by_repo.items()}
     lines = []
     for m, key, sha, branch in todo:
         new = found[key].get(branch, {}).get(sha)
@@ -296,7 +341,7 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
             drop = ("copy_of", "ask", "touches", "outside", "brought", *LINES)
             kept = {k: v for k, v in m.items() if k not in drop}
             typed: dict[str, object] = {"outside": False, "brought": True} if "outside" in m else {}
-            got = counted(by_repo[key][0], new) if typed and "added" in m else None
+            got = count_commit_lines(by_repo[key][0], new) if typed and "added" in m else None
             typed.update(dict(zip(LINES, got)) if got else {})
             lines.append({**kept, "sha": new, "copy_of": sha, **typed})
     if lines:
@@ -307,74 +352,90 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
 
 
 def log_copies(home: str, lines: list[dict[str, object]]) -> None:
-    """Each copy just stamped for a thread, as a `commit` line of that thread's own log (threadlog) that names the
-    commit it replaces (copy_of), by Shabash: git's reflog told it, whoever rebased. So the thread read from its log
-    alone lists the commit by its copy's ID, in its original's place (threadlog.rebuilt). Each typed thread's three
-    files are then written again from its log (threadfiles.write), so a step done on the original reads re-run."""
-    import threadfiles, threadlog
-    from base import maybe_text, ensure_text
+    """Write each copy just stamped for a task into that task's own log, naming the commit it replaces.
+
+    It's a `commit` line of the thread's log (threadlog) with copy_of, by Shabash: git's reflog told it, whoever
+    rebased.
+
+    So the thread read from its log alone lists the commit by its copy's ID, in its original's place
+    (threadlog.rebuild_thread). Each typed thread's three files are then written again from its log
+    (threadfiles.write_files), so a step done on the original reads re-run.
+    """
+    import threadfiles  # lazy: start-up
 
     for m in lines:
-        threadlog.note(
+        threadlog.note_event(
             home,
             m.get("id"),
             {
                 "by": threadlog.SHABASH,
                 "kind": "commit",
-                "sha": ensure_text(m.get("sha")),
-                "copy_of": ensure_text(m.get("copy_of")),
-                "subject": ensure_text(m.get("subject")),
-                "sid": maybe_text(m.get("sid")),
-                "branch": maybe_text(m.get("branch")),
-                "repo": maybe_text(m.get("repo")),
+                "sha": base.ensure_text(m.get("sha")),
+                "copy_of": base.ensure_text(m.get("copy_of")),
+                "subject": base.ensure_text(m.get("subject")),
+                "sid": base.maybe_text(m.get("sid")),
+                "branch": base.maybe_text(m.get("branch")),
+                "repo": base.maybe_text(m.get("repo")),
                 **({"outside": False, "brought": True} if m.get("outside") is False else {}),
                 **lines_of(m),
             },
         )
     for tid in {m.get("id") for m in lines}:
-        if isinstance(tid, str) and threadlog.path(home, tid):
-            threadfiles.write(home, tid)
+        if isinstance(tid, str) and threadlog.build_log_path(home, tid):
+            threadfiles.write_files(home, tid)
 
 
 def lines_of(m: Mapping[str, object]) -> threadlog.Event:
-    """A commit's stamp's lines each way (LINES) for its log line, when it has both."""
+    """Return the lines added and removed on a commit's stamp, for its log line.
+
+    They're the stamp's LINES, when it has both; else nothing.
+    """
     added, removed = m.get("added"), m.get("removed")
     return {"added": added, "removed": removed} if type(added) is int and type(removed) is int else {}
 
 
 def _repo(cwd: str, keys: dict[str, str | None]) -> str | None:
-    """The repo a folder is in, by its git folder (a repo's branches and their reflogs are the same from each of its
-    work copies), kept in keys; None where git may not run (rule 1) or the folder is gone."""
-    import gitplace
+    """Return the git folder of the repo a folder is in, or None where git may not run or it's gone.
+
+    It's the git folder since a repo's branches and their reflogs are the same from each of its work copies. The
+    answer is kept in keys. Where git may not run is rule 1's.
+    """
 
     if cwd not in keys:
-        if not flags.ticked(cwd, "chat-tracking") or not reads.at(cwd, "chat-tracking").isdir():
+        if not flags.is_folder_ticked(cwd, "chat-tracking") or not reads.at(cwd, "chat-tracking").isdir():
             keys[cwd] = None
         else:
-            found = gitplace.find(cwd, "chat-tracking")  # git's own files: which repo, with no process
+            found = gitplace.find_checkout(cwd, "chat-tracking")  # git's own files: which repo, with no process
             keys[cwd] = found[2] if found else cwd
     return keys[cwd]
 
 
 def stamped_copies(marks: Iterable[Mapping[str, object]]) -> dict[str, str]:
-    """{a stamped commit: its newest stamped copy} from the stamps' copy_of lines (stamp_copies), a copy stamped again
-    followed to its newest."""
-    return newest({str(m["copy_of"]): str(m.get("sha")) for m in marks if isinstance(m.get("copy_of"), str)})
+    """Map each stamped commit to its newest stamped copy.
+
+    It goes by the stamps' copy_of lines (stamp_copies), a copy stamped again followed to its newest.
+    """
+    return map_newest_copies({str(m["copy_of"]): str(m.get("sha")) for m in marks if isinstance(m.get("copy_of"), str)})
 
 
-def current(marks: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
-    """The stamps as a thread's commits are now: each original's newest copy in its place (its stamp, the copy's ID),
-    in the order the originals were stamped."""
+def list_current_stamps(marks: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    """List the stamps as a task's commits are now, each original's newest copy in its place.
+
+    The copy's own stamp, with its ID, stands in, in the order the originals were stamped.
+    """
     marks = list(marks)
     newest = stamped_copies(marks)
     by_sha = {str(m.get("sha")): m for m in marks if isinstance(m.get("copy_of"), str)}
     return [by_sha.get(newest.get(str(m.get("sha")), ""), m) for m in marks if not isinstance(m.get("copy_of"), str)]
 
 
-def stamps(home: str) -> list[dict[str, object]]:
-    """Every line of commit-marks.jsonl, in order, the lines a stamp was taken back by included; [] when none is
-    stamped yet. A line cut short is left out."""
-    import own
+def read_stamps(home: str) -> list[dict[str, object]]:
+    """Read every commit stamp in order, or return an empty list when none is stamped yet.
+
+    They're the lines of commit-marks.jsonl, the lines a stamp was taken back by included.
+
+    A line cut short is left out.
+    """
 
     path = os.path.join(home, MARKS)
     try:

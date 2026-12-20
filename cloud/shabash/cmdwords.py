@@ -1,6 +1,11 @@
-"""A shell command as Shabash's hook before a tool runs reads it (before_tool.py): the commands it runs (commands), the
-files each writes to (targets) and the files each reads (files_read). The lock on chats Shabash opened (chatlock.py)
-and the commit checks' file (repochoices.json, before_tool.py) read commands through it."""
+"""Read a shell command the way Shabash's hook before a tool runs needs it.
+
+before_tool.py is that hook. It gets the commands a line runs (commands), the files each writes to (targets)
+and the files each reads (files_read).
+
+The lock on chats Shabash opened (chatlock.py) and the commit checks' file (repochoices.json, before_tool.py) read
+commands through it.
+"""
 
 from __future__ import annotations
 
@@ -40,17 +45,24 @@ def split(cmd: str) -> list[list[str]]:
 
 
 def split_joined(cmd: str) -> tuple[list[list[str]], list[str]]:
-    """split's commands, an empty one kept, and what joins each to the next (`;` for a new line): enough to write the
-    command line again (restpr.as_gh)."""
+    """Split a command line into its commands and what joins each to the next.
+
+    The commands are split's, an empty one kept, and a new line joins as `;`: enough to write the command line
+    again (restpr.as_gh).
+    """
     return _split(cmd)
 
 
 def chained(cmd: str) -> bool:
-    """Whether a command line's exit code is its commands' own: simple commands joined by `&&` alone (a leading
-    `cd <dir> &&` too), so it is 0 only when every one passed. False for a pipe, `;`, `||`, `&`, a second line, a
-    heredoc, a `!` in front, a function or a subshell, where a failed command can leave 0; for a command run inside
-    another's words (`$(...)`, backquotes, `<(...)`), whose exit code is the outer command's; for a command line
-    handed to a shell or `eval` as text, which isn't read here; and for no command."""
+    """Whether a command line's exit code is 0 only when every one of its commands passed.
+
+    That's so for simple commands joined by `&&` alone (a leading `cd <dir> &&` too).
+
+    False for a pipe, `;`, `||`, `&`, a second line, a heredoc, a `!` in front, a function or a subshell, where a
+    failed command can leave 0; for a command run inside another's words (`$(...)`, backquotes, `<(...)`), whose exit
+    code is the outer command's; for a command line handed to a shell or `eval` as text, which isn't read here; and
+    for no command.
+    """
     if without_heredocs(cmd) != cmd or SUBSTITUTED.search(cmd):
         return False
     found, joins = _split(cmd)
@@ -64,10 +76,14 @@ SUBSTITUTED = re.compile(r"`|\$\(|[<>]\(")
 
 
 def runs(cmd: str) -> list[tuple[int, int, str]]:
-    """Each $(...) and `...` a command line runs, the outermost ones: (where it starts, where it ends, the command line
-    inside it). Its own quotes, parentheses, comments and case patterns are read, so a ) in one doesn't end it; none in
-    single quotes. One that doesn't close is text, and those inside it are given. The line is read once, however many
-    are open: a hook has 5 seconds."""
+    """List the outermost command substitutions a command line runs, with where each starts and ends.
+
+    Each $(...) and `...` is given as (where it starts, where it ends, the command line inside it).
+
+    Its own quotes, parentheses, comments and case patterns are read, so a ) in one doesn't end it; none in single
+    quotes. One that doesn't close is text, and those inside it are given. The line is read once, however many are
+    open: a hook has 5 seconds.
+    """
     out: list[tuple[int, int, str]] = []
     opened: list[_Open] = []  # the $(...) and "..." being read, the innermost last
     i = 0
@@ -101,7 +117,10 @@ def runs(cmd: str) -> list[tuple[int, int, str]]:
 
 
 def _ticks_end(cmd: str, i: int) -> int:
-    """Where the `...` that starts at i ends; 0 when it doesn't."""
+    """Return where the backquoted command that starts at a position ends, or 0 when it doesn't.
+
+    i is where its first ` is.
+    """
     i += 1
     while i < len(cmd) and cmd[i] != "`":
         i += 2 if cmd[i] == "\\" else 1
@@ -113,8 +132,12 @@ OWN = re.compile(r"(?:(case|esac)|do|then|else|elif|if|while|until)(?![^\s;&|()]
 
 
 class _Open:
-    """A $(...) or "..." that runs is inside of: where it starts, how many runs were found before it, and, for a $(...),
-    its open parentheses and cases and whether the next character starts a word, and that word a command."""
+    """A command substitution or double-quoted text still open while a command line is read.
+
+    It's a $(...) or "..." that runs is inside of: where it starts, how many runs were found before it, and, for
+    a $(...), its open parentheses and cases and whether the next character starts a word, and that word a
+    command.
+    """
 
     def __init__(self, start: int, before: int, quoted: bool) -> None:
         self.start, self.before, self.quoted = start, before, quoted
@@ -126,7 +149,10 @@ class _Open:
         self.fresh = False
 
     def read(self, cmd: str, i: int) -> tuple[int, bool]:
-        """(where to read on from after what's at i, whether it closes this $(...))."""
+        """Read one piece of a command substitution and say whether it closes there.
+
+        Gives (where to read on from after what's at i, whether it closes this $(...)).
+        """
         ch = cmd[i]
         if self.fresh and ch == "#":
             end = cmd.find("\n", i)
@@ -151,8 +177,12 @@ class _Open:
 
 
 def uncommented(cmd: str) -> str:
-    """A command line without its comments: each from a # that starts a word, outside quotes, to the end of its line. A
-    # inside a word (fix#3, ${URL##*/}) is the word's own, where shlex ends the line at it."""
+    """Return a command line without its comments.
+
+    Each goes from a # that starts a word, outside quotes, to the end of its line.
+
+    A # inside a word (fix#3, ${URL##*/}) is the word's own, where shlex ends the line at it.
+    """
     out: list[str] = []
     q, i = "", 0
     inside = False  # in a word: an escaped space is the word's own, and a \ at a line's end is nothing
@@ -178,7 +208,10 @@ def uncommented(cmd: str) -> str:
 
 
 def _split(cmd: str) -> tuple[list[list[str]], list[str]]:
-    """split's commands, an empty one kept, and what joins each to the next as it's written (`;` for a new line)."""
+    """Split a command line into each command's words and the operators between them.
+
+    The commands are split's, an empty one kept, and each operator is as it's written (`;` for a new line).
+    """
     cmd = uncommented(cmd)  # before a new line is written as `;`, where a comment would take the lines after it too
     out: list[list[str]]
     joins: list[str] = []
@@ -200,7 +233,7 @@ def _split(cmd: str) -> tuple[list[list[str]], list[str]]:
     for n, line in enumerate(parts or cmd.split("\n")):
         joins += [";"] if n else []
         try:
-            toks = shwords.words(uncommented(line), ";&|")
+            toks = shwords.split_words(uncommented(line), ";&|")
         except ValueError:  # a quote that doesn't close, or a backslash at the end: split on the operators by hand
             toks = re.sub(r"(;|&&|\|\||\||&)", r" \1 ", line.replace('"', " ").replace("'", " ")).split()
         cur: list[str] = []
@@ -230,8 +263,11 @@ REDIRECT = re.compile(r"(\d*|&)(>>|>\||>&|>|<<<|<&|<>|<)")  # a redirection's op
 
 
 def plain(w: Sequence[str]) -> list[str]:
-    """A command's words without its redirections (2>&1, > out.txt, 2>/dev/null, &> log, < in): what the program
-    itself is given, which is what the hooks that read a command's arguments read (whogate.commands_in)."""
+    """Return a command's words without its redirections, as the program itself is given them.
+
+    Redirections are 2>&1, > out.txt, 2>/dev/null, &> log, < in. The hooks that read a command's arguments read
+    what's left (whogate.commands_in).
+    """
     out: list[str] = []
     skip = False
     for t in w:
@@ -268,8 +304,11 @@ def strip(w: Sequence[str]) -> list[str]:
 
 
 def _redirected(w: list[str]) -> list[str]:
-    """Each file a command's redirects write, as their own words after shlex: an operator alone with its file the next
-    word (`> f`, `>> f`, `>| f`, `&> f`, and a numbered one, `2> err`), or joined to it (`>f`); never /dev/null."""
+    """List the files a command's redirects write, never the null device.
+
+    They're found in the command's words after shlex: an operator alone with its file the next word (`> f`, `>>
+    f`, `>| f`, `&> f`, and a numbered one, `2> err`), or joined to it (`>f`). The null device is /dev/null.
+    """
     out: list[str] = []
     for i, t in enumerate(w):
         if re.fullmatch(r"(?:\d|&)?>(?:>|\|)?", t) and i + 1 < len(w) and w[i + 1] != "/dev/null":
@@ -281,8 +320,11 @@ def _redirected(w: list[str]) -> list[str]:
 
 
 def _sed_files(rest: list[str]) -> list[str]:
-    """The files `sed -i` edits, from its words after `sed`: never the editing script (the first argument, or what
-    follows -e/-f), nor macOS's -i ''."""
+    """List the files an in-place sed edits.
+
+    They're read from the words of `sed -i` after `sed`: never the editing script (the first argument, or what
+    follows -e/-f), nor macOS's -i ''.
+    """
     out: list[str] = []
     given = any(t in ("-e", "-f", "--expression", "--file") for t in rest)
     skip = seen = False
@@ -336,11 +378,16 @@ def targets(w: list[str]) -> list[str]:
 
 
 def _git_writes(words: list[str]) -> list[str]:
-    """The files a git command (its words after `git`) writes back, each in the folder its `-C`s go to (`git -C web
-    restore app.py` names web/app.py): `git restore`'s every word but its options (`git restore app.py`), and
-    `git checkout`'s only after `--` or with --source (`git checkout main` is a branch). `git restore --staged` without
-    --worktree writes git's index alone, never a file. --git-dir and --work-tree are passed over: what they name is
-    git's own folder, and a file is still named from the folder the command runs in."""
+    """List the files a git command writes back from git's own copy.
+
+    words are the command's after `git`, and each file is in the folder its `-C`s go to (`git -C web restore
+    app.py` names web/app.py): `git restore`'s every word but its options (`git restore app.py`), and `git
+    checkout`'s only after `--` or with --source (`git checkout main` is a branch). `git restore --staged`
+    without --worktree writes git's index alone, never a file.
+
+    --git-dir and --work-tree are passed over: what they name is git's own folder, and a file is still named from the
+    folder the command runs in.
+    """
     at, i = "", 0
     while i < len(words) and words[i].startswith("-"):
         if words[i] == "-C" and i + 1 < len(words):
@@ -351,7 +398,10 @@ def _git_writes(words: list[str]) -> list[str]:
 
 
 def _git_files(sub: str, rest: list[str]) -> list[str]:
-    """_git_writes' files for one git command, as its words (rest, from the command's name) give them."""
+    """List the files one git command writes back, as its own words name them.
+
+    It's _git_writes' answer before any `-C`. rest: the words from the command's name.
+    """
     args = [a for a in rest if not a.startswith("-")]
     if sub == "restore":
         given = rest[: rest.index("--")] if "--" in rest else rest
@@ -364,8 +414,11 @@ def _git_files(sub: str, rest: list[str]) -> list[str]:
 
 
 def _restored(words: list[str]) -> list[str]:
-    """The files `git restore`'s words (after `restore`, with no `--`) name: each but an option and the tree that
-    -s or --source takes as its next word."""
+    """List the files a git restore names when no double dash marks where they start.
+
+    words are the ones after `restore`: each is a file but an option and the tree that -s or --source takes as
+    its next word.
+    """
     out: list[str] = []
     skip = False
     for a in words:
@@ -381,13 +434,20 @@ HOME_VAR = re.compile(r"\$\{?HOME\}?")  # the home folder as a variable in a pat
 
 
 def home_written(path: str) -> str:
-    """path with its $HOME, ${HOME} and leading ~ written out as the home folder, as the shell would read them."""
+    """Write out the home folder in a path, as the shell would read it.
+
+    That's its $HOME, ${HOME} and leading ~.
+    """
     return os.path.expanduser(HOME_VAR.sub(lambda _m: os.path.expanduser("~"), path))
 
 
 def shell_c(w: list[str]) -> str | None:
-    """The command line a shell's -c runs (`bash -c '<this>'`) when a command's words are one, else None. Each caller
-    (whogate, mergeroutes, commitchecks) reads it the way it reads the outer line."""
+    """Return the command line a shell is told to run as text, or None when the words aren't that.
+
+    It's what a shell's -c runs (`bash -c '<this>'`).
+
+    Each caller (whogate, mergeroutes, commitchecks) reads it the way it reads the outer line.
+    """
     if w and w[0].rsplit("/", 1)[-1] in SHELLS and "-c" in w[:-1]:
         return w[w.index("-c") + 1]
     return None
@@ -397,7 +457,10 @@ WITH_C = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # a shell's short flags with -c am
 
 
 def handed(words: list[str]) -> str | None:
-    """The command line handed to a shell (`bash -c`, `bash -lc`, `bash -e -c`) or to `eval`, else None."""
+    """Return the command line handed as text to a shell or to eval, else None.
+
+    A shell takes it as `bash -c`, `bash -lc` or `bash -e -c`.
+    """
     if words[:1] == ["eval"]:
         return " ".join(words[1:])
     if not words or words[0].rsplit("/", 1)[-1] not in SHELLS:
@@ -411,7 +474,10 @@ BEFORE = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "("}
 
 
 def led(words: list[str]) -> list[str]:
-    """A command's words without the shell's own before it: `then gh pr merge 5`, `case x in x) gh pr merge 5`."""
+    """Return a command's words without the shell's own words before it.
+
+    `then gh pr merge 5` and `case x in x) gh pr merge 5` both give `gh pr merge 5`.
+    """
     if words[:1] == ["case"] and "in" in words:
         words = words[words.index("in") + 1 :]
     while words and (words[0] in BEFORE or words[0].endswith(")")):  # x) starts a case's command
@@ -438,8 +504,11 @@ def without_heredocs(cmd: str) -> str:
 
 
 def commands(cmd: str) -> list[list[str]]:
-    """Each simple command a command line runs, as its words: heredoc bodies out, split on ; && || | &, wrappers off,
-    and the command inside a function or subshell; an empty one left out."""
+    """List each simple command a command line runs, as its words.
+
+    Heredoc bodies are out, it's split on ; && || | &, wrappers are off, and the command inside a function or
+    subshell is given; an empty one is left out.
+    """
     out = []
     for w0 in split(without_heredocs(cmd)):
         w = _inner_command(strip(w0))
@@ -449,8 +518,11 @@ def commands(cmd: str) -> list[list[str]]:
 
 
 def _inner_command(w: list[str]) -> list[str]:
-    """The command a word list really runs, from inside a function definition or a subshell: q(){ curl ...;
-    function q { ...; (cd site && ...). Wrappers taken off again (strip); empty when nothing's left."""
+    """Return the command a word list really runs, from inside a function definition or a subshell.
+
+    Such as q(){ curl ...; function q { ...; (cd site && ...). Wrappers are taken off again (strip); empty when
+    nothing's left.
+    """
     while w:
         if w[0] == "function":
             w = w[2:]

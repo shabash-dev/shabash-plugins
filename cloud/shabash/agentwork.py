@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import datetime, json, os
 
-import agentio, base, flags, own, reads
+import agentio, base, own, programpaths, programruns
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ def _git(root: str, *a: str) -> tuple[int, str]:
     """Return git's exit code and output for a question asked in a folder Shabash may read.
 
     (-1, "") when git can't run."""
-    r = flags.ask_git(root, *a, why="chat-tracking", timeout=2)
+    r = programpaths.ask_git(root, *a, why="chat-tracking", timeout=2)
     return (-1, "") if r is None else (r.returncode, r.stdout.strip())
 
 
@@ -208,10 +208,10 @@ def _onward(home: str, start: Mapping[str, object]) -> set[str]:
 
     Its chat's own branch, if the chat has one, and the repo's default branch as Shabash knows it
     (defaultbranch.default_branch: a fork's parent's, not the fork's)."""
-    import chatbranches, chat_place
+    import chatbranches, chat_place, default_branch
 
     w = chat_place.where(str(start["root"]), home)
-    default = chat_place.default_of(w.project) if w else None
+    default = default_branch.default_of(w.project) if w else None
     chat = chatbranches.chat_branch(str(start["repo"]), base.maybe_text(start.get("thread")))
     return {b for b in (chat, default) if b}
 
@@ -254,8 +254,8 @@ def _changes(root: str, commits: list[str]) -> dict[str, bytes] | None:
 
     how = ("--no-walk=unsorted", "--format=%x00%H", "-p", "--binary", "--no-color", "--no-ext-diff", "--no-textconv")
     try:
-        argv = [flags.program("git"), "-C", root, "log", *how, *commits]
-        r = reads.run_process(argv, "chat-tracking", capture_output=True, timeout=2)
+        argv = [programpaths.require_program("git"), "-C", root, "log", *how, *commits]
+        r = programruns.run_process(argv, "chat-tracking", capture_output=True, timeout=2)
     except (OSError, subprocess.TimeoutExpired):  # git can't say: not known to be a copy
         return None
     if r.returncode:

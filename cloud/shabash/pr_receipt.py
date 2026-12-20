@@ -17,7 +17,7 @@ import json, os, re, sys
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agentio  # Codex and Cursor run this hook too
-import own, reads  # what this looks at and runs in the repo, and why (a copy of the engine's)
+import own, programruns, reads  # what this looks at and runs in the repo, and why (a copy of the engine's)
 
 
 def main() -> None:
@@ -43,7 +43,7 @@ def main() -> None:
 
     # the receipt is written with the person's own gh, only once they said yes to GitHub in Setup (no config, or one
     # that doesn't read: no yes)
-    consent = (flags.settings() or {}).get("consent")
+    consent = (flags.read_settings() or {}).get("consent")
     if not (isinstance(consent, dict) and consent.get("github") is True):
         return
     cwd = _command_folder(cmd, event.get("cwd") or os.getcwd())
@@ -58,7 +58,7 @@ def main() -> None:
     # reads itself
     reads.record_run(run, "pr-receipt", top)
     chat = flags.own_transcript(event.get("transcript_path"))
-    own.detached(bg + run + ["--repo", top, "--pr"] + (["--chat", chat] if chat else []))
+    own.start_detached_process(bg + run + ["--repo", top, "--pr"] + (["--chat", chat] if chat else []))
 
 
 def _command_folder(cmd: str, cwd: str) -> str | None:
@@ -74,11 +74,11 @@ def _command_folder(cmd: str, cwd: str) -> str | None:
         there = os.path.join(cwd, os.path.expanduser(m.group(1).strip("\"'")))
         # a shell variable read literally (`cd $W`) or a worktree path joined to itself names no folder here: the
         # session's own folder is the best guess left, as with no `cd` at all
-        if not flags.ticked(there, "pr-receipt"):
+        if not flags.is_folder_ticked(there, "pr-receipt"):
             return None  # a repo the person didn't tick in Setup: not even looked for by name
-        if reads.isdir(there, "pr-receipt"):
+        if reads.is_folder(there, "pr-receipt"):
             cwd = there
-    if not flags.ticked(cwd, "pr-receipt"):
+    if not flags.is_folder_ticked(cwd, "pr-receipt"):
         return None  # a repo the person didn't tick in Setup: nothing in it is read
     return cwd
 
@@ -86,11 +86,13 @@ def _command_folder(cmd: str, cwd: str) -> str | None:
 def _team_repo(cwd: str) -> str | None:
     """Find the top of the repo at cwd when it has a team standard and takes receipts, else None."""
     import subprocess  # only for a push or a PR: this hook runs after every shell command
-    import flags
+    import flags, programpaths
 
     try:
-        argv = [flags.program("git"), "rev-parse", "--show-toplevel"]
-        top = reads.run_process(argv, "pr-receipt", cwd=cwd, capture_output=True, text=True, timeout=2).stdout.strip()
+        argv = [programpaths.require_program("git"), "rev-parse", "--show-toplevel"]
+        top = programruns.run_process(
+            argv, "pr-receipt", cwd=cwd, capture_output=True, text=True, timeout=2
+        ).stdout.strip()
     except (subprocess.TimeoutExpired, OSError):
         return None  # git gave no answer inside the hook's time, or the folder went away: no receipt this time
     if not top:
@@ -116,7 +118,7 @@ def _receipt_program() -> list[str] | None:
         (
             x
             for x in (os.path.join(here, "scripts", "receipt.py"), os.path.join(here, "receipt.py"))
-            if own.isfile(x)  # Shabash's script beside this hook
+            if own.is_file(x)  # Shabash's script beside this hook
         ),
         None,
     )

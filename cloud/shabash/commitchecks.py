@@ -475,7 +475,7 @@ def _tokens(cmd: str) -> List[str]:
     splits at its & (`2>&1` as `2>`, `&`, `1`) is one word again. [] when a quote doesn't close: nothing in it counts."""
     text = cmdwords.uncommented(tool_call.shell(cmd)).replace("\\\n", " ").replace("\n", ";")
     try:
-        toks = shwords.words(text, ";&|")
+        toks = shwords.split_words(text, ";&|")
     except ValueError:
         return []
     out: List[str] = []
@@ -545,7 +545,7 @@ def _split(cmd: str, cwd: str) -> List[tuple[List[str], Optional[str], str, str]
             to = os.path.normpath(os.path.join(folder or "", d))
             # joined by && the next part runs only once it worked; joined otherwise (`cd x; check`, which must
             # count too, or the check is run again), a folder that's there is where it went
-            ok = folder is not None and "$" not in d and "`" not in d and (t == "&&" or reads.isdir(to, WHY))
+            ok = folder is not None and "$" not in d and "`" not in d and (t == "&&" or reads.is_folder(to, WHY))
             folder = to if ok else None
             out.append((w, folder, before, t))
         elif w:
@@ -899,7 +899,7 @@ def _shared(folder: str, calls: List[Judged], into: dict[str, str]) -> bool:
     """Place every work copy of a repo as one place for a merge into the default branch.
 
     For a merge into the default branch, every work copy of a repo is one place: fills `into` with
-    each folder's place, the repo's shared git folder for one in a ticked repo (gitplace.gitdirs on its top, which
+    each folder's place, the repo's shared git folder for one in a ticked repo (gitplace.find_git_dirs on its top, which
     needs no branch settled), else its own top. False, and the whole check reads each copy as its own (the commit's
     rule), when a ticked repo's copy can't be placed that way: a change there couldn't be told from one elsewhere."""
     for d in [folder] + _folders(calls):
@@ -909,7 +909,7 @@ def _shared(folder: str, calls: List[Judged], into: dict[str, str]) -> bool:
         if not top:
             into[d] = os.path.realpath(d)
             continue
-        dirs = gitplace.gitdirs(top, WHY)
+        dirs = gitplace.find_git_dirs(top, WHY)
         if dirs is None:
             return False
         into[d] = os.path.realpath(dirs[1])
@@ -928,19 +928,19 @@ def _branch_at(d: str) -> str:
     """Read the branch checked out in a folder, empty when it can't be told.
 
     The branch checked out in d, read from git's files now; "" when they don't settle one (detached, unread)."""
-    place = gitplace.find(d, WHY)
+    place = gitplace.find_checkout(d, WHY)
     return place.branch or "" if place else ""
 
 
 def _sends(w: List[str], at: str, head: str) -> bool:
     """Tell whether a push part may send the PR's head branch.
 
-    A `git push` part run in at may send the PR's head branch (gitcmd.pushed reads its refspecs; `HEAD` and no
-    refspec at all are the branch checked out in at now). A head not known, a refspec the shell makes and a branch
-    checked out that git's files don't settle all count."""
+    A `git push` part run in at may send the PR's head branch (gitcmd.read_pushed_branches reads its refspecs; `HEAD`
+    and no refspec at all are the branch checked out in at now). A head not known, a refspec the shell makes and a
+    branch checked out that git's files don't settle all count."""
     text = shlex.join(w)
     m = gitcmd.PUSH_CMD.search(text)
-    sent = gitcmd.pushed(text, m) if m and head else gitcmd.UNREAD
+    sent = gitcmd.read_pushed_branches(text, m) if m and head else gitcmd.UNREAD
     if isinstance(sent, str):  # UNREAD
         return True
     pairs = [("HEAD", "HEAD")] if sent is None else list(sent)

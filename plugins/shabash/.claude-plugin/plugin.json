@@ -1,8 +1,8 @@
 {
   "name": "shabash",
-  "displayName": "Shabash",
-  "version": "0.4.1",
-  "description": "Check what your agent finished, review Git and PRs, and recap your work. Includes standup, brag doc, session search, export and retention tools.",
+  "displayName": "Shabash Standup & Session Search",
+  "version": "0.4.2",
+  "description": "Write your daily standup and brag doc from your Claude Code and Codex sessions. Find, resume and export old sessions, stop Claude Code deleting them after 30 days, and check what your agent finished.",
   "author": {
     "name": "Shabash",
     "url": "https://shaba.sh"
@@ -28,7 +28,17 @@
     "cleanupPeriodDays",
     "what was I working on",
     "claude code",
-    "codex"
+    "codex",
+    "claude code plugin",
+    "codex plugin",
+    "claude code history",
+    "claude code standup",
+    "resume claude code session",
+    "export claude code chat",
+    "claude code sessions deleted",
+    "what did my agent do",
+    "git",
+    "pull requests"
   ],
   "repository": "https://github.com/shabash-dev/shabash-plugins",
   "documentationUrl": "https://github.com/shabash-dev/shabash-plugins#readme",

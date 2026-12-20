@@ -1,6 +1,9 @@
-"""Codex, as Shabash knows it: its folder, its hooks and config files, its skills, its program and Mac app, the files
-of its own in a repo, and what its hooks can and can't do. Plain data, read and copied as agent_claude.py says;
-its hooks send Claude Code's shapes from a hooks file of its own, so it reads those pieces of agent_shared.py."""
+"""Hold what Shabash knows about Codex, as plain data.
+
+Its folder, its hooks and config files, its skills, its program and Mac app, the files of its own in a repo,
+and what its hooks can and can't do. Read and copied as agent_claude.py says; its hooks send Claude Code's
+shapes from a hooks file of its own, so it reads those pieces of agent_shared.py.
+"""
 
 from __future__ import annotations
 
@@ -82,7 +85,7 @@ PROFILE: dict[str, object] = dict(
     repo_files=("AGENTS.md", "AGENTS.override.md", ".codex/config.toml", ".codex/hooks.json"),
     repo_dirs=(".agents/skills", ".codex/skills"),
     looked_for_first=False,
-    shows_line=False,
+    shows_line=True,
     says_compacted=False,
     reader="codex",
     runs_checkout_guard=True,

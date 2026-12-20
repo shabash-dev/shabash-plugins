@@ -1,5 +1,8 @@
-"""The engineering standards Shabash hands Claude, each with an id (the design_checks switch). A rule in a file Claude is
-only pointed at goes unread, and nothing checks it was followed. So:
+"""The engineering standards Shabash hands Claude, each with an id.
+
+Their switch is design_checks.
+
+A rule in a file Claude is only pointed at goes unread, and nothing checks it was followed. So:
 
   a recorded thread             Claude saves its plan first, naming the rules it read by id in save_plan's
                                 `standards` (threadrecord.PLAN_NEEDS); a cloud session's plan names them on its
@@ -14,19 +17,21 @@ permission), whenever a page changes. Imports only the standard library, base, o
 A team's own pages replace Shabash's of the same name, and a team's own first page the whole guide, so a
 team can review and revise the defaults: the ones in its setup repo's `.shabash/team/guide/` (teamsetup.py;
 shabash.config.json → team_setup, a folder the person ticked), else, for a person with no team setup, their own in
-`~/.shabash/checklists/_guide/own/` (overlay). The guide written is
-Shabash's pages with those in their place, and the rule checks use the rules of the pages written (rules, named), so a
-team page with rules of its own is checked by its own words, and one with no rule ids is never asked to name one."""
+`~/.shabash/checklists/_guide/own/` (read_overlay). The guide written is
+Shabash's pages with those in their place, and the rule checks use the rules of the pages written (parse_rules,
+find_rule_ids), so a team page with rules of its own is checked by its own words, and one with no rule ids is never
+asked to name one.
+"""
 
 from __future__ import annotations
 
-import os, re
+import json, os, re, threading
 
 # where the guide is written in the data folder; a path as Shabash shows one
 from base import GUIDE_PAGES, shorten_home_path
 from base import log_failure  # a failure a step carries on past, in errors.log
 
-import own
+import flags, own, reads
 
 END_STEP = "Stopped everything I started"  # the last step of lists in the older format (E10)
 ID = re.compile(r"\bE(\d{1,2})\b")
@@ -46,9 +51,12 @@ RULE_HEAD = re.compile(r"^[^\S\n]*[-*]\s+\*\*(E\d{1,2})(?: \(P[012]\))?\.(?=\s)"
 
 
 def rule_lines(text: str) -> Iterator[tuple[str, str, str]]:
-    """(id, the rule, what it asks) for each rule line in a page, in order. The rule is the shortest run after the
-    id's spaces (or, when none other closes, from one of those spaces) up to `**` or `.**` on its line; what it asks is
-    the rest of the line after the spaces that follow, which may be on a later line."""
+    """List each rule on a guide page, in order, as its id, the rule and what it asks.
+
+    The rule is the shortest run after the id's spaces (or, when none other closes, from one of those spaces) up to
+    `**` or `.**` on its line; what it asks is the rest of the line after the spaces that follow, which may be on a
+    later line.
+    """
     pos, n = 0, len(text)
     while h := RULE_HEAD.search(text, pos):
         a = r = h.end()
@@ -87,15 +95,19 @@ GUIDE = os.path.join(*GUIDE_PAGES[:2], "own")
 # beside them, what own_copy wrote into each ({page: Shabash's text}): a page still
 # as written is Shabash's, not the person's, so Shabash's later changes to it still reach them
 COPIED = ".copied.json"
-_COPY_LOCK = __import__("threading").Lock()
+_COPY_LOCK = threading.Lock()
 TEAM_GUIDE = os.path.join(".shabash", "team", "guide")  # a team's, in its setup repo (teamsetup.TEAM)
 PAGE_BYTES = 200_000  # a page is a few KB; anything bigger isn't one
 
 
-def rules(pages: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
-    """{id: (the rule, what it asks)}, from the pages in order (Shabash's when pages is None): a part that spells out a
-    rule from the first page (E10 in stop.md) gives its fuller words. Ids never change meaning or get reused: a list
-    names them."""
+def parse_rules(pages: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
+    """Return every rule on the guide's pages by its id.
+
+    It's {id: (the rule, what it asks)}, from the pages in order (Shabash's when pages is None):
+
+    A part that spells out a rule from the first page (E10 in stop.md) gives its fuller words. Ids never change
+    meaning or get reused: a list names them.
+    """
     out: dict[str, tuple[str, str]] = {}
     for text in (PAGES if pages is None else pages).values():
         for rid, rule, asks in rule_lines(text):
@@ -103,7 +115,7 @@ def rules(pages: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
     return dict(sorted(out.items(), key=lambda kv: int(kv[0][1:])))
 
 
-RULES = rules()  # Shabash's own; the guide Claude is given may have a team's (guide_rules)
+RULES = parse_rules()  # Shabash's own; the guide Claude is given may have a team's (guide_rules)
 
 
 def _md(names: list[str]) -> list[str]:
@@ -111,19 +123,25 @@ def _md(names: list[str]) -> list[str]:
 
 
 def team_pages(setup: str) -> dict[str, str]:
-    """The team setup's guide pages, {name: text}: Markdown files in its `.shabash/team/guide/`, never through a link
-    and none over PAGE_BYTES. {} when it has none."""
-    import flags, reads
+    """Return the guide pages in a team's setup repo, or nothing when it has none.
+
+    They're {name: text}: Markdown files in its `.shabash/team/guide/`, never through a link and none over PAGE_BYTES.
+    """
 
     at = reads.at(os.path.join(setup, TEAM_GUIDE), "team")
-    if flags.held(at.path):
+    if flags.is_path_held(at.path):
         return {}  # the person's own, not to be opened now
     if not at.isdir():
         at.looked()
         return {}
     out = {}
     for n in _md(at.listdir()):
-        if at.islink(n) or flags.held(os.path.join(at.path, n)) or not at.isfile(n) or at.getsize(n) > PAGE_BYTES:
+        if (
+            at.islink(n)
+            or flags.is_path_held(os.path.join(at.path, n))
+            or not at.isfile(n)
+            or at.getsize(n) > PAGE_BYTES
+        ):
             continue  # never through a link, and nothing that isn't a small text file
         with at.open_text(n, encoding="utf-8", errors="replace") as fh:
             out[n] = fh.read()
@@ -131,8 +149,10 @@ def team_pages(setup: str) -> dict[str, str]:
 
 
 def _copied(d: str) -> dict[str, str]:
-    """What own_copy wrote into each of the person's pages in d, {name: text}; {} when it wrote none."""
-    import json
+    """Return the text Shabash wrote into each of the person's own guide pages.
+
+    own_copy wrote it, into the pages in d: {name: text}, {} when it wrote none.
+    """
 
     try:
         with own.open_text(os.path.join(d, COPIED), encoding="utf-8") as fh:
@@ -143,14 +163,17 @@ def _copied(d: str) -> dict[str, str]:
 
 
 def _own_pages(d: str) -> dict[str, str]:
-    """The person's own guide pages (GUIDE, in the data folder), {name: text}, less those still as own_copy wrote
-    them; {} when there's none."""
-    if not own.isdir(d):
+    """Return the guide pages the person has made their own.
+
+    They're {name: text} from GUIDE, in the data folder, less those still as own_copy wrote them; {} when there's
+    none.
+    """
+    if not own.is_folder(d):
         return {}
     out, copied = {}, _copied(d)
-    for n in _md(own.listdir(d)):
+    for n in _md(own.list_folder(d)):
         p = os.path.join(d, n)
-        if own.islink(p) or not own.isfile(p) or own.getsize(p) > PAGE_BYTES:
+        if own.is_link(p) or not own.is_file(p) or own.read_file_size(p) > PAGE_BYTES:
             continue
         with own.open_text(p, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
@@ -160,9 +183,11 @@ def _own_pages(d: str) -> dict[str, str]:
 
 
 def own_copy(name: str, data: str | None = None) -> str | None:
-    """The person's own page for one of Shabash's guide pages (name, as index.md), for them to edit in their editor:
-    written from Shabash's page when they have none, or theirs is still as it was written (so it's Shabash's newest),
-    and recorded in COPIED. None for a name Shabash's guide doesn't have."""
+    """Return the path of the person's own copy of a guide page, or None when there's no such page.
+
+    It's for their editor (name, as index.md). The page is written from Shabash's when they have
+    none, or theirs is still as it was written (so it's Shabash's newest), and recorded in COPIED.
+    """
     if name not in PAGES:
         return None
     with _COPY_LOCK:  # two opens at once (the server's threads) each keep the other's record in COPIED
@@ -170,19 +195,23 @@ def own_copy(name: str, data: str | None = None) -> str | None:
 
 
 def own_page(name: str, data: str | None = None) -> str:
-    """Where the person's own page for a guide page (name, as index.md) lives: GUIDE in the data folder."""
-    import flags
+    """Return where the person's own version of a guide page lives.
 
-    return os.path.join(data or flags.home(), GUIDE, name)
+    It's GUIDE in the data folder, for a page named as index.md.
+    """
+
+    return os.path.join(data or flags.find_data_home(), GUIDE, name)
 
 
 def _own_copy(name: str, d: str) -> str:
-    """own_copy's work, under its lock."""
-    import json
+    """Write the person's own copy of a guide page, unless they've changed it, and return its path.
+
+    It's own_copy's work, under its lock.
+    """
 
     p = os.path.join(d, name)
     copied = _copied(d)
-    if own.isfile(p):
+    if own.is_file(p):
         with own.open_text(p, encoding="utf-8", errors="replace") as fh:
             if copied.get(name) != fh.read():
                 return p  # the person's own words: never written over
@@ -193,20 +222,23 @@ def _own_copy(name: str, d: str) -> str:
     return p
 
 
-def overlay(data: str | None = None) -> dict[str, str]:
-    """The pages that replace Shabash's, by file name: the team setup's when the person chose one in a folder they
-    ticked, else their own in the data folder (data, else flags.home()); {} for neither, the usual case. A team's
-    standard is the team's: with a team setup that has pages, the person's own aren't read."""
-    import flags, json
+def read_overlay(data: str | None = None) -> dict[str, str]:
+    """Return the pages that replace Shabash's in the guide, or nothing in the usual case.
 
-    data = data or flags.home()
+    They're by file name: the team setup's when the person chose one in a folder they ticked, else their own in the
+    data folder (data, else flags.find_data_home()); {} for neither.
+
+    A team's standard is the team's: with a team setup that has pages, the person's own aren't read.
+    """
+
+    data = data or flags.find_data_home()
     try:
         with own.open_text(os.path.join(data, "shabash.config.json")) as fh:
             setup = json.load(fh).get("team_setup")
     except (OSError, ValueError, AttributeError):  # no settings yet, or ones that don't read: no team setup
         setup = None
     try:
-        team = team_pages(setup) if isinstance(setup, str) and setup and flags.ticked(setup, "team") else {}
+        team = team_pages(setup) if isinstance(setup, str) and setup and flags.is_folder_ticked(setup, "team") else {}
         return team or _own_pages(os.path.join(data, GUIDE))
     except OSError:  # a page there and unreadable: Shabash's pages, and the next write tries again
         return {}
@@ -225,23 +257,35 @@ GIT_SHAPE = (
 )
 
 
-def pages(data: str | None = None) -> dict[str, str]:
-    """The guide's pages as Claude is given them, the first page first: Shabash's, with the team's or the person's in
-    their place (overlay). A team's own first page (index.md) makes the guide theirs: its table is what points Claude
-    at parts, so of Shabash's parts only those it names by file name are written, and checked by their rule ids, with
-    the pages a step names by path (NAMED_BY_PATH), so no page written points at a part that isn't there."""
-    return _pages(overlay(data))
+def read_guide_pages(data: str | None = None) -> dict[str, str]:
+    """Return the guide's pages as Claude is given them, the first page first.
+
+    They're Shabash's, with the team's or the person's in their place (read_overlay).
+
+    A team's own first page (index.md) makes the guide theirs: its table is what points Claude at parts, so of
+    Shabash's parts only those it names by file name are written, and checked by their rule ids, with the pages a step
+    names by path (NAMED_BY_PATH), so no page written points at a part that isn't there.
+    """
+    return _pages(read_overlay(data))
 
 
 def _by_path_only(mine: dict[str, str]) -> set[str]:
-    """Shabash's pages an own first page gets only because a step names them by path (NAMED_BY_PATH): the guide's
-    rule checks leave them out, so a guide with no rule ids of its own is never asked for the review page's."""
+    """Return the pages a replaced guide still gets only because a step names them by path.
+
+    They're Shabash's pages in NAMED_BY_PATH that an own first page doesn't name:
+
+    The guide's rule checks leave them out, so a guide with no rule ids of its own is never asked for the review
+    page's.
+    """
     first = mine.get("index.md")
     return set() if first is None else {n for n in NAMED_BY_PATH if n not in mine and n not in first}
 
 
 def _pages(mine: dict[str, str]) -> dict[str, str]:
-    """pages(), from the pages that replace Shabash's (overlay)."""
+    """Put the pages that replace Shabash's into the guide, the first page first.
+
+    It's read_guide_pages(), from those pages (read_overlay).
+    """
     if "index.md" in mine:
         named = set(PART.findall(mine["index.md"]))
         kept = [n for n in PAGES if n != "index.md" and n in named] + sorted(_by_path_only(mine))
@@ -259,7 +303,10 @@ def _pages(mine: dict[str, str]) -> dict[str, str]:
 
 
 def _written(p: str, want: str) -> None:
-    """p (in the checklists folder: guide) holds want: rewritten through a temporary file only when it differs."""
+    """Make a guide page hold this text, rewriting it only when it differs.
+
+    p is in the checklists folder (write_guide, own_copy), and is rewritten through a temporary file.
+    """
     try:
         with own.open_text(p, encoding="utf-8") as fh:
             if fh.read() == want:
@@ -272,33 +319,40 @@ def _written(p: str, want: str) -> None:
 
 
 def guide_dir(root: str) -> str:
-    """The folder in the checklists folder (root) that guide() writes the pages Claude reads to."""
+    """Return the folder that holds the guide pages Claude reads.
+
+    It's in the checklists folder (root), and write_guide() writes the pages to it.
+    """
     return os.path.join(root, *GUIDE_PAGES[1:])
 
 
-def guide(root: str) -> str:
-    """The first page's path in the checklists folder (root): every page (pages(): Shabash's, or a team's in its place)
-    written to _guide/standards/ when it's missing or changed, so the first page's table points at parts that are
-    there; a page no longer among them (a team's extra part, taken out) is removed. The older single file
-    (_guide/standards.md) is removed, so Claude never reads its older rules."""
+def write_guide(root: str) -> str:
+    """Write the guide's pages where Claude reads them, and return the first page's path.
+
+    Every page (read_guide_pages(): Shabash's, or a team's in its place) is written to _guide/standards/ in the
+    checklists folder (root) when it's missing or changed, so the first page's table points at parts that are there;
+
+    A page no longer among them (a team's extra part, taken out) is removed. The older single file
+    (_guide/standards.md) is removed, so Claude never reads its older rules.
+    """
     d = guide_dir(root)
     try:
         os.makedirs(d, exist_ok=True)
-        want = pages()
+        want = read_guide_pages()
         for name, text in want.items():
             _written(os.path.join(d, name), text)
-        for name in _md(own.listdir(d)):
+        for name in _md(own.list_folder(d)):
             if name not in want:
                 os.remove(os.path.join(d, name))
         old = os.path.join(root, "_guide", "standards.md")
-        if own.isfile(old):  # the checklists folder's guide
+        if own.is_file(old):  # the checklists folder's guide
             os.remove(old)
     except OSError:  # a full disk or a read-only folder: the step still names the path, written next time
         log_failure("standards.write")
     return os.path.join(d, "index.md")
 
 
-def shown(p: str) -> str:
+def shorten_shown_path(p: str) -> str:
     """A path as Claude reads it in a step: the home folder as ~."""
     return shorten_home_path(p)
 
@@ -308,16 +362,26 @@ def is_end(t: object) -> bool:
 
 
 def guide_rules() -> dict[str, tuple[str, str]]:
-    """The rules of the guide Claude is given (pages): a team's own when its pages replaced Shabash's, {} when the
-    pages it's given have no rule ids (the review page an own first page gets for /pr is the reviewer's, not counted).
-    With no team's or person's pages, the usual case, Shabash's at once."""
-    return RULES if not overlay() else rules(rule_pages())
+    """Return the rules of the guide Claude is given, by id.
+
+    The guide is read_guide_pages():
+
+    A team's own when its pages replaced Shabash's, {} when the pages it's given have no rule ids (the review page an
+    own first page gets for /pr is the reviewer's, not counted). With no team's or person's pages, the usual case,
+    Shabash's at once.
+    """
+    return RULES if not read_overlay() else parse_rules(rule_pages())
 
 
 def rule_pages(data: str | None = None) -> dict[str, str]:
-    """The pages guide_rules reads its rules from, {name: text}: the guide's (pages), less the pages an own first page
-    gets only because a step names them by path (_by_path_only); Shabash's when there's no team's or person's page."""
-    mine = overlay(data)
+    """Return the guide pages whose rules are checked.
+
+    They're {name: text}, the ones guide_rules reads its rules from:
+
+    The guide's (read_guide_pages), less the pages an own first page gets only because a step names them by path
+    (_by_path_only); Shabash's when there's no team's or person's page.
+    """
+    mine = read_overlay(data)
     if not mine:
         return PAGES
     skip = _by_path_only(mine)
@@ -328,15 +392,20 @@ def rule_pages(data: str | None = None) -> dict[str, str]:
 AUDITS_PAGE = "audits.md"
 
 
-def audits() -> dict[str, tuple[str, str]]:
-    """The rules of the audits page of the guide Claude is given (rule_pages: a team's in its place), {} with none."""
+def list_audit_rules() -> dict[str, tuple[str, str]]:
+    """Return the rules of the guide's audits page by id, or nothing when it has no such page.
+
+    The guide is the one Claude is given (rule_pages: a team's in its place).
+    """
     page = rule_pages().get(AUDITS_PAGE)
-    return rules({AUDITS_PAGE: page}) if page else {}
+    return parse_rules({AUDITS_PAGE: page}) if page else {}
 
 
-def named(t: object, known: dict[str, tuple[str, str]] | None = None) -> list[str]:
-    """The guide's rule ids a step names, in order, once each; ids the guide (known, else Shabash's) doesn't have are
-    left out."""
+def find_rule_ids(t: object, known: dict[str, tuple[str, str]] | None = None) -> list[str]:
+    """List the guide's rule ids a step names, in order, once each.
+
+    Ids the guide (known, else Shabash's) doesn't have are left out.
+    """
     known = RULES if known is None else known
     out: list[str] = []
     for m in ID.finditer(str(t or "")):
@@ -346,19 +415,26 @@ def named(t: object, known: dict[str, tuple[str, str]] | None = None) -> list[st
     return out
 
 
-def index(known: dict[str, tuple[str, str]]) -> str:
-    """Every rule of a guide (rules: in their numbers' order) on one line each, `E9: <its title>`, for the agent to pick a plan's
-    standards from. One level, every entry, is what the routing eval picked (tools/route_eval/RESULTS.md, on branch
+def build_rule_index(known: dict[str, tuple[str, str]]) -> str:
+    """Write a guide's rules one to a line, for the agent to pick a plan's standards from.
+
+    Each line is `E9: <its title>`, every rule of the guide (parse_rules: in their numbers' order).
+
+    One level, every entry, is what the routing eval picked (tools/route_eval/RESULTS.md, on branch
     worktree-route-eval): at 3,250 entries the agent's pick from such an index had the right entry in its top 5 for
     0.75 of Set A's problems, where word matching had 0.12, at about 45 tokens an entry. Past about 600 entries
     (about 27,000 tokens a plan) move to two levels, a list of groups and then the entries of the groups picked (C7
-    there): it found as many (0.75) at 29,200 tokens against this one's 145,000."""
+    there): it found as many (0.75) at 29,200 tokens against this one's 145,000.
+    """
     return "\n".join(f"{k}: {rule}" for k, (rule, _) in known.items())
 
 
-def texts(ids: list[str], known: dict[str, tuple[str, str]]) -> str:
-    """Each rule a plan picked (named, so in its order, once each), whole as its page says it: `E9. <title>. <text>`."""
-    return "\n".join(f"{k}. {known[k][0]}. {known[k][1]}".rstrip() for k in named(" ".join(ids), known))
+def format_rules(ids: list[str], known: dict[str, tuple[str, str]]) -> str:
+    """Write out each rule a plan picked, whole, as its page says it.
+
+    Each is `E9. <title>. <text>`, in the plan's order, once each (find_rule_ids).
+    """
+    return "\n".join(f"{k}. {known[k][0]}. {known[k][1]}".rstrip() for k in find_rule_ids(" ".join(ids), known))
 
 
 DOC_READ = "Standards read:"  # the doc's line naming the standards its plan used, by id
@@ -402,10 +478,13 @@ MARK_RUN = (
 
 
 def doc_named(text: object, known: dict[str, tuple[str, str]] | None = None) -> list[str]:
-    """The rule ids a thread doc's `Standards read:` line names, in order, once each; [] when it has none."""
+    """List the rule ids a plan says it read, in order, once each.
+
+    They're on the thread doc's `Standards read:` line; [] when it has none.
+    """
     for line in str(text or "").splitlines():
         if line.strip().startswith(DOC_READ):
-            return named(line, known)
+            return find_rule_ids(line, known)
     return []
 
 
@@ -426,8 +505,12 @@ DOCS_SHAPE = (
 )
 
 
-def brief(*keys: str) -> str:
-    """The copy brief (docs.md's Copy brief, standards_text.BRIEF) for a place that writes these kinds of line: its
-    shared base (who reads it, voice, what never goes in), then each key's part, in the order given: one
-    source, each place given the base and only the parts it writes."""
+def build_brief(*keys: str) -> str:
+    """Put together the copy brief for a place that writes certain kinds of line.
+
+    The brief is docs.md's Copy brief (standards_text.BRIEF): its shared base (who reads it, voice, what never goes
+    in), then each key's part, in the order given:
+
+    One source, each place given the base and only the parts it writes.
+    """
     return " ".join([BRIEF["base"]] + [BRIEF[k] for k in keys])

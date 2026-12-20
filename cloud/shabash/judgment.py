@@ -1,7 +1,11 @@
-"""Shortcuts where a principle applies, as patterns over an added line: a match made by a guess (a commit's message,
-names or titles compared, a similarity score, a time window, an id built from a name) and one value kept of many (the
-first, the top few, the biggest). tools/shortcuts.py reads them over the whole repo (ENGINEERING.md §1); a recorded
-thread's plan names its design and its checks itself (threadrecord.PLAN_NEEDS), so no tick of its list asks about them.
+"""Find shortcuts in added code, and check what a task's plan says it read and reuses.
+
+The shortcuts are patterns over an added line where a principle applies: a match made by a guess (a commit's
+message, names or titles compared, a similarity score, a time window, an id built from a name) and one value
+kept of many (the first, the top few, the biggest). Over the whole repo it's tools/shortcuts.py that reads
+them (ENGINEERING.md §1); a recorded thread's plan names its design and its checks itself
+(threadrecord.PLAN_NEEDS), so no tick of its list asks about them.
+
 And the ids of the sections a thread's plan may say it read (section_ids, for thread_calls), and which helpers a
 plan's `reuses` names that its repo hasn't got (not_in_repo, a `git grep` by name).
 
@@ -9,13 +13,14 @@ What each guards against: commits matched to GitHub's by their message cover for
 instead of pushing the one commit; a chat filed under the first folder it ran in and cut to its top branches drops
 the branch its PR was made on.
 
-Hook-only: imports nothing outside the standard library but the modules the hooks carry (fixcheck, docsread, reads)."""
+Hook-only: imports nothing outside the standard library but the modules the hooks carry (fixcheck, docsread, reads).
+"""
 
 from __future__ import annotations
 
 import re
 
-import docsread, fixcheck, reads  # reads: the git it runs, and why (a copy of the engine's)
+import docsread, fixcheck, programruns  # reads: the git it runs, and why (a copy of the engine's)
 
 
 # ---------- a match made by a guess where an ID exists ----------
@@ -53,8 +58,11 @@ GUESSES = [(k, re.compile(p, re.I)) for k, p in GUESS_PATTERNS.items()] + [
 
 
 def statement(lines: list[str], i: int) -> str:
-    """Line i, joined with the lines after it until its brackets close (6 lines at most), so a sort the formatter
-    broke over lines (`sorted(` ... `)[:3]`) is read as one. Also read by tools/shortcuts.py."""
+    """Join a line with the ones after it until its brackets close.
+
+    It starts at line i and takes 6 lines at most, so a sort the formatter broke over lines (`sorted(` ...
+    `)[:3]`) is read as one. Also read by tools/shortcuts.py.
+    """
     text, depth = "", 0
     for j in range(i, min(i + 6, len(lines))):
         text += (" " if text else "") + lines[j].strip()
@@ -65,9 +73,13 @@ def statement(lines: list[str], i: int) -> str:
 
 
 def guesses(diff: str) -> list[tuple[str, int, str]]:
-    """[(path, line, kind)] for each added code line (not a test, not a comment) of a unified diff that matches things
-    by a guess or keeps one value of many, first per file and kind. kind is a key of GUESS_PATTERNS or KEPT_PATTERNS. A sort the formatter
-    broke over lines is read with the added lines after it."""
+    """List the added code lines that match things by a guess or keep one value of many.
+
+    Each is (path, line, kind), from a unified diff, first per file and kind; a test or a comment isn't read.
+    kind is a key of GUESS_PATTERNS or KEPT_PATTERNS.
+
+    A sort the formatter broke over lines is read with the added lines after it.
+    """
     out: list[tuple[str, int, str]] = []
     seen: set[tuple[str, str]] = set()
     path, line = "", 0
@@ -110,8 +122,10 @@ def guesses(diff: str) -> list[tuple[str, int, str]]:
 
 
 def section_ids(real: str) -> set[str]:
-    """The ids of every section of the ready docs a thread's plan is shown (docsread.for_list), by its list's real
-    path: what a plan may say it read."""
+    """Return the ids of every document section a task's plan may say it read.
+
+    They're the sections of the ready docs a thread's plan is shown (docsread.for_list), by its list's real path.
+    """
     return {x["id"] for d in docsread.for_list(real, "plan") for x in d["contents"]}
 
 
@@ -121,9 +135,13 @@ BACKTICKED = re.compile(r"`([A-Za-z_][\w.]{2,80})`")  # a name in backticks: `ba
 
 
 def reused(names: list[str]) -> list[str]:
-    """The helper names a plan's `reuses` gives in backticks, as the plan guide asks (standards.DESIGN_LINES) and the
-    old plan's `Reuses:` line was read, once each, in order: each by the name its file defines (`base.ensure_text` is
-    `text`). Words outside backticks (`none`, a sentence) name no helper, so they're never looked for."""
+    """List the helper names a plan says it reuses, once each, in order.
+
+    They're the ones its `reuses` gives in backticks, as the plan guide asks (standards.DESIGN_LINES) and the old
+    plan's `Reuses:` line was read: each by the name its file defines (`base.ensure_text` is `ensure_text`).
+
+    Words outside backticks (`none`, a sentence) name no helper, so they're never looked for.
+    """
     out: dict[str, None] = {}
     for n in names:
         for x in BACKTICKED.findall(n):
@@ -137,18 +155,22 @@ DEFINED = re.compile(r"(?:def|class|function|const|let)\s+(\w+)|(?<!\w)(\w+) = "
 
 
 def not_in_repo(names: list[str], cwd: str) -> list[str]:
-    """The names no tracked file of cwd's repo defines (DEFINES: a function, class or value of that name, so a common
-    word used anywhere doesn't count), over the whole repo whatever folder the chat is in (a `git grep`
-    of a ticked repo, on this Mac, nothing kept or sent): one git call for all of them. [] outside a folder the person
-    ticked, or when git can't say (written down)."""
-    import agentio, flags, subprocess
+    """List the names that no tracked file of the repo defines.
 
-    if not names or not flags.ticked(cwd, "design-checks"):
+    The repo is cwd's, and DEFINES says what defines a name: a function, class or value of that name, so a common
+    word used anywhere doesn't count. It's over the whole repo whatever folder the chat is in (a `git grep` of a
+    ticked repo, on this Mac, nothing kept or sent): one git call for all of them.
+
+    [] outside a folder the person ticked, or when git can't say (written down).
+    """
+    import agentio, flags, programpaths, subprocess
+
+    if not names or not flags.is_folder_ticked(cwd, "design-checks"):
         return []
     pats = [x for n in names for d in DEFINES for x in ("-e", d.format(n))]
-    ask = [flags.program("git"), "-C", cwd, "grep", "-I", "-h", "-o", "-F", *pats, "--", ":/"]
+    ask = [programpaths.require_program("git"), "-C", cwd, "grep", "-I", "-h", "-o", "-F", *pats, "--", ":/"]
     try:
-        r = reads.run_captured(ask, "design-checks", timeout=3)
+        r = programruns.run_captured(ask, "design-checks", timeout=3)
     except (OSError, subprocess.TimeoutExpired) as err:  # no git, or it hung: no names said, written down
         agentio.trace(f"judgment: git grep {type(err).__name__}")
         return []
@@ -164,21 +186,24 @@ _NAMES: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {}
 
 
 def tracks(top: str, name: str, folder: bool = False) -> bool:
-    """Whether a file of that name (its last part, `theme.json`) is tracked anywhere in the repo at top, so a line an
-    agent writes is told to hold no file names only for files the repo has, never for a word with a dot (`Next.js`,
-    `shaba.sh`). One `git ls-files` a repo, kept until its HEAD moves (git of a ticked repo, on this
-    Mac, nothing sent). False outside a folder the person ticked, or when git can't say (written down).
-    folder: whether a folder of that name at the repo's top holds a tracked file, so a line's `web/app` is a path and
-    `read/write` isn't."""
-    import agentio, flags, gitplace, subprocess
+    """Whether the repo tracks a file of this name anywhere, or a folder of this name at its top.
 
-    if not top or not flags.ticked(top, "design-checks"):
+    name is a file's last part (`theme.json`) and top the repo's folder, so a line an agent writes is told to
+    hold no file names only for files the repo has, never for a word with a dot (`Next.js`, `shaba.sh`).
+
+    One `git ls-files` a repo, kept until its HEAD moves (git of a ticked repo, on this Mac, nothing sent). False
+    outside a folder the person ticked, or when git can't say (written down). folder: whether a folder of that name at
+    the repo's top holds a tracked file, so a line's `web/app` is a path and `read/write` isn't.
+    """
+    import agentio, flags, gitplace, programpaths, subprocess
+
+    if not top or not flags.is_folder_ticked(top, "design-checks"):
         return False
-    head = gitplace.commit(top, "design-checks") or ""
+    head = gitplace.find_head_commit(top, "design-checks") or ""
     if _NAMES.get(top, ("", frozenset(), frozenset()))[0] != head or not head:
-        ask = [flags.program("git"), "-C", top, "ls-files", "-z"]
+        ask = [programpaths.require_program("git"), "-C", top, "ls-files", "-z"]
         try:
-            r = reads.run_captured(ask, "design-checks", timeout=3)
+            r = programruns.run_captured(ask, "design-checks", timeout=3)
         except (OSError, subprocess.TimeoutExpired) as err:  # no git, or it hung: no name counts, written down
             agentio.trace(f"judgment: git ls-files {type(err).__name__}")
             return False

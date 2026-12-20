@@ -2,7 +2,7 @@
 
   of_row(it, today)    the command that moves a row on: "pr", "test", "merge" or "" (work.build_work puts it on each row as
                        "next_cmd", which settle's review step reads)
-  facts(it)            what the status line needs of a row beyond its list, saved by work.build_work in
+  gather_row_facts(it) what the status line needs of a row beyond its list, saved by work.build_work in
                        ~/.shabash/next-moves.json by thread ID: its stage, whether it has a PR and its address, whether
                        it's yours
   for_thread(f, c, t)  the status line's move from those facts and the list as it is now: the same command, or the
@@ -27,7 +27,10 @@ if TYPE_CHECKING:
     from records_row import Row, RowPart
 
     class Facts(TypedDict, total=False):
-        """What work.build_work saves of a row for the status line, /thread and keep going (facts)."""
+        """What is saved of a task's row for the status line, the task command and keep going.
+
+        work.build_work saves it (gather_row_facts).
+        """
 
         stage: Stage  # the row's stage (settle.mark_stage)
         pr: bool  # it has a PR
@@ -43,13 +46,17 @@ if TYPE_CHECKING:
 
 # REVIEW_KINDS: a teammate's work you're asked about (work.js OTHERS); UNDER_WAY: Not started and In progress. Beside
 # this file in the hooks
-import kinds
+import os
+import kinds, own
 
-FILE = "next-moves.json"  # in the data folder: {thread id: facts(row)}, written by work.build_work
+FILE = "next-moves.json"  # in the data folder: {thread id: gather_row_facts(row)}, written by work.build_work
 
 
-def mine(it: Row) -> bool:
-    """Your own work: not a teammate's PR you're asked to review (work.js mineItem)."""
+def is_own_work(it: Row) -> bool:
+    """Whether a row is the person's own work, not a teammate's or a teammate's PR they're asked to review.
+
+    The page asks the same (work.js mineItem).
+    """
     return (
         it.get("kind") not in kinds.REVIEW_KINDS
         and (it.get("pr") or {}).get("mine") is not False
@@ -58,7 +65,10 @@ def mine(it: Row) -> bool:
 
 
 def open_tests(c: ListFile | Checklist | None, today: str) -> list[TestLine]:
-    """The list's checks still to try: failed, or not tried and not one that takes a while of use before its day."""
+    """List a checklist's checks still to try.
+
+    Failed, or not tried and not one that takes a while of use before its day.
+    """
     tests: list[TestLine] = (c.get("tests") if c else None) or []  # listchecks.tests_in's, as the engine reads a list
     return [
         t
@@ -68,9 +78,12 @@ def open_tests(c: ListFile | Checklist | None, today: str) -> list[TestLine]:
     ]
 
 
-def command(st: Stage | None, pr: bool, c: ListFile | Checklist | None, today: str) -> str:
-    """In review: /test while a check is still to try, else /merge. In progress with every step ticked and no PR: /pr.
-    Else ""."""
+def pick_next_command(st: Stage | None, pr: bool, c: ListFile | Checklist | None, today: str) -> str:
+    """Return the command that moves a task on: test, merge or pr, or "" when none does.
+
+    In review: /test while a check is still to try, else /merge. Under way (kinds.UNDER_WAY) with every step
+    ticked and no PR: /pr.
+    """
     if st == "pr":
         return "test" if open_tests(c, today) else "merge"
     if st in kinds.UNDER_WAY and c and c.get("total") and c.get("done", 0) >= c["total"] and not pr:
@@ -80,14 +93,18 @@ def command(st: Stage | None, pr: bool, c: ListFile | Checklist | None, today: s
 
 def of_row(it: Row, today: str) -> str:
     """The command that moves a row on, or "" for someone else's work or a finished row."""
-    if not mine(it) or it.get("state") == "done":
+    if not is_own_work(it) or it.get("state") == "done":
         return ""
-    return command(it["stage"], bool(it.get("pr")), it.get("checklist"), today)
+    return pick_next_command(it["stage"], bool(it.get("pr")), it.get("checklist"), today)
 
 
 def open_branches(it: Row) -> list[str]:
-    """The branches a row's work is open on: its own and its parts' (grouping), not the default branch, not merged or
-    done. More than one is one thread's work split across branches (D70)."""
+    """List the branches a row's work is open on.
+
+    They're its own and its parts' (grouping), not the default branch, not merged or done.
+
+    More than one is one thread's work split across branches (D70).
+    """
     out: list[str] = []
     xs: list[Row | RowPart] = [it, *(it.get("parts") or [])]
     for x in xs:
@@ -98,11 +115,14 @@ def open_branches(it: Row) -> list[str]:
     return out
 
 
-def facts(it: Row) -> Facts:
-    """What the status line, /thread and keep going need of a row beyond its list: its PR's address too, for /thread
-    to give, and the branches its work is open on when that's more than one."""
+def gather_row_facts(it: Row) -> Facts:
+    """Gather what the status line, the task command and keep going need of a row beyond its checklist.
+
+    That includes its PR's address, for /thread to give, and the branches its work is open on when that's more
+    than one.
+    """
     pr, split = it.get("pr") or {}, open_branches(it)
-    out: Facts = {"stage": it["stage"], "pr": bool(pr), "mine": mine(it), "done": it.get("state") == "done"}
+    out: Facts = {"stage": it["stage"], "pr": bool(pr), "mine": is_own_work(it), "done": it.get("state") == "done"}
     if pr.get("url"):
         out["url"] = pr["url"]
     if len(split) > 1:
@@ -130,10 +150,11 @@ STAGE_WORDS = {
 }  # All work's tabs: the page's words (web/app/row-stage.js STAGE_WORDS)
 
 
-def seen(home: str, tid: str | None) -> Facts | None:
-    """A thread's facts as the app last saved them (FILE), or None before the app has saved its row."""
-    import os
-    import own  # Shabash's own files, never recorded as a read of the person's (beside this file in the hooks)
+def read_saved_facts(home: str, tid: str | None) -> Facts | None:
+    """Return a task's facts as the app last saved them, or None before the app has saved its row.
+
+    They're in FILE.
+    """
 
     f = (own.read_dict(os.path.join(home, FILE)) or {}).get(tid or "")  # none if the app hasn't saved any, or mid-write
     return of_saved(f) if isinstance(f, dict) else None
@@ -144,8 +165,11 @@ def _is_stage(v: object) -> TypeGuard[Stage]:
 
 
 def of_saved(f: dict[str, object]) -> Facts:
-    """A row's facts as next-moves.json holds them, each only when it's of its kind (facts writes them so): a value
-    of another kind, from a hand edit, is left out, as if it weren't saved."""
+    """Read a row's facts back from the saved file, keeping only values of the right kind.
+
+    The file is next-moves.json, as gather_row_facts writes it: a value of another kind, from a hand edit, is
+    left out, as if it weren't saved.
+    """
     out: Facts = {}
     if _is_stage(st := f.get("stage")):
         out["stage"] = st
@@ -164,10 +188,13 @@ def of_saved(f: dict[str, object]) -> Facts:
     return out
 
 
-def said(f: Facts | None) -> str:
-    """The row as the window shows it, for Claude's note each turn, in fixed words only (a row's own text can carry
-    branch names and authors) and few of them (the note's word caps, tests/test_chat_notes.py): "; Shabash: In review, PR
-    #<n>, checks passing, waiting for review, merges after another thread". "" before the app has seen it."""
+def say_row_state(f: Facts | None) -> str:
+    """Say a row's state as the window shows it, for the agent's note each turn.
+
+    It's in fixed words only (a row's own text can carry branch names and authors) and few of them (the note's
+    word caps, tests/test_chat_notes.py): "; Shabash: In review, PR #<n>, checks passing, waiting for review,
+    merges after another thread". "" before the app has seen it.
+    """
     stage = STAGE_WORDS.get(str((f or {}).get("stage")), "")
     if not f or not stage:
         return ""
@@ -192,12 +219,16 @@ REVIEW_WORDS = {
 
 
 def for_thread(f: Facts | None, c: ListFile | None, today: str) -> tuple[str, str]:
-    """The status line's move: ("command", "pr" | "test" | "merge"), ("step", the next step not ticked) or ("", "").
-    f: the thread's facts as work.build_work last saved them (None before the app has seen its row: no command, since
-    whether it has a PR isn't known); c: its list as it is now, so a step ticked a moment ago counts."""
+    """Return the status line's next move for a task: a command, the next open step, or neither.
+
+    That's ("command", "pr" | "test" | "merge"), ("step", the next step not ticked) or ("", "").
+
+    f: the thread's facts as work.build_work last saved them (None before the app has seen its row: no command,
+    since whether it has a PR isn't known); c: its list as it is now, so a step ticked a moment ago counts.
+    """
     if not c or c.get("archived") or (f and (f.get("done") or not f.get("mine"))):
         return ("", "")
-    cmd = command(f.get("stage"), bool(f.get("pr")), c, today) if f else ""
+    cmd = pick_next_command(f.get("stage"), bool(f.get("pr")), c, today) if f else ""
     if cmd:
         return ("command", cmd)
     if f and f.get("stage") not in kinds.UNDER_WAY:

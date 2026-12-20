@@ -2,7 +2,7 @@
 
 shlex builds each word one character at a time on an attribute (`self.token += nextchar`), which Python can't extend in
 place: each character copies the word so far, so a long word costs its length squared (0.75 s for 160,000 characters,
-a pasted key or a base64 blob, inside a hook with a 5 s limit). words() has shlex's states in posix mode with
+a pasted key or a base64 blob, inside a hook with a 5 s limit). split_words() has shlex's states in posix mode with
 whitespace_split, and collects each word in a list.
 
 Standard library only: copied to plugin/hooks (cmdwords, mergegate, tool_call) by mac/build.sh.
@@ -14,15 +14,25 @@ SPACE = " \t\r\n"  # shlex's whitespace
 QUOTES = "'\""
 
 
-def words(line: str, punct: str = "") -> list[str]:
-    """What shlex gives in posix mode with whitespace_split: shlex.split(line) by default, and with punct
-    list(shlex.shlex(line, posix=True, punctuation_chars=punct)), its commenters empty. Raises ValueError where shlex does."""
+def split_words(line: str, punct: str = "") -> list[str]:
+    """Split a shell line into words exactly as Python's shlex does.
+
+    It's what shlex gives in posix mode with whitespace_split: shlex.split(line) by default, and with punct
+
+    list(shlex.shlex(line, posix=True, punctuation_chars=punct)), its commenters empty. Raises ValueError where shlex
+    does.
+    """
     return _Reader(line, punct).read()
 
 
 class _Reader:
-    """shlex's states, one method each: " " between words, "a" in a word, "c" in a run of punctuation, a quote in a
-    quoted part, "\\" after a backslash. Each takes the next character ("" at the end) and says whether to read on."""
+    """Reads a line one character at a time, the way Python's shlex does.
+
+    It has shlex's states, one method each:
+
+    " " between words, "a" in a word, "c" in a run of punctuation, a quote in a quoted part, "\\" after a backslash.
+    Each takes the next character ("" at the end) and says whether to read on.
+    """
 
     def __init__(self, line: str, punct: str) -> None:
         self.line, self.punct = line, punct

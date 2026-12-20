@@ -1,5 +1,10 @@
-"""A chat's parks and closes: a thread filed back under Not started or closed, kept until the turn ends and then
-handed to the app. Part of the session-event hook (session_event.py)."""
+"""Keep the parks and closes a session asks for, and hand its closes to the app when the turn ends.
+
+A parked thread is filed back under Not started, by a mark kept at once. A close is kept until the turn ends
+and then handed to the app.
+
+Part of the session-event hook (session_event.py).
+"""
 
 from __future__ import annotations
 
@@ -29,11 +34,15 @@ PARKING = "parking"  # <session>.json: a close asked this turn, not yet handed t
 
 
 def park_later(home: str, sid: str, said: TookMark, w: ChatPlace | None) -> TookMark | None:
-    """Park: the task back under Not started, as `up next` files work (backlog.filed_items), with its thread's id so
-    Start there carries on the same thread, its list and chats, and the day it comes back as its `after`. The chat
-    goes back to the task before it, if any (resume_after_ask), and never offers the parked one as next (waiting_here).
-    -> the mark, with "parked" for the note to Claude, or None in a folder Shabash doesn't know or for a chat with no
-    thread to park."""
+    """File a task back as a todo, with the day it comes back when one was given.
+
+    The task goes back under Not started, as `up next` files work (backlog.filed_items), with its thread's id so
+    Start there carries on the same thread, its list and chats, and the day it comes back as its `after`.
+
+    The chat goes back to the task before it, if any (resume_after_ask), and never offers the parked one as next
+    (waiting_here). It gives the mark, with "parked" for the note to Claude, or None in a folder Shabash doesn't
+    know or for a chat with no thread to park.
+    """
     tid = asked_thread(home, sid, said) if w and sid else None
     if not tid:
         return None
@@ -51,10 +60,14 @@ def park_later(home: str, sid: str, said: TookMark, w: ChatPlace | None) -> Took
 
 
 def close_mark(home: str, sid: str, said: TookMark, w: ChatPlace | None) -> TookMark | None:
-    """Close: kept for this session until its turn ends (flush_parks), since closed any earlier, Claude's reply after
-    it would count as new activity and bring the row straight back (work.js workLive). -> {task, id, company, parked}
-    for the note to Claude, or None in a folder Shabash doesn't know (w: where(), the folder's place) or for a chat with
-    no thread to close."""
+    """Keep a close the session asked for until its turn ends, or return None when none can be kept.
+
+    It waits for the turn's end (flush_parks), since closed any earlier, Claude's reply after it would count as
+    new activity and bring the row straight back (work.js workLive).
+
+    It gives {task, id, company, parked} for the note to Claude, or None in a folder Shabash doesn't know (w:
+    where(), the folder's place) or for a chat with no thread to close.
+    """
     tid = asked_thread(home, sid, said) if w and sid else None
     if not w or not tid:
         return None
@@ -77,8 +90,10 @@ def close_mark(home: str, sid: str, said: TookMark, w: ChatPlace | None) -> Took
 
 
 def pending_closes(home: str, sid: str) -> list[dict[str, object]]:
-    """The closes this chat asked for this turn, not yet handed to the app, oldest first. A file from before the list
-    (one close, a dict) reads as a list of one; [] when there's none or it doesn't parse."""
+    """List the closes this session asked for this turn that the app hasn't been handed, oldest first.
+
+    A file from before the list (one close, a dict) reads as a list of one; [] when there's none or it doesn't parse.
+    """
     try:
         with own.open_text(os.path.join(home, PARKING, sid + ".json")) as fh:
             got = json.load(fh)
@@ -89,8 +104,12 @@ def pending_closes(home: str, sid: str) -> list[dict[str, object]]:
 
 
 def asked_thread(home: str, sid: str, said: TookMark) -> str | None:
-    """The thread a park or close asks about: the one its `id:` names, else the chat's current thread (the one the note
-    says it's on). Never found by the name Claude wrote."""
+    """Return the ID of the task a park or close asks about, or None when there's none.
+
+    It's the one its `id:` names, else the chat's current thread (the one the note says it's on).
+
+    Never found by the name Claude wrote.
+    """
     tid = chat_marks.thread_of(said.get("id"))
     if tid:
         return tid
@@ -99,8 +118,11 @@ def asked_thread(home: str, sid: str, said: TookMark) -> str | None:
 
 
 def close_changes(rec: Mapping[str, object], now: datetime.datetime) -> list[DecisionChange]:
-    """A close (close_mark's record) as the row's own Close writes it (render.js workVerb): the row dropped and its
-    thread archived. now: an aware datetime, the decision's time."""
+    """Return the decisions that close a task, the same ones the row's own Close button writes.
+
+    They're made from rec, close_mark's record, as render.js workVerb makes Close's: the row dropped and its
+    thread archived. The decision's time is now, an aware datetime.
+    """
     at, label = now.isoformat(timespec="seconds"), str(rec.get("task") or "")[:200]
     tid = str(rec["id"])  # close_mark's thread id: flush_parks hands on only a close whose id and company are text
     return [
@@ -110,9 +132,13 @@ def close_changes(rec: Mapping[str, object], now: datetime.datetime) -> list[Dec
 
 
 def flush_parks(home: str, sid: str) -> None:
-    """The closes asked this turn, handed to the app once the turn is over (or at the next message, when no turn end was
-    heard): one file in CHAT_DECISIONS, timed now, after the turn's last word. Written whole and then moved in, so the
-    app never reads half of one."""
+    """Hand the closes asked for this turn to the app, once the turn is over.
+
+    It's done at the next message when no turn end was heard. They go in one file in CHAT_DECISIONS, timed now,
+    after the turn's last word.
+
+    Written whole and then moved in, so the app never reads half of one.
+    """
     import datetime, time
 
     # a close as close_mark writes it, its thread and company named by text: one of another shape is no close
@@ -135,7 +161,10 @@ def _named(r: Mapping[str, object]) -> bool:
 
 
 def hand_over(kind: str, home: str, sid: str) -> None:
-    """At a turn's end (or the next message, when none was heard), the close it asked for goes to the app."""
+    """Hand the app the closes a turn asked for, when it ends or at the next message.
+
+    The next message is for when no turn end was heard.
+    """
     if kind not in (kinds.STOP, kinds.PROMPT) or not sid:
         return
     with agentio.traced("session_event park"):
@@ -143,9 +172,12 @@ def hand_over(kind: str, home: str, sid: str) -> None:
 
 
 def parked(home: str, sid: str, tid: str | None) -> bool:
-    """Whether the thread tid was parked by this chat (filed back, and not marked as its task since), or closed (asked
-    this turn, waiting for the app, or decided). keep_going never sends Claude on with its steps, even straight
-    after a park."""
+    """Whether this session parked a task, or the task is closed.
+
+    Parked means the thread tid was filed back, and not marked as the chat's task since. Closed means asked this
+    turn and waiting for the app, or decided. Either way keep_going never sends Claude on with its steps, even
+    straight after a park.
+    """
     if not tid:
         return False
     for m in reversed(chat_marks.session_marks(home, sid)):
@@ -157,16 +189,21 @@ def parked(home: str, sid: str, tid: str | None) -> bool:
 
 
 def ended(home: str, sid: str, tid: str | None) -> bool:
-    """Whether the thread tid is closed, or a close of it was asked in this chat: over, unlike a park, which can mean
-    "not now". keep_going then carries the chat on to the work it filed, so a closed thread never leaves filed work
-    waiting."""
+    """Whether a task is closed, or this session asked to close it.
+
+    The thread tid is then over, unlike a park, which can mean "not now". So keep_going carries the chat on to
+    the work it filed, and a closed thread never leaves filed work waiting.
+    """
     if not tid:
         return False
     return any(r.get("id") == tid for r in pending_closes(home, sid)) or closed(home, tid)
 
 
 def closed(home: str, tid: str) -> bool:
-    """Whether the person closed the thread tid (chatmerge_gate.closed: the one rule the merge gate reads too)."""
+    """Whether the person closed a task.
+
+    It's chatmerge_gate.is_thread_closed for the thread tid: the one rule the merge gate reads too.
+    """
     import chatmerge_gate
 
-    return chatmerge_gate.closed(home, tid)
+    return chatmerge_gate.is_thread_closed(home, tid)

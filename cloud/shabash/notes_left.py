@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os, re
 
+import agentio
 import chat_lines  # every line the person sees in the chat
 
 TYPE_CHECKING = False
@@ -63,7 +64,7 @@ def at_stop(e: Event, home: str, sid: str, asked: bool) -> tuple[Said, str] | No
             continue  # it was sent for this very state already: the agent fixed nothing it could, so nothing more is said
         sent[rule] = state
         _keep(home, sid, sent)
-        return yes.tell(why), chat_lines.NOTES_LEFT[rule]
+        return yes.tell(why), agentio.for_caller(chat_lines.NOTES_LEFT[rule])
     return None
 
 
@@ -105,21 +106,21 @@ def _behind(cwd: str | None, w: ChatPlace | None) -> tuple[str, str] | None:
     Answers (the branch's commit and its base's, the note to merge it in) when it's behind, where the agent does git and may pull (work_level.keep_up's terms), else None: its chat's branch for a row's
     branch that goes into one (chatbranches.pr_base, as keep_up names it), else origin/<default>. git on this Mac only:
     what it last fetched, never the network. w: the chat's place, chat_place.where(cwd, home)."""
-    import chatbranches, chat_place, flags, reads, work_level
+    import chatbranches, default_branch, work_level, programpaths, programruns
 
     note = work_level.keep_up(w)
     w = w if note else None
-    base = (chatbranches.pr_base(w.project["key"], w.branch) or chat_place.default_of(w.project)) if w else None
+    base = (chatbranches.pr_base(w.project["key"], w.branch) or default_branch.default_of(w.project)) if w else None
     if not note or not w or not base:
         return None
     # the chat's own folder, never the repo's (w.folder): in a work copy of its own, the repo's folder has another HEAD
     # and its count behind would be another branch's
-    git = [flags.program("git"), "-C", cwd or w.folder]
-    r = reads.run_captured([*git, "rev-parse", "HEAD", f"origin/{base}"], "chat-tracking", timeout=2)
+    git = [programpaths.require_program("git"), "-C", cwd or w.folder]
+    r = programruns.run_captured([*git, "rev-parse", "HEAD", f"origin/{base}"], "chat-tracking", timeout=2)
     shas = r.stdout.split()
     if r.returncode or len(shas) != 2:
         return None  # no origin/<base> here (never fetched): nothing to say it's behind
-    n = reads.run_captured([*git, "rev-list", "--count", f"HEAD..{shas[1]}"], "chat-tracking", timeout=2).stdout
+    n = programruns.run_captured([*git, "rev-list", "--count", f"HEAD..{shas[1]}"], "chat-tracking", timeout=2).stdout
     # the state is where its base stands: sent once per position of it, so a merge that conflicts isn't asked again
     # for each commit the agent makes meanwhile, only once the base moves on
     return (shas[1], note) if n.strip().isdigit() and int(n) > 0 else None
@@ -143,9 +144,9 @@ def _taken(cwd: str | None, w: ChatPlace | None) -> tuple[str, str] | None:
     origin/<default> already has for another file, else None. The number it suggests is past every one in that folder
     there and in the work copy, untracked files too. git on this Mac only, as _behind reads it. The state is
     the file and the one with its number, so it's sent once; a renumbered file is another clash, or none."""
-    import applied, chat_place, gates
+    import applied, default_branch, gates
 
-    default = chat_place.default_of(w.project) if w else None
+    default = default_branch.default_of(w.project) if w else None
     if not w or not default:
         return None
     base = f"origin/{default}"
@@ -153,7 +154,7 @@ def _taken(cwd: str | None, w: ChatPlace | None) -> tuple[str, str] | None:
     # top, as diff gives them, since from a subfolder ls-tree reads its pathspec relative to it
     import gitplace
 
-    here = gitplace.find(cwd, "chat-tracking") if cwd else None
+    here = gitplace.find_checkout(cwd, "chat-tracking") if cwd else None
     top = here.top if here else w.folder
 
     def git(*a: str) -> list[str]:
@@ -186,10 +187,10 @@ def _unapplied(cwd: str | None, home: str, sid: str, w: ChatPlace | None) -> tup
     names its apply command (migration_apply): elsewhere Shabash can't say how its migrations ship. git on this Mac
     only, as _behind reads it: a merge counts once this Mac fetched it. The state is the file and its blob, so each is
     sent once, and again only for a changed file."""
-    import applied, chat_marks, chat_place, gates, gitplace
+    import applied, chat_marks, default_branch, gates, gitplace
 
-    default = chat_place.default_of(w.project) if w else None
-    here = gitplace.find(cwd, "chat-tracking") if cwd else None
+    default = default_branch.default_of(w.project) if w else None
+    here = gitplace.find_checkout(cwd, "chat-tracking") if cwd else None
     if not w or not default or not here:
         return None
     top, rules = here.top, gates.repo_rules(here.top)
@@ -279,9 +280,9 @@ def _ran(path: str, blob: str, mine: list[dict[str, object]], strict: bool) -> b
 
 def _git(top: str, *a: str) -> subprocess.CompletedProcess[str]:
     """Run a git command in the chat's checkout, on this Mac only, within 2 seconds."""
-    import flags, reads
+    import programpaths, programruns
 
-    return reads.run_captured([flags.program("git"), "-C", top, *a], "chat-tracking", timeout=2)
+    return programruns.run_captured([programpaths.require_program("git"), "-C", top, *a], "chat-tracking", timeout=2)
 
 
 def _file(home: str, sid: str) -> str:

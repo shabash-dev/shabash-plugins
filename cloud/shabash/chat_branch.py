@@ -6,8 +6,8 @@ is linked to. Part of the session-event hook (session_event.py)."""
 from __future__ import annotations
 
 import os  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, flags, reads, gitplace  # the hooks' shared modules, most of them copies of the engine's
-import chat_marks, chat_place, note_text, work_level  # the prompt hook's other parts (session_event.py)
+import agentio, gitplace, programpaths, programruns  # the hooks' shared modules, most of them copies of the engine's
+import chat_marks, chat_place, default_branch, note_text, work_level  # the prompt hook's other parts (session_event.py)
 import chat_lines  # every line the person sees in the chat
 import kinds  # the hook events' names
 
@@ -50,7 +50,7 @@ def thread_branch(
 
     p, root, branch, on_main = w
     lv = work_level.git_level(root)
-    mine = listread.find(p["key"], thread=tid)
+    mine = listread.find_list(p["key"], thread=tid)
     if lv is None or not mine or mine.get("seeded"):
         return None
     if mine.get("ignored"):  # only files git ignores: nothing to branch, commit or open a PR for
@@ -110,7 +110,7 @@ class NewBranch:
 
         p, root, _branch, _on_main = w
         self.w, self.lv, self.mine, self.name, self.made = w, lv, mine, name, made
-        self.default = chat_place.default_of(p)
+        self.default = default_branch.default_of(p)
         self.fetch = work_level.may_pull(p, root, lv) is True
         # A scope decision of main is independent work: leave it outside the chat branch. Feature work keeps the stacked
         # route.
@@ -118,14 +118,14 @@ class NewBranch:
         home_chat = chat_marks.chat_home(home, p["key"], sid) or sid
         # the person chose each thread's PR into main (Workflow → PR): no chat branch is kept, so every new thread takes
         # the independent route; one started before keeps the branch it was told
-        self.into_main = choices.value("thread_prs") == "main"
+        self.into_main = choices.read_choice("thread_prs") == "main"
         self.direct = mine.get("route") == "main" or self.into_main
         if self.direct:
             chatbranches.release_chat_thread(p["key"], tid)
         self.chat, self.new_chat = (
             (None, False) if self.direct else chatbranches.keep_chat_branch(p["key"], root, home_chat, tid, title)
         )
-        self.co = gitwho.checkout(cwd, sid, finished=listprogress.thread_finished)
+        self.co = gitwho.read_checkout_state(cwd, sid, finished=listprogress.thread_finished)
         # at the chat's first thread nothing uncommitted here is its own (gitwho.new_work's first)
         how = gitwho.new_work(
             lv, self.co, self.chat or self.default, fetch=self.fetch and not self.chat, first=self.new_chat
@@ -171,8 +171,8 @@ class NewBranch:
             first = chat_branch_made(lv, chat, self.default, self.fetch, github)
         else:
             first = chat_branch_current(lv, chat, self.fetch)
-        if threadfiles.recorded(home, mine["path"]) and not (
-            co and (co.get("busy") or co.get("dirty") or gitwho.unseen(co))
+        if threadfiles.is_recorded_list(home, mine["path"]) and not (
+            co and (co.get("busy") or co.get("dirty") or gitwho.has_unseen_changes(co))
         ):
             # a recorded thread's agent is told what it acts on alone: the branch, where its PR goes (in a repo with no
             # GitHub, where it merges: gitwho.on_github), the git steps that make it, its first draft PR in a team's
@@ -221,7 +221,9 @@ def commitless(home: str, c: ListFile, tid: str | None, w: ChatPlace | None, lv:
         return ""
     import base, threadlog
 
-    if threadlog.typed(threadlog.read(home, chat_marks.thread_of(tid))):  # its list is Shabash's, from its record
+    if threadlog.is_typed(
+        threadlog.read_events(home, chat_marks.thread_of(tid))
+    ):  # its list is Shabash's, from its record
         how = f"save_task again with `id` `{tid}` and `ignored` true"
     else:
         how = (
@@ -249,7 +251,7 @@ def stored(home: str, tid: str) -> "StoreThread":
     """Return the thread's stored entry, by its ID as resolved, or an empty one when it has none."""
     import threadstore
 
-    return threadstore.thread(home, tid)
+    return threadstore.read_thread(home, tid)
 
 
 IGNORED_DONE = "and its work is in files git ignores: it's done, with nothing to commit or push. "
@@ -290,7 +292,7 @@ def chat_branch_here(lv: str, chat: str, fetch: bool) -> str:
         return ""
     import choices
 
-    if choices.value("bring_in") == "rebase":
+    if choices.read_choice("bring_in") == "rebase":
         return f"First bring it up to GitHub's: `git pull --ff-only origin {chat}`. "
     return f"First bring it up to GitHub's: `git fetch origin`, then `git merge origin/{chat}`. "
 
@@ -306,12 +308,12 @@ def cloud_branch(key: str, root: str, mine: ListFile, tid: str, branch: str) -> 
     held = listindex.branches_of_thread(key, tid)
     if branch in held or any(branch_here(root, b) for b in held):
         return
-    have = listread.find(key, branch=branch)
+    have = listread.find_list(key, branch=branch)
     if have and not have.get("seeded"):
         return
     for b in held:
         listindex.unregister_branch(key, b, mine["path"])
-    listindex.register(key, mine["path"], branch=branch)
+    listindex.register_list(key, mine["path"], branch=branch)
 
 
 def chat_branch_current(lv: str, chat: str, fetch: bool) -> str:
@@ -349,7 +351,9 @@ def branch_here(root: str, name: str) -> bool:
     be named."""
     want = (f"refs/heads/{name}", f"refs/remotes/origin/{name}")
     refs = ["for-each-ref", "--format=%(refname)", *want]
-    got = reads.run_captured([flags.program("git"), "-C", root, *refs], "chat-tracking", timeout=2).stdout.split()
+    got = programruns.run_captured(
+        [programpaths.require_program("git"), "-C", root, *refs], "chat-tracking", timeout=2
+    ).stdout.split()
     return any(r in want for r in got)  # the exact name: a pattern also matches the branches under it (fix/sub)
 
 
@@ -407,7 +411,7 @@ def _checkout_here(cwd: str | None, sid: str | None) -> GitCheckout:
     lists."""
     import gitwho, listprogress
 
-    return gitwho.checkout(cwd, sid, finished=listprogress.thread_finished) or {}
+    return gitwho.read_checkout_state(cwd, sid, finished=listprogress.thread_finished) or {}
 
 
 def task_branch(p: Project, c: ListFile, root: str, branch: str | None) -> str | None:
@@ -417,7 +421,7 @@ def task_branch(p: Project, c: ListFile, root: str, branch: str | None) -> str |
     out here and still exists here or on origin; else None."""
     import kinds, listindex, subprocess
 
-    rel = os.path.relpath(c["path"], listindex.folder(p["key"]))
+    rel = os.path.relpath(c["path"], listindex.find_company_folder(p["key"]))
     there = sorted(
         b
         for k, v in listindex.index_of(p["key"]).items()
@@ -430,8 +434,10 @@ def task_branch(p: Project, c: ListFile, root: str, branch: str | None) -> str |
             for ref in (f"refs/heads/{b}", f"refs/remotes/origin/{b}"):
                 there = gitplace.has_ref(root, ref, "chat-tracking")  # git's own files: nothing to wait on
                 if there is None:  # what they don't settle as git would: git is asked
-                    argv = [flags.program("git"), "-C", root, "rev-parse", "--verify", "--quiet", ref]
-                    there = reads.run_process(argv, "chat-tracking", capture_output=True, timeout=2).returncode == 0
+                    argv = [programpaths.require_program("git"), "-C", root, "rev-parse", "--verify", "--quiet", ref]
+                    there = (
+                        programruns.run_process(argv, "chat-tracking", capture_output=True, timeout=2).returncode == 0
+                    )
                 if there:
                     return True
             return False
@@ -479,7 +485,7 @@ def task_branch_note(
             say
             + f": switch to it (`git switch {b}`) before changing files, and if this checkout's uncommitted changes aren't this task's, ask the person first."
         )
-    if gitwho.unseen(co):
+    if gitwho.has_unseen_changes(co):
         return (
             say
             + f": run `git status` here first, and if it shows uncommitted changes that aren't this task's, ask the person before you switch to it (`git switch {b}`)."
@@ -535,13 +541,17 @@ def finished_note(
     (gitwho.finish_words)."""
     import taskbox
 
-    name = taskbox.plain(task or "", 80)
+    name = taskbox.clean_line(task or "", 80)
     new = (
         "Anything new asked here, a fix to it included, is a new task: name it as the task note says. "
         f"{follow_ask(tid, tool)} Don't mention this note."
     )
     here = chat_place.ChatPlace(p, root, branch, True)  # said from the default branch
-    return f'Shabash: every step of "{name}" is ticked' + finished_git(home, c, here, tid, away, lv) + new
+    return (
+        f"Shabash: every step of {note_text.fence_task_name(name)} is ticked"
+        + finished_git(home, c, here, tid, away, lv)
+        + new
+    )
 
 
 def finished_git(home: str, c: ListFile, here: ChatPlace, tid: str | None, away: str, lv: str | None) -> str:
@@ -560,11 +570,13 @@ def finished_git(home: str, c: ListFile, here: ChatPlace, tid: str | None, away:
 
     who = lv or work_level.told_level(root, p)  # whose the push and the PR are
     elsewhere = task_branch(p, c, root, branch) if away else None
-    if who is None:  # no level said: no push or PR words, only whose a merge is, as every path says (gitwho.unsaid)
+    if (
+        who is None
+    ):  # no level said: no push or PR words, only whose a merge is, as every path says (gitwho.say_default_git_rules)
         import blocks, repotop
 
         where = f", and its work is on branch `{elsewhere}`" if elsewhere else ""
-        return f"{where}. {gitwho.unsaid(blocks.no_merge(repotop.choices(root or '')))} "
+        return f"{where}. {gitwho.say_default_git_rules(blocks.no_merge(repotop.choices(root or '')))} "
     # its commits are on a branch of its own (a work copy, say): moved on as the person's git Settings say, in the
     # stage note's words, so a repo where Claude does all git and merges never reads "the person moves it on"
     if elsewhere:
@@ -612,10 +624,10 @@ def on_a_remote(root: str, branch: str) -> bool:
     """Whether a remote has the branch, as git here knows it, and also when git can't say.
 
     It has an upstream, or a remote's copy of its name (pushed with no -u)."""
-    up = flags.ask_git(root, "rev-parse", "--verify", "-q", f"{branch}@{{u}}", why="chat-tracking", timeout=2)
+    up = programpaths.ask_git(root, "rev-parse", "--verify", "-q", f"{branch}@{{u}}", why="chat-tracking", timeout=2)
     if up is None or up.returncode == 0:
         return True
-    copies = flags.ask_git(root, "for-each-ref", f"refs/remotes/*/{branch}", why="chat-tracking", timeout=2)
+    copies = programpaths.ask_git(root, "for-each-ref", f"refs/remotes/*/{branch}", why="chat-tracking", timeout=2)
     return copies is None or copies.returncode != 0 or bool(copies.stdout.strip())
 
 
@@ -642,7 +654,7 @@ def own_pushed(home: str, root: str | None, tid: str | None, branch: str | None 
         # the branch's own upstream, by name: the repo's folder (root) may stand on another branch when the chat is in
         # a work copy of its own
         up = f"{branch}@{{u}}" if branch else "@{u}"
-        r = flags.ask_git(root or "", "merge-base", "--is-ancestor", h, up, why="chat-tracking", timeout=2)
+        r = programpaths.ask_git(root or "", "merge-base", "--is-ancestor", h, up, why="chat-tracking", timeout=2)
         if r is None:  # not a shortcut: no answer counts as pushed (the docstring)
             continue
         if r.returncode == 1:  # 1: not on the upstream; 128: no upstream, or a commit this checkout doesn't have
@@ -713,18 +725,18 @@ def into_main(lv: str | None, p: Mapping[str, object], tid: str | None, default:
     what GitHub has to say (a PR into the chat's branch still open, the branch behind) is the merge gate's (mergestage),
     so nothing is asked of GitHub at each message. "" when any of that doesn't hold, the person keeps the branch ("Left
     for you"), or nothing says which branch is the default. In a repo with no GitHub (gitwho.on_github) the chat's
-    branch is merged here where Claude takes a finished thread on itself (gitwho.carried), as its threads were
-    (gitwho.no_remote_finish), never pushed or opened as a PR."""
+    branch is merged here where Claude takes a finished thread on itself (gitwho.is_finished_by_agent), as its threads
+    were (gitwho.no_remote_finish), never pushed or opened as a PR."""
     import gitwho
 
     github = gitwho.on_github(p)
-    if not (lv == "pr" if github else gitwho.carried(lv)) or not tid or not default:
+    if not (lv == "pr" if github else gitwho.is_finished_by_agent(lv)) or not tid or not default:
         return ""
     import chatbranches
     import choices
     import chatmerge_gate
 
-    chosen = choices.merges(project=p)[0]
+    chosen = choices.read_merge_choices(project=p)[0]
     if not chosen["main"] and not chosen["review"]:
         return ""
     got = chatbranches.chat_of_thread(str(p.get("key") or ""), tid)

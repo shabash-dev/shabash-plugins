@@ -34,7 +34,7 @@ FIXES_OR_PART_OF = re.compile(
     rf"\b(?:Fixes|Part of) ((?:{_TRACKER_KEY}|{_GITHUB_KEY})(?:, (?:{_TRACKER_KEY}|{_GITHUB_KEY}))*)"
 )
 
-# a Linear issue id inside a lowercased branch name (hello/sha-3-import-your-data), for linear.match
+# a Linear issue id inside a lowercased branch name (hello/sha-3-import-your-data), for linear.match_issues
 LINEAR_ID_IN_BRANCH = re.compile(r"([a-z][a-z0-9]{1,6}-\d{1,6})")
 # a Jira issue key as Jira makes them (PAY-100): only one of these is put in a search or asked for by key
 JIRA_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,19}-\d{1,9}")

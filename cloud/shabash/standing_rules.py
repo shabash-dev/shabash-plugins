@@ -1,5 +1,10 @@
-"""The standing rules a chat is told: in full the first time for a thread, short after, and in full again once
-Claude Code compacts the chat. Part of the session-event hook (session_event.py)."""
+"""Keep track of the standing rules a session is told, so each goes in full only when it's needed.
+
+That's in full the first time for a thread, short after, and in full again once Claude Code compacts the
+chat.
+
+Part of the session-event hook (session_event.py).
+"""
 
 from __future__ import annotations
 
@@ -23,15 +28,19 @@ OFF = "off"  # in a mark's hash cell: the chat was told this rule is off or repl
 def standing(
     home: str, sid: str | None, tid: str | None, part: str, full: str, yes: Yes | None = None, root: str = ""
 ) -> str:
-    """full the first time this chat gets these words for this thread (tid; None for words that name no thread: once
-    a chat) since it started or Claude Code last compacted, cleared or resumed it (forget_given, due_again), else "": a new thread,
-    a changed setting or checkout, new words, all go in
-    full. Codex and Cursor (tool) too, once a thread; Shabash isn't
-    told when they compact a chat, so a rule said once may be lost there until their next session.
-    The mark names the rule full was made from (its own, or yes, for words without its tag) and the repo (root), so it's
-    taken back when the person turns the rule off (taken_back). A rule with its own tag, or whose part is its id
+    """Return a rule's words the first time a session is due them for a task, else an empty text.
+
+    The words are full, the thread tid (None for words that name no thread: once a chat). The first time
+    counts since the chat started or Claude Code last compacted, cleared or resumed it (forget_given,
+    due_again): a new thread, a changed setting or checkout, new words, all go in full. Codex and Cursor
+    too, once a thread; Shabash isn't told when they compact a chat, so a rule said once may be lost there
+    until their next session.
+
+    The mark names the rule full was made from (its own, or yes, for words without its tag) and the repo (root), so
+    it's taken back when the person turns the rule off (taken_back). A rule with its own tag, or whose part is its id
     (hold_words), holds as it was last said: its words before are forgotten, so a number changed and changed back is
-    said each time."""
+    said each time.
+    """
     if not full or not sid:
         return full
     import fixcheck, hashlib
@@ -50,8 +59,11 @@ def standing(
 
 
 def whole(line: str) -> None:
-    """line, which says several standing rules after one tag (hold_words), is theirs: the note's record takes all of it
-    out (_note_key), not only their words."""
+    """Mark a line that says several standing rules as theirs, so the note's record leaves all of it out.
+
+    The line says them after one tag (hold_words); the record takes all of it out (_note_key), not only
+    their words.
+    """
     _GIVING.append(("", line, []))
 
 
@@ -63,10 +75,15 @@ REPLACED = (
 
 
 def replaced(home: str, sid: str) -> str | None:
-    """REPLACED, once until the chat is resumed or rewound (due_again), in a chat with rules from a Shabash whose marks
-    didn't name them (three cells), so it can't be told which the person has turned off since. Each rule
-    that's on goes in full again by itself: its mark is written another way now. A long rule said once does too
-    (said_once)."""
+    """Return the line that says a session's earlier rules are replaced, or None when it has no old ones.
+
+    It's REPLACED, said once until the chat is resumed or rewound (due_again), in a chat with rules from a
+    Shabash whose marks didn't name them (three cells), so it can't be told which the person has turned off
+    since.
+
+    Each rule that's on goes in full again by itself: its mark is written another way now. A long rule said once does
+    too (said_once).
+    """
     import fixcheck
 
     cells = (k.split("\t") for k in fixcheck.marks(home, GIVEN, sid))
@@ -78,11 +95,14 @@ def replaced(home: str, sid: str) -> str | None:
 
 
 def taken_back(home: str, sid: str, root: str) -> str | None:
-    """The line for the standing rules this chat was given in this repo that the person has turned off since, so a
-    switch flipped in Settings reaches the chat, said once: their marks say OFF after it
-    (gave), so one turned on again goes in full. A resume or a rewind may have cut the line out of what Claude reads and
-    left the rule, so it's said again after one (due_again). By the rule's control alone (rulebook.Due), never by what
-    its words say now."""
+    """Say which standing rules this session was given that the person has turned off since, or None.
+
+    They're the ones given in this repo, so a switch flipped in Settings reaches the chat, said once: their
+    marks say OFF after it (gave), so one turned on again goes in full.
+
+    A resume or a rewind may have cut the line out of what Claude reads and left the rule, so it's said again after
+    one (due_again). By the rule's control alone (rulebook.Due), never by what its words say now.
+    """
     import fixcheck
 
     of: dict[str, list[str]] = {}
@@ -114,15 +134,23 @@ _GIVING: list[tuple[str, str, list[str]]] = []
 
 
 def _with_hash(mark: str, cell: str) -> str:
-    """A standing rule's mark (three or five cells) with this in place of the hash of its words."""
+    """Return a standing rule's mark with another value in place of the hash of its words.
+
+    The mark has three or five cells; cell is the value.
+    """
     cells = mark.split("\t")
     return "\t".join([*cells[:2], cell, *cells[3:]])
 
 
 def gave(home: str, sid: str, said: str) -> None:
-    """The note was printed: each standing rule in full whose words are in it is given (standing), and each taken back
-    or replaced in it is marked OFF (taken_back, replaced). One built but left out of what was said (a part that went
-    another way, or failed after) isn't, so it goes in full next time."""
+    """Record the standing rules that were in a note once it's printed.
+
+    Each standing rule in full whose words are in it is given (standing), and each taken back or replaced in
+    it is marked OFF (taken_back, replaced).
+
+    One built but left out of what was said (a part that went another way, or failed after) isn't, so it goes in full
+    next time.
+    """
     import fixcheck
 
     for key, full, gone in _GIVING:
@@ -144,21 +172,29 @@ _ONCE: list[tuple[str, str]] = []  # this hook run's long words said once a chat
 
 
 def once_text(full: str, again: str) -> str:
-    """full, as a note says it now: said_once gives it in full the first time this chat is told it (since it started or
-    Claude Code last compacted, resumed or cleared it) and again, its one short line, in its place after that, since
-    each step re-reads the whole chat, so a long rule said again is read again at every later step."""
+    """Mark a long rule to be said in full once a session and as one short line after, and return it.
+
+    full is as a note says it now: said_once gives it in full the first time this chat is told it (since it
+    started or Claude Code last compacted, resumed or cleared it) and `again`, its one short line, in its
+    place after that, since each step re-reads the whole chat, so a long rule said again is read again at
+    every later step.
+    """
     if full:
         _ONCE.append((full, again))
     return full
 
 
 def said_once(e: Event, text: str) -> str:
-    """text as the agent is told it now: a long rule it was already told in full in this chat (since it started or
-    Claude Code last compacted, cleared or resumed it: forget_given, due_again) given as its one short line instead, and one told
-    now in full kept as given: the clean-up after a merge (gitwho.AFTER_MERGE) and the words a note marked with
-    once_text. Agents whose compactions Shabash isn't told of (Codex, Cursor) get it in full each time.
-    Any hook's answer goes through here (agentio.context, agentio.carry_on), so every note says it the same way. One that
-    says the chat's earlier rules are replaced (REPLACED) leaves none of these to point back to."""
+    """Shorten each long rule in a note that the session was already told in full.
+
+    A rule told in full in this chat (since it started or Claude Code last compacted, cleared or resumed it:
+    forget_given, due_again) is given as its one short line instead, and one told now in full is kept as
+    given: the clean-up after a merge (gitwho.AFTER_MERGE) and the words a note marked with once_text.
+
+    Agents whose compactions Shabash isn't told of (Codex, Cursor) get it in full each time. Any hook's answer goes
+    through here (agentio.context, agentio.carry_on), so every note says it the same way. One that says the chat's
+    earlier rules are replaced (REPLACED) leaves none of these to point back to.
+    """
     import gitwho, rulebook
 
     tagged_merge = rulebook.write_rule_tag(rulebook.BY_ID["R-work-copies"]) + gitwho.AFTER_MERGE  # as its note says it
@@ -173,7 +209,7 @@ def said_once(e: Event, text: str) -> str:
     sid = agentio.session_id(e)
     if not sid or not agentio.profile(e).says_compacted:
         return text
-    home = flags.home()
+    home = flags.find_data_home()
     if anew:
         long = ("after-merge\t", "once\t")
         fixcheck.change(home, GIVEN, sid, lambda was: [k for k in was if not k.startswith(long)])
@@ -197,8 +233,11 @@ def said_once(e: Event, text: str) -> str:
 
 
 def forget_given(home: str, sid: str) -> None:
-    """Claude Code compacted or cleared this chat: what it had been told is gone from what it reads, so each standing
-    rule, and the note on its next prompt, goes in full again, and there's nothing to take back."""
+    """Forget what a session was told once it's compacted or cleared, so it all goes in full again.
+
+    What it had been told is gone from what Claude Code reads, so each standing rule, and the note on its
+    next prompt, goes in full again, and there's nothing to take back.
+    """
     import fixcheck
 
     fixcheck.change(home, GIVEN, sid, lambda _: [])
@@ -210,10 +249,12 @@ def _forget_note(home: str, sid: str) -> None:
 
 
 def due_again(home: str, sid: str) -> None:
-    """Claude Code resumed or rewound this chat: each standing rule and the note go in full again, as after a compaction,
-    but Claude may still read the rules it was given, so which they were is kept, for the line that says they're off or
-    replaced (taken_back, replaced), said again if it was said before: their marks without the hash of their words, or
-    OFF, which no words match (standing)."""
+    """Make a resumed or rewound session's rules and note go in full again, but keep which rules it had.
+
+    They go as after a compaction, but Claude may still read the rules it was given, so which they were is
+    kept, for the line that says they're off or replaced (taken_back, replaced), said again if it was said
+    before: their marks without the hash of their words, or OFF, which no words match (standing).
+    """
     import fixcheck
 
     # a mark of other cells is a long rule or a status said once, which only goes in full again (said_once)
@@ -237,15 +278,21 @@ _SEEN: list[bool] = []  # this prompt's look in the transcript (settle_note): th
 
 
 def _keeps_notes(e: Event) -> bool:
-    """Notes said once a chat only where Shabash is told when what the chat reads is cut (Claude Code: compact,
-    resume, clear; a rewind found from its transcript), and never in an agent the chat sent."""
+    """Whether a note can be said once in this session, as Shabash is told when what it reads is cut.
+
+    That's only Claude Code (compact, resume, clear; a rewind found from its transcript), and never in an
+    agent the chat sent.
+    """
     import agentio
 
     return bool(agentio.profile(e).says_compacted and not e.get("agent_id"))
 
 
 def _note_record(home: str, sid: str) -> dict[str, object]:
-    """The chat's record; none, or one that can't be read (cut off as it was written), is {}: the note goes in full."""
+    """Return what's kept about a session's last note, empty when there's none to read.
+
+    One that can't be read (cut off as it was written) is {} too: the note goes in full.
+    """
     return own.read_dict(os.path.join(home, NOTE, sid)) or {}
 
 
@@ -261,8 +308,11 @@ def _keep_note(home: str, sid: str, rec: dict[str, object]) -> None:
 
 
 def _note_key(ctx: str) -> str:
-    """The note as the chat holds it once it's said: the standing rules it gives in full now taken out, since later
-    notes leave them out (standing), and its spacing made one."""
+    """Return a hash of a note without the standing rules in it, to tell whether the note changed.
+
+    It's the note as the chat holds it once it's said: the standing rules it gives in full now taken out,
+    since later notes leave them out (standing), and its spacing made one.
+    """
     import hashlib, re
 
     for full in sorted((g[1] for g in _GIVING), key=len, reverse=True):  # a line before the rules in it (whole)
@@ -271,10 +321,13 @@ def _note_key(ctx: str) -> str:
 
 
 def settle_note(e: Event, home: str, sid: str) -> None:
-    """Before a prompt's note is built, in one read of the transcript's end: a turn not yet checked for a rewind (one
-    stopped before its first tool step or its end) is checked now, its prompt being in the transcript by then, and on
-    a cut everything goes in full again (due_again), standing rules included, so they're due as this note is built;
-    and whether the last full note is there for Claude to read (_SEEN, for note_as_said)."""
+    """Check the transcript for a rewind and for the last full note, before a prompt's note is built.
+
+    It's one read of the transcript's end. A turn not yet checked for a rewind (one stopped before its first
+    tool step or its end) is checked now, its prompt being in the transcript by then, and on a cut
+    everything goes in full again (due_again), standing rules included, so they're due as this note is
+    built. Whether the last full note is there for Claude to read is kept too (_SEEN, for note_as_said).
+    """
     _SEEN.clear()
     if not (sid and _keeps_notes(e)):
         return
@@ -297,11 +350,16 @@ def settle_note(e: Event, home: str, sid: str) -> None:
 
 
 def note_as_said(e: Event, home: str, sid: str, ctx: str) -> str:
-    """What the chat is told with this prompt: ctx, the note, in full when it changed since it last went in full (or
-    the chat started, or was compacted, resumed, cleared or rewound since), when a standing rule in it goes in full
-    now, or when the last full note isn't in the transcript for Claude to read; else SAME_NOTE. Codex, Cursor and
-    agents get ctx every time. A prompt with no prompt_id (an older Claude Code) can't be checked for a rewind, so it
-    gets ctx too. Each prompt that has one is checked for a rewind at its turn's first step or end (rewound)."""
+    """Return the note in full when the session needs it again, else a line saying the last one holds.
+
+    ctx, the note, goes in full when it changed since it last went in full (or the chat started, or was
+    compacted, resumed, cleared or rewound since), when a standing rule in it goes in full now, or when the
+    last full note isn't in the transcript for Claude to read; else SAME_NOTE.
+
+    Codex, Cursor and agents get ctx every time. A prompt with no prompt_id (an older Claude Code) can't be checked
+    for a rewind, so it gets ctx too. Each prompt that has one is checked for a rewind at its turn's first step or end
+    (rewound).
+    """
     if not (ctx and sid and _keeps_notes(e)):
         return ctx
     _GIVING[:] = [g for g in _GIVING if g[1] in ctx]  # due but not in the note: not said, so not counted
@@ -319,7 +377,10 @@ def note_as_said(e: Event, home: str, sid: str, ctx: str) -> str:
 
 
 def note_given(e: Event, home: str, sid: str, said: str) -> None:
-    """The full note went out as said (after said_once): its hash kept, to look for in the transcript."""
+    """Keep the hash of a full note as it was said, to look for in the transcript.
+
+    It's as said after said_once.
+    """
     if not (sid and _keeps_notes(e)):
         return
     import turns
@@ -330,11 +391,16 @@ def note_given(e: Event, home: str, sid: str, said: str) -> None:
 
 
 def rewound(e: Event, home: str, sid: str) -> str | None:
-    """At the first tool step of a turn (before it runs; after it, for a tool the step hook isn't set to see) or its
-    end: whether a rewind cut out what came before its prompt (turns.cut_before). If one did, everything goes in full
-    again from the next prompt, and at a tool step of a turn that got SAME_NOTE the note is given now, before Claude
-    acts on it, built again from where the chat stands (prompt_note.notes; the record keeps none of its words), in full
-    whether or not it's the note last said: it's what's true now. Else the turn is marked checked."""
+    """Check a turn for a rewind before it, and return the note to give the agent now, or None.
+
+    It's checked at the first tool step of a turn (before it runs; after it, for a tool the step hook isn't
+    set to see) or its end (turns.cut_before).
+
+    If one did, everything goes in full again from the next prompt, and at a tool step of a turn that got SAME_NOTE
+    the note is given now, before Claude acts on it, built again from where the chat stands (prompt_note.notes; the
+    record keeps none of its words), in full whether or not it's the note last said: it's what's true now. Else the
+    turn is marked checked.
+    """
     if not (sid and _keeps_notes(e)):
         return None
     rec = _note_record(home, sid)
@@ -359,7 +425,10 @@ def rewound(e: Event, home: str, sid: str) -> str | None:
 
 
 def _settled(home: str, sid: str, cut: bool) -> bool:
-    """A checked turn: if its prompt was cut off from what came before it, due_again; if not, the turn is checked."""
+    """Record a turn's check for a rewind, and return whether it was cut off from what came before it.
+
+    If its prompt was cut off, due_again; if not, the turn is checked.
+    """
     if cut:
         due_again(home, sid)
         return True
@@ -368,16 +437,19 @@ def _settled(home: str, sid: str, cut: bool) -> bool:
 
 
 def prune(folder: str, days: float) -> None:
-    """A folder of one record per chat, its files older than days taken out: long past any chat that reads them."""
+    """Remove the files older than some days from a folder of one record per session.
+
+    They're long past any chat that reads them.
+    """
     import time
 
     try:
-        names = own.listdir(folder)
+        names = own.list_folder(folder)
     except FileNotFoundError:
         return  # nothing kept yet
     for f in names:
         try:
-            if time.time() - own.getmtime(os.path.join(folder, f)) > days * 86400:
+            if time.time() - own.read_modified_time(os.path.join(folder, f)) > days * 86400:
                 os.remove(os.path.join(folder, f))
         except FileNotFoundError:
             pass  # another session tidied it first

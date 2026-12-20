@@ -1,6 +1,10 @@
-"""A shell command line read by the shell's own rules: its quotes, $(...), heredocs, subshells, ifs and loops. read() gives
-what it runs in order, for a hold that has to know each command and the folder it runs in (ghsteps.py). It runs
-nothing and reads no file. The line is read once, left to right: a hook has 5 seconds."""
+"""Read a shell command line by the shell's own rules, into the steps it runs.
+
+Those rules cover its quotes, $(...), heredocs, subshells, ifs and loops.
+
+read() gives what it runs in order, for a hold that has to know each command and the folder it runs in (ghsteps.py).
+It runs nothing and reads no file. The line is read once, left to right: a hook has 5 seconds.
+"""
 
 from __future__ import annotations
 
@@ -28,12 +32,18 @@ DEEPEST = 20  # $(...) and ( inside each other
 
 
 class Unread(Exception):
-    """A line the shell couldn't read either (a quote that doesn't close), or one nested past DEEPEST."""
+    """Raised for a command line that can't be read.
+
+    It's one the shell couldn't read either (a quote that doesn't close), or one nested past DEEPEST.
+    """
 
 
 class Word:
-    """One word as the program is given it, what only the shell knows left as it's written ($n, $(cat n)); what each
-    $(...), `...` and <(...) in it runs; and whether any of it was in quotes."""
+    """One word of a command, as the program is given it.
+
+    What only the shell knows is left as it's written ($n, $(cat n)). It also holds what each $(...), `...` and
+    <(...) in it runs, and whether any of it was in quotes.
+    """
 
     __slots__ = ("token", "runs", "quoted")
 
@@ -43,11 +53,15 @@ class Word:
 
 
 class Step:
-    """One thing a line does: "run" a command (its words, redirections out), start a "sub"shell, a { "group" or something
-    that may not run ("maybe": an if, a loop, a case, a function), go to its other part ("else"), or "end" it. join: what
-    joins it to the one before (&&, ||, |, &; ";" for a new line). docs: the text it's given as input, by a heredoc or
-    <<<. files: those its output goes to. reads: those its input comes from. A function's "maybe" has its name as its
-    word, and a for's words are given as its variable's values (n=5)."""
+    """One thing a command line does, such as run a command or start a subshell.
+
+    Its kind: "run" a command (its words, redirections out), start a "sub"shell, a { "group" or something that
+    may not run ("maybe": an if, a loop, a case, a function), go to its other part ("else"), or "end" it. join:
+    what joins it to the one before (&&, ||, |, &; ";" for a new line). docs: the text it's given as input, by a
+    heredoc or <<<. files: those its output goes to. reads: those its input comes from.
+
+    A function's "maybe" has its name as its word, and a for's words are given as its variable's values (n=5).
+    """
 
     __slots__ = ("kind", "words", "docs", "files", "reads", "join")
 
@@ -109,7 +123,10 @@ class _Reader:
         self.waiting: list[tuple[str, bool, bool, Word]] = []  # heredocs whose text starts on the next line
 
     def steps(self, depth: int) -> list[Step]:
-        """The steps up to the end of the line, or to the ) that closes the $(...) being read (left to the caller)."""
+        """Read the steps up to the end of the line, or of the command substitution being read.
+
+        The ) that closes such a $(...) is left to the caller.
+        """
         self._deep(depth)
         s, on = self.s, _Reading()
         while True:
@@ -141,7 +158,10 @@ class _Reader:
         return on.out
 
     def _operator(self, on: _Reading, depth: int) -> None:
-        """Past the ;, &&, || or | at self.i, or a case's ;; and its next pattern."""
+        """Read past the operator that ends a command, or past the end of a case's branch.
+
+        It's the ;, &&, || or | at self.i, or a case's ;; and its next pattern.
+        """
         op = JOINS.match(self.s, self.i)
         if not op:
             raise Unread
@@ -156,7 +176,10 @@ class _Reader:
             self._pattern(depth)
 
     def _open(self, on: _Reading, depth: int) -> None:
-        """Past the ( at self.i: a function's (), a list's or a test's inside a command, a sum, or a subshell's."""
+        """Read past an opening parenthesis, by what it opens.
+
+        It's the ( at self.i: a function's (), a list's or a test's inside a command, a sum, or a subshell's.
+        """
         if on.cur is not None and self._named(on.cur):
             on.function, on.cur = on.cur.words.pop(), None
         elif on.cur is not None:
@@ -173,7 +196,10 @@ class _Reader:
         on.join, on.function = ";", None
 
     def _shells_own(self, on: _Reading, token: str, depth: int) -> bool:
-        """Follow a word of the shell's own where a command could start (if, done, {); False for a command's name."""
+        """Follow a word of the shell's own where a command could start, or return False for any other.
+
+        The shell's own are such as if, done and {; any other is a command's name.
+        """
         if token == "{":
             self._start(on, "maybe" if on.function else "group", token)
             return True
@@ -201,7 +227,10 @@ class _Reader:
             raise Unread
 
     def _named(self, cur: Step) -> bool:
-        """Past the () at self.i when it makes the command being read a function's name."""
+        """Whether the command being read is a function's name, reading past its empty parentheses if so.
+
+        They're the () at self.i.
+        """
         empty = NO_ARGUMENTS.match(self.s, self.i) if len(cur.words) == 1 else None
         if not empty or ASSIGN.match(cur.words[0].token):  # a=() is an empty list
             return False
@@ -209,12 +238,15 @@ class _Reader:
         return True
 
     def _paren(self, cur: Step, depth: int) -> None:
-        """Past a ( inside a command: a list's words, a=(x y), or a test's, [[ ( a ) ]]."""
+        """Read past a parenthesis inside a command, keeping what it runs.
+
+        It's a list's words, a=(x y), or a test's, [[ ( a ) ]].
+        """
         self.i += 1
         (cur.words or [Word()])[-1].runs.append(self.steps_inside(depth))
 
     def steps_inside(self, depth: int) -> list[Step]:
-        """The steps up to the ) that closes what's being read, and past it."""
+        """Read the steps up to the parenthesis that closes what's being read, and go past it."""
         got = self.steps(depth + 1)
         if not self.s.startswith(")", self.i):
             raise Unread
@@ -236,8 +268,11 @@ class _Reader:
                 return
 
     def _sums(self, for_: bool = False) -> bool:
-        """Past a ((...)) at self.i, when it's arithmetic: closed by two ) together, with no command in it. for_: a for's,
-        which has ; in it."""
+        """Read past double parentheses when they hold arithmetic, or return False when they don't.
+
+        It's a ((...)) at self.i, and it's arithmetic when closed by two ) together, with no command in it. for_: a
+        for's, which has ; in it.
+        """
         s, i, n = self.s, self.i, 0
         while i < len(s):
             n += (s[i] == "(") - (s[i] == ")")
@@ -250,8 +285,11 @@ class _Reader:
         return False
 
     def _head(self, kind: str, depth: int, out: list[Step]) -> None:
-        """Past a for's, select's or case's own words: a for's kept as what its variable is set to, and each $(...) in a
-        case's as run by a command with no name."""
+        """Read past the words that open a for, a select or a case, keeping what they run.
+
+        A for's are kept as what its variable is set to, and each $(...) in a case's as run by a command with no
+        name.
+        """
         s, step, variable = self.s, Step("run"), ""
         self._blank()
         if kind == "for" and s.startswith("((", self.i):
@@ -281,7 +319,10 @@ class _Reader:
             self._pattern(depth)
 
     def _pattern(self, depth: int) -> None:
-        """Past a case's next pattern and its ), unless its esac is next."""
+        """Read past a case's next pattern, unless the case ends there.
+
+        Its ) is read too. The case ends when its esac is next.
+        """
         s = self.s
         while True:
             self._blank()
@@ -302,7 +343,10 @@ class _Reader:
         self.i += 1
 
     def _redirection(self, on: _Reading, depth: int) -> bool:
-        """Past a redirection at self.i; its text kept for the step it's given to, if it's a heredoc or a <<<."""
+        """Read past a redirection, or return False when there's none here.
+
+        It's read at self.i; its text is kept for the step it's given to, if it's a heredoc or a <<<.
+        """
         s = self.s
         doc = HEREDOC.match(s, self.i)
         op = doc or REDIRECT.match(s, self.i)
@@ -343,7 +387,10 @@ class _Reader:
                 body.runs = _Reader(body.token, self.deep + 1)._filled()
 
     def _end_line(self, end: str, tabs: bool) -> tuple[int, int] | None:
-        """Where the line that ends a heredoc starts, and where its word does. Inside a $(...) a ) may follow it: `EOF)`."""
+        """Find the line that ends a heredoc, or None when there's none.
+
+        Gives where that line starts, and where its word ends. Inside a $(...) a ) may follow it: `EOF)`.
+        """
         s, line = self.s, self.i
         while line < len(s):
             at = line
@@ -356,7 +403,10 @@ class _Reader:
         return None
 
     def _filled(self) -> list[list[Step]]:
-        """What each $(...) and `...` in a heredoc's text runs: its quotes are only text."""
+        """List what the command substitutions in a heredoc's text run.
+
+        They're each $(...) and `...`: the text's quotes are only text.
+        """
         w, s = Word(), self.s
         while self.i < len(s):
             if s[self.i] == "\\":
@@ -366,7 +416,10 @@ class _Reader:
         return w.runs
 
     def _expansion(self, w: Word, depth: int) -> bool:
-        """Past a $(...), `...`, $((...)) or ${...} at self.i, added to w as it's written; False when there's none."""
+        """Read past something the shell fills in, adding it to the word as it's written.
+
+        It's a $(...), `...`, $((...)) or ${...} at self.i, added to w; False when there's none.
+        """
         s, start = self.s, self.i
         if s.startswith("$((", start):
             self.i += 1
@@ -402,7 +455,10 @@ class _Reader:
         return True
 
     def _word(self, depth: int) -> Word:
-        """The word at self.i."""
+        """Read the next word of the line, with its quotes taken off.
+
+        It starts at self.i.
+        """
         s, w, start = self.s, Word(), self.i
         while self.i < len(s):
             ch = s[self.i]

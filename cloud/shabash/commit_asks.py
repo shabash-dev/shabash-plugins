@@ -15,12 +15,12 @@ and a commit touches an ask only through a folder of the commit's own repo.
 
   brought  a merge commit, or one carried or copied from another (a cherry-pick, a rebase): it names no ask and is
            never outside, since bringing the default branch in isn't work outside the plan, and the record never asks
-           which ask it counts for (threadrecord.fold's undecided)
+           which ask it counts for (threadrecord.fold_events's undecided)
 
   added    the lines it added and removed, from `git diff-tree --numstat` (trust rule 1), a binary
   removed  file's counted as none, as git counts none; never for a merge, which git gives no lines for against one
-           parent, nor for one of more files than are counted (rewrites.counted). A rebase's copy is counted again
-           when it's stamped (rewrites.stamp_copies), since a conflict resolved on the way can change it
+           parent, nor for one of more files than are counted (rewrites.count_commit_lines). A rebase's copy is counted
+           again when it's stamped (rewrites.stamp_copies), since a conflict resolved on the way can change it
 
 A commit line the log missed (its lock held, a full disk) is written from the stamp at the thread's next log write
 (made_good), so an ask whose check passed before that commit reads re-run, never done on the older result.
@@ -31,13 +31,13 @@ from __future__ import annotations
 
 import json, os
 
-import base, threadid, threadlog, threadrecord
+import base, own, programpaths, programruns, threadid, threadlog, threadrecord
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
     from typing import Callable, Collection, Mapping, Optional, Tuple
 
-    # what a commit of a typed thread changed, for a pass to be carried to it (check_runs.carry): the repo's top, the
+    # what a commit of a typed thread changed, for a pass to be carried to it (check_runs.carry_passes): the repo's top, the
     # commit's one parent, the files it changed, each by its path from the top, and whether a pass may be carried to
     # it at all (not when it changes a submodule)
     Changed = Tuple[str, str, list[str], bool]
@@ -47,23 +47,31 @@ if TYPE_CHECKING:
 FIELDS = ("ask", "touches", "outside", "brought")
 
 
-def _git(folder: str, *args: str) -> str | None:
-    """git's answer in folder, None when it gave none. Recorded as the commit stamps' reads are (chat-tracking)."""
-    import flags, reads
+def read_git(folder: str, *args: str) -> str | None:
+    """Run git in a folder and return what it printed, or None when it failed.
 
-    r = reads.run_captured([flags.program("git"), "-C", folder, *args], "chat-tracking", timeout=3)
+    Recorded as the commit stamps' reads are (chat-tracking).
+    """
+
+    r = programruns.run_captured([programpaths.require_program("git"), "-C", folder, *args], "chat-tracking", timeout=3)
     return None if r.returncode else r.stdout
 
 
 def _within(name: str, folder: str) -> bool:
-    """Whether a changed file (its path from the repo's top) is the declared folder or file, or inside it."""
+    """Whether a changed file is the folder or file a plan declared, or inside it.
+
+    name is the file's path from the repo's top.
+    """
     at = os.path.normpath(folder)
     return at == "." or (not os.path.isabs(at) and os.path.commonpath([at, name]) == at)
 
 
 def _here(folder: str, top: str, several: bool) -> str | None:
-    """A folder a plan declared, as a path from the top of the repo at top; None for one of another repo. several:
-    the thread has more than one repo, so the folder starts with its repo's folder name."""
+    """Turn a folder a plan declared into a path from the repo's top, or None for another repo's.
+
+    top is the repo's top. several: the thread has more than one repo, so the folder starts with its repo's
+    folder name.
+    """
     if os.path.isabs(folder):
         return os.path.relpath(folder, top)
     if not several:
@@ -72,30 +80,33 @@ def _here(folder: str, top: str, several: bool) -> str | None:
     return (rest or ".") if repo == os.path.basename(top) else None
 
 
-def fields(home: str, tid: str | None, sid: str, folder: str | None, sha: str, carried: bool) -> Asks:
-    """(a commit's FIELDS for the thread tid it's stamped for, a field with nothing to say left out; what it changed,
-    for a pass to be carried to it). ({}, None) for a thread that isn't typed, and where git can't say (folder: where
-    git may be asked about the commit, None where it may not); no Changed for a merge, a root commit or one carried
-    (git's reflog says it brings another commit's work: commit_stamps.carried), which no pass is carried to. Raises
-    OSError (git, or a log that can't be read)."""
-    events = threadlog.read(home, tid) if tid else []
-    if not folder or not threadlog.typed(events):
+def read_commit_fields(home: str, tid: str | None, sid: str, folder: str | None, sha: str, carried: bool) -> Asks:
+    """Read which of a task's steps a commit was for and touched, and what it changed.
+
+    Gives (the commit's FIELDS for the thread tid it's stamped for, with the lines it added and removed, a field
+    with nothing to say left out; what it changed, for a pass to be carried to it). ({}, None) for a thread that
+    isn't typed, and where git can't say (folder: where git may be asked about the commit, None where it may
+    not); no Changed for a merge, a root commit or one carried (git's reflog says it brings another commit's
+    work: commit_stamps.carried), which no pass is carried to. Raises OSError (git, or a log that can't be read).
+    """
+    events = threadlog.read_events(home, tid) if tid else []
+    if not folder or not threadlog.is_typed(events):
         return {}, None
-    parents = _git(folder, "rev-list", "--parents", "-n", "1", sha)
-    raw = _git(folder, "diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha)
-    top = (_git(folder, "rev-parse", "--show-toplevel") or "").strip()
+    parents = read_git(folder, "rev-list", "--parents", "-n", "1", sha)
+    raw = read_git(folder, "diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha)
+    top = (read_git(folder, "rev-parse", "--show-toplevel") or "").strip()
     if parents is None or raw is None or not top:
         return {}, None
     if len(parents.split()) > 2:
         return {"outside": False, "brought": True}, None
-    import rewrites
+    import rewrites  # lazy: start-up
 
     changed, gitlink = _files(raw)
-    got = rewrites.counted(folder, sha, len(changed))
+    got = rewrites.count_commit_lines(folder, sha, len(changed))
     lines: threadlog.Event = {"added": got[0], "removed": got[1]} if got else {}
     if carried:
         return {"outside": False, "brought": True, **lines}, None
-    record = threadrecord.fold(events)
+    record = threadrecord.fold_events(events)
     said = {ask: part.get("folders", []) for ask, part in ((record["plan"] or {}).get("asks", {})).items()}
     several = len(record["repos"]) > 1
     declared = {
@@ -105,7 +116,7 @@ def fields(home: str, tid: str | None, sid: str, folder: str | None, sha: str, c
     covered = [f for among in declared.values() for f in among]
     started = [e["ask"] for e in events if e["kind"] == "started" and e.get("sid") == sid]
     out: threadlog.Event = {
-        "touches": sorted(hit, key=lambda i: threadlog.number(i, "R") or 0),
+        "touches": sorted(hit, key=lambda i: threadlog.parse_number(i, "R") or 0),
         "outside": any(said.values()) and any(not any(_within(n, f) for f in covered) for n in changed),
         **lines,
     }
@@ -115,12 +126,15 @@ def fields(home: str, tid: str | None, sid: str, folder: str | None, sha: str, c
     return out, ((top, one[0], changed, not gitlink) if one else None)
 
 
-def unstarted(events: list[threadlog.Event]) -> list[str]:
-    """The asks of a typed thread (its log's events), in order, while none is started yet: each still to do, none
-    started, with a commit, ticked or closed. Then a commit would name no ask (fields), so the hook before it holds it
-    until one is started (before_tool._step_first). [] for an old thread, one with no asks, and a thread of only files
-    git ignores, whose asks are done by their checks with no commit."""
-    record = threadrecord.fold(events)
+def list_unstarted_asks(events: list[threadlog.Event]) -> list[str]:
+    """List a task's steps in order while none of them is started, or nothing once one is.
+
+    The asks of a typed thread (its log's events), each still to do: none started, with a commit, ticked or
+    closed. Then a commit would name no ask (read_commit_fields), so the hook before it holds it until one is
+    started (before_tool._step_first). [] for an old thread, one with no asks, and a thread of only files git
+    ignores, whose asks are done by their checks with no commit.
+    """
+    record = threadrecord.fold_events(events)
     asks = record["asks"]
     if not record["typed"] or record["ignored"] or any(a["state"] != "todo" or a["started"] for a in asks):
         return []
@@ -128,9 +142,11 @@ def unstarted(events: list[threadlog.Event]) -> list[str]:
 
 
 def _files(raw: str) -> tuple[list[str], bool]:
-    """(each file a commit changed, by its path from the repo's top; whether one is a submodule, mode 160000) from
-    `git diff-tree --raw -z`: `:<mode> <mode> <sha> <sha> <status>` and its path, two for a rename or copy (the new
-    one kept)."""
+    """List the files a commit changed, and whether one of them is a submodule.
+
+    Each file is its path from the repo's top, and a submodule is mode 160000. Read from `git diff-tree --raw
+    -z`: `:<mode> <mode> <sha> <sha> <status>` and its path, two for a rename or copy (the new one kept).
+    """
     parts, names, gitlink, i = raw.split("\0"), [], False, 0
     while i < len(parts):
         head = parts[i].split()
@@ -145,14 +161,19 @@ def _files(raw: str) -> tuple[list[str], bool]:
 
 
 def _held(events: list[threadlog.Event]) -> dict[str, bool]:
-    """Each commit a log has a line for, by its sha: whether it is the thread's now (its last line isn't `taken`)."""
+    """Map each commit in a task's log to whether it's still the task's.
+
+    By its sha, for each commit the log has a line for. It's the thread's now when its last line isn't `taken`.
+    """
     return {e["sha"]: not e.get("taken") for e in events if e["kind"] == "commit" and e.get("sha")}
 
 
 def _stamps(data: bytes, word: str) -> list[dict[str, object]]:
-    """The stamps among commit-marks.jsonl's bytes whose line holds word as a JSON string, in the file's order. Only
-    those lines are parsed: the file is searched as bytes, so its cost is its size, not its lines (thousands of
-    lines, and growing)."""
+    """List the commit stamps whose line holds a given word, in the file's order.
+
+    data is commit-marks.jsonl's bytes, and a line holds word as a JSON string. Only those lines are parsed: the
+    file is searched as bytes, so its cost is its size, not its lines (thousands of lines, and growing).
+    """
     needle, out, at = json.dumps(word).encode(), [], 0
     while (hit := data.find(needle, at)) >= 0:
         start, end = data.rfind(b"\n", 0, hit) + 1, data.find(b"\n", hit)
@@ -167,9 +188,13 @@ def _stamps(data: bytes, word: str) -> list[dict[str, object]]:
 
 
 def _missed(home: str, tid: str, held: dict[str, bool], but: Collection[str]) -> list[Mapping[str, object]]:
-    """The stamps in force (the last line of commit-marks.jsonl for a commit) that name thread tid, for the commits
-    held doesn't have and but doesn't name. A typed thread's ID is one threadid.mint made, as its stamps write it."""
-    import own, rewrites
+    """List the stamps of a task's commits that its log has no line for.
+
+    They're the stamps in force (the last line of commit-marks.jsonl for a commit) that name thread tid, for the
+    commits held doesn't have and but doesn't name. A typed thread's ID is one threadid.mint_id made, as its
+    stamps write it.
+    """
+    import rewrites  # lazy: start-up
 
     try:
         with own.open_bytes(os.path.join(home, rewrites.MARKS)) as fh:
@@ -188,13 +213,16 @@ def _in_force(
     held: dict[str, bool],
     but: Collection[str],
 ) -> list[Mapping[str, object]]:
-    """Of the commits shas, those held doesn't have and but doesn't name whose stamp in force (last) still files them
-    under thread tid, each as that stamp, in sha order."""
+    """Pick the commits still stamped for a task that its log lacks, each as its newest stamp.
+
+    Of the commits shas, those held doesn't have and but doesn't name whose stamp in force (last) still files
+    them under thread tid, in sha order.
+    """
     out: list[Mapping[str, object]] = []
     for sha in sorted(s for s in shas if isinstance(s, str) and s and not held.get(s) and s not in but):
         m = last(sha)
         mid = m.get("id")
-        if isinstance(mid, str) and mid and threadid.resolve(mid) == tid and not m.get("unfiled"):
+        if isinstance(mid, str) and mid and threadid.resolve_any_id(mid) == tid and not m.get("unfiled"):
             out.append(m)
     return out
 
@@ -204,13 +232,16 @@ _INDEX: list[tuple[tuple[str, int, int], dict[str, set[str]], dict[str, Mapping[
 
 
 def _index(home: str) -> tuple[dict[str, set[str]], dict[str, Mapping[str, object]]]:
-    """For a run over every thread (stamped), commit-marks.jsonl read once: {each string a line holds, its keys
-    and values at any depth: the commits of the lines holding it} (what _stamps finds by bytes), and {each commit:
-    its last line}. Read again when the file changes. Raises OSError when there is no file."""
-    import own, rewrites
+    """Index the file of commit stamps by the words its lines hold, for a run over every task.
+
+    commit-marks.jsonl is read once for list_missed_commit_lines: {each string a line holds, its keys and values
+    at any depth: the commits of the lines holding it} (what _stamps finds by bytes), and {each commit: its last
+    line}. Read again when the file changes. Raises OSError when there is no file.
+    """
+    import rewrites  # lazy: start-up
 
     p = os.path.join(home, rewrites.MARKS)
-    st = own.stat(p)
+    st = own.read_stat(p)
     at = (p, st.st_mtime_ns, st.st_size)
     if _INDEX and _INDEX[0][0] == at:
         return _INDEX[0][1], _INDEX[0][2]
@@ -253,17 +284,20 @@ def _line(m: Mapping[str, object]) -> threadlog.Event:
         line["outside"] = outside
     if isinstance(brought, bool):
         line["brought"] = brought
-    import rewrites
+    import rewrites  # lazy: start-up
 
     line.update(rewrites.lines_of(m))
     return line
 
 
-def stamped(home: str, tid: str, events: list[threadlog.Event]) -> list[threadlog.Event]:
-    """The commit lines thread tid's log (events) lacks, one for each commit stamped for it that has no line there
-    (as _missed finds them, from the file read once for the whole move: _index), each as its stamp says it, with
-    the stamp's own time: what an old thread moved into the record takes (oldthreads). A commit's ask is never one
-    of them: a stamp made before the record names none."""
+def list_missed_commit_lines(home: str, tid: str, events: list[threadlog.Event]) -> list[threadlog.Event]:
+    """List the commit lines an old task's log lacks, made from the stamps of its commits.
+
+    One for each commit stamped for thread tid that has no line in its log (events), as _missed finds them, from
+    the file read once for the whole move (_index). Each is as its stamp says it, with the stamp's own time: what
+    an old thread moved into the record takes (oldthreads). A commit's ask is never one of them: a stamp made
+    before the record names none.
+    """
     try:
         words, last = _index(home)
     except OSError:  # no commit stamped yet
@@ -278,18 +312,21 @@ def stamped(home: str, tid: str, events: list[threadlog.Event]) -> list[threadlo
 
 
 def made_good(home: str, tid: str, but: Collection[str] = ()) -> int:
-    """Writes, for the typed thread tid, each commit stamped for it (_missed) that its log doesn't hold, from the
-    stamp (_line). -> how many it wrote. but: the commits the caller is about to write itself. Called by each writer
-    of a typed thread's log before its own line. Each line is checked against the log and written in one hold of the
-    log's lock (threadlog.append_made), so two hooks at once never write one commit twice. Cost: one read of the log,
+    """Write the commit lines a task's log missed, from their stamps, and return how many it wrote.
+
+    For the typed thread tid, each commit stamped for it (_missed) that its log doesn't hold is written from the
+    stamp (_line). but: the commits the caller is about to write itself. Called by each writer of a typed
+    thread's log before its own line. Each line is checked against the log and written in one hold of the log's
+    lock (threadlog.append_made), so two hooks at once never write one commit twice. Cost: one read of the log,
     and one of commit-marks.jsonl as bytes, of which only the thread's own lines are parsed. Never raises: a line
-    that still can't be written, or a log that can't be read, is said in errors.log and tried at the next write."""
+    that still can't be written, or a log that can't be read, is said in errors.log and tried at the next write.
+    """
     try:
-        events = threadlog.read(home, tid)
-        missed = _missed(home, tid, _held(events), but) if threadlog.typed(events) else []
+        events = threadlog.read_events(home, tid)
+        missed = _missed(home, tid, _held(events), but) if threadlog.is_typed(events) else []
 
         def make(log: int) -> threadlog.Event | None:
-            held = _held(threadlog.events(log))  # the log as it is while it's this writer's alone
+            held = _held(threadlog.read_open_events(log))  # the log as it is while it's this writer's alone
             return next((_line(m) for m in missed if not held.get(base.ensure_text(m.get("sha")))), None)
 
         return sum(threadlog.append_made(home, tid, make) is not None for _ in missed)

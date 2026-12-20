@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from records_carried import ListFile
 
 
-def archive(company: str, c: ListFile | None, pr: Mapping[str, object] | None = None) -> ListFile | None:
+def archive_list(company: str, c: ListFile | None, pr: Mapping[str, object] | None = None) -> ListFile | None:
     """Move a merged list into done/ with the PR it shipped in, so every name still finds it there.
 
     A new dated name is picked in done/ and the list written there, with the PR's line when given; its index entries
@@ -23,7 +23,7 @@ def archive(company: str, c: ListFile | None, pr: Mapping[str, object] | None = 
     unchanged, for the next build to try again. A failure to remove a file is said in errors.log."""
     if not c or c.get("archived"):
         return c
-    d = os.path.join(listindex.folder(company), "done")
+    d = os.path.join(listindex.find_company_folder(company), "done")
     today = datetime.date.today().isoformat()
     stem = f"{today}-{os.path.basename(c['path'])[:-3]}"
     # a name no list has in done/ (two lists of the same name merged the same day): one archive never replaces another
@@ -45,10 +45,10 @@ def archive(company: str, c: ListFile | None, pr: Mapping[str, object] | None = 
         return c
     try:
         with listindex.locked(company):
-            idx, old = listindex.index_of(company), os.path.relpath(c["path"], listindex.folder(company))
+            idx, old = listindex.index_of(company), os.path.relpath(c["path"], listindex.find_company_folder(company))
             for k, v in list(idx.items()):
                 if v == old:
-                    idx[k] = os.path.relpath(dst, listindex.folder(company))
+                    idx[k] = os.path.relpath(dst, listindex.find_company_folder(company))
             listindex.save_index(company, idx)
     except OSError:
         try:
@@ -70,9 +70,11 @@ def archive(company: str, c: ListFile | None, pr: Mapping[str, object] | None = 
 def _move_doc(was: str, now: str) -> None:
     """Move the files kept beside a list along with it: each copied to its new place, the old removed.
 
-    Its spec, its plan, its PR's description and the agent's notes (MOVED_WITH), for archive. A file that can't be
+    Its spec, its plan, its PR's description and the agent's notes (MOVED_WITH), for archive_list. A file that can't be
     read is left; a failure is said in errors.log."""
-    for src, dst in ((threaddocs.beside(was, x), threaddocs.beside(now, x)) for x in threaddocs.MOVED_WITH):
+    for src, dst in (
+        (threaddocs.build_sibling_path(was, x), threaddocs.build_sibling_path(now, x)) for x in threaddocs.MOVED_WITH
+    ):
         try:
             text, _ = belowfiles.read_below(listindex.ROOT, src)
         except OSError:  # not written: an older list with no doc, a spec with no plan, no PR yet

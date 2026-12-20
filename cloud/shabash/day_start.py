@@ -1,5 +1,9 @@
-"""Start of day's chat (taskbox.day_chat): its prompts and turns logged apart from the work, and what its Claude is
-told. Part of the session-event hook (session_event.py)."""
+"""Keep the Start of day session apart from the work, and say what its agent is told.
+
+It's the chat taskbox.day_chat knows: its prompts and turns are logged apart from the work.
+
+Part of the session-event hook (session_event.py).
+"""
 
 from __future__ import annotations
 
@@ -15,12 +19,16 @@ if TYPE_CHECKING:
 
 
 def day_chat_logged(e: Event, kind: str, ours: bool) -> bool:
-    """Start of day's chat (day_chat): its prompts and turns are logged, marked "day" so the app never lists it
-    (live.events), and nothing else happens but one note on each prompt (moving_on_note): no task note, list or send
-    on. False for any other chat, and from the moment Claude names other work here in the mailbox: the chat carries on
-    as an ordinary one, so that work gets its row (a Start chat that goes on to other work has one).
-    ours: Shabash sent this prompt, so the line about macOS's popup may show (prompt_note.say_popup)."""
-    home, sid = flags.home(), agentio.session_id(e)
+    """Log an event of the Start of day session apart from the work, and say whether it was one.
+
+    Its prompts and turns (day_chat) are logged, marked "day" so the app never lists it (live.read_last_events),
+    and nothing else happens but one note on each prompt (moving_on_note): no task note, list or send on.
+
+    False for any other chat, and from the moment Claude names other work here in the mailbox: the chat carries on as
+    an ordinary one, so that work gets its row (a Start chat that goes on to other work has one). ours: Shabash sent
+    this prompt, so the line about macOS's popup may show (prompt_note.say_popup).
+    """
+    home, sid = flags.find_data_home(), agentio.session_id(e)
     if not sid or not day_chat(e, kind, home, sid):
         return False
     if mark_box.box_waiting(home, sid):
@@ -43,11 +51,13 @@ def day_chat_logged(e: Event, kind: str, ours: bool) -> bool:
 
 
 def moving_on_note(box: str) -> Said:
-    """What a Start chat's Claude is told on each prompt: how work asked for here, beyond Shabash's setup questions,
-    gets its own row."""
+    """Tell the Start of day session's agent how other work asked for there gets its own row.
+
+    It's said on each prompt. Other work is any beyond Shabash's setup questions.
+    """
     import rulebook
 
-    return rulebook.always("R-day-chat").tell(
+    return rulebook.get_always_yes("R-day-chat").tell(
         (
             "Shabash: this chat answers Shabash's setup questions, and isn't tracked as work. If this message asks for "
             f"other work, first write that work's name, in a few words on what it gets done, as the first line of `{box}`, "
@@ -57,10 +67,13 @@ def moving_on_note(box: str) -> Said:
 
 
 def day_chat(e: Event, kind: str, home: str, sid: str) -> bool:
-    """Start of day's chat (taskbox.day_chat, from its first prompt, kept in day/<sid> for the events that carry no
-    prompt): it gets no task note, no to-do list and no send on, so it never becomes a thread."""
+    """Whether this is the Start of day session, which isn't tracked as work.
+
+    It's known from its first prompt (taskbox.day_chat), kept in day/<sid> for the events that carry no prompt.
+    It gets no task note, no to-do list and no send on, so it never becomes a thread.
+    """
     path = os.path.join(home, "day", sid)
-    if own.exists(path):
+    if own.is_path_there(path):
         return True
     if kind != kinds.PROMPT:
         return False
@@ -70,8 +83,8 @@ def day_chat(e: Event, kind: str, home: str, sid: str) -> bool:
         return False
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        for old in own.scandir(os.path.dirname(path)):  # a week on, a Start chat is long closed
-            if own.stat(old.path).st_mtime < time.time() - 7 * 86400:
+        for old in own.scan_folder(os.path.dirname(path)):  # a week on, a Start chat is long closed
+            if own.read_stat(old.path).st_mtime < time.time() - 7 * 86400:
                 os.remove(old.path)
         open(path, "a").close()
     except OSError:  # not kept: this prompt still gets no notes, the next is judged again

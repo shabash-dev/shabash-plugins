@@ -1,5 +1,6 @@
-"""Crash reports: what Shabash notes on this Mac when its own code fails, only after the person said yes in Setup or
-Settings (shabash.config.json → consent.reports).
+"""Note on this Mac when Shabash's own code fails, only after the person said yes to crash reports.
+
+They say it in Setup or Settings (shabash.config.json → consent.reports).
 
 A crash is kept as its error's type (KeyError, never its message), the frames of Shabash's own code it went through,
 innermost first (the file inside Shabash, the line, the function; a frame outside Shabash's code is left out), when,
@@ -8,16 +9,17 @@ nothing else: the engine (reports.py) gathers the lines, adds the versions and t
 them through Shabash's server. The fields are supabase/functions/reports/schema.json's, and so are the patterns and
 the signature's recipe below (tests/test_reports.py checks they agree).
 
-Standard library only, and nothing of Shabash's imported but flags and levers (themselves standard library only): the
-hooks carry a copy (plugin/hooks/crashes.py, mac/build.sh) and call record() from their except blocks, where it must
-never raise and costs nothing until something fails.
+Standard library only, and nothing of Shabash's imported but base, flags, levers and own: the hooks carry a copy
+(plugin/hooks/crashes.py, mac/build.sh) and call record_crash() from their except blocks, where it must never raise
+and costs nothing until something fails.
 """
 
 from __future__ import annotations
 
 # nothing here runs until record() or write_crash() is called: a hook pays only for this file's import
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
-import os
+import datetime, hashlib, json, os, re, sys, traceback
+import base, flags, levers, own
 
 if TYPE_CHECKING:
     import types
@@ -41,35 +43,41 @@ SIGNATURE_FRAMES = 8
 
 
 def is_reporting_on() -> bool:
-    """Whether the person said yes to crash reports, and private mode is off (flags.private). A config that's missing
-    or doesn't read is no."""
-    import flags
+    """Whether the person said yes to crash reports and private mode is off.
 
-    c = (flags.settings() or {}).get("consent")  # no config, or one that doesn't read: not allowed
-    return isinstance(c, dict) and c.get("reports") is True and not flags.private()
+    Private mode is flags.is_private_mode.
+
+    A config that's missing or doesn't read is no.
+    """
+
+    c = (flags.read_settings() or {}).get("consent")  # no config, or one that doesn't read: not allowed
+    return isinstance(c, dict) and c.get("reports") is True and not flags.is_private_mode()
 
 
 def _fits(pattern: str, s: object) -> bool:
-    import re
 
     return isinstance(s, str) and len(s) <= NAME_MAX and re.fullmatch(pattern, s) is not None
 
 
 def shabash_file(path: str) -> str | None:
-    """A code file's path inside Shabash (engine/work.py, plugin/hooks/gates.py), or None for anything else: Python's
-    own library, a package, or any path on the Mac outside Shabash's code. From a checkout it's the path below
-    base.root_of this file's folder (the repo's root for engine/, the folder itself for a plugin copy); the compiled
-    app keeps one folder of modules, so there it's the file's name, when it's one of Shabash's."""
+    """Return a code file's path inside Shabash, or None for a file that isn't Shabash's.
+
+    It's engine/work.py or plugin/hooks/gates.py, say. None is for Python's own library, a package, or any path on the
+    Mac outside Shabash's code.
+
+    From a checkout it's the path below base.root_of this file's folder (the repo's root for engine/, the folder
+    itself for a plugin copy); the compiled app keeps one folder of modules, so there it's the file's name, when it's
+    one of Shabash's.
+    """
     if not isinstance(path, str) or not path:
         return None
     if COMPILED:
         try:
-            import engine_hashes  # the compiled app's list of its own files (mac/compile_engine.sh)
+            import engine_hashes  # lazy: optional, the compiled app's list of its own files (mac/compile_engine.sh)
         except ImportError:
             return None  # no list: nothing can be told apart, so no frame is kept
         name = os.path.basename(path)
         return name if name in engine_hashes.HASHES and _fits(FILE_PATTERN, name) else None
-    import base  # a checkout's files: engine/ and plugin/ under the repo's root
 
     root = base.root_of(CODE)
     rp = os.path.realpath(path)
@@ -85,13 +93,18 @@ STANDS_FOR = {("base", "ValueProblem"): ValueError, ("base", "RuntimeProblem"): 
 
 
 def stands_for(cls: type[BaseException]) -> type[BaseException]:
-    """The class an exception is named as wherever its type is said: the built-in a Problem marker stands for, else
-    its own (STANDS_FOR)."""
+    """Return the class an exception is named as wherever its type is said.
+
+    It's the built-in a Problem marker stands for, else its own (STANDS_FOR).
+    """
     return STANDS_FOR.get((cls.__module__, cls.__qualname__), cls)
 
 
 def error_type(exc: BaseException) -> str:
-    """The exception's class name (KeyError, json.decoder.JSONDecodeError), never its message."""
+    """Return an exception's class name, never its message.
+
+    It's KeyError or json.decoder.JSONDecodeError, say.
+    """
     cls = stands_for(type(exc))
     name = cls.__qualname__ if cls.__module__ in ("builtins", "__main__") else f"{cls.__module__}.{cls.__qualname__}"
     if _fits(TYPE_PATTERN, name):
@@ -100,8 +113,10 @@ def error_type(exc: BaseException) -> str:
 
 
 def frames_of(tb: types.TracebackType | None) -> list[CrashFrame]:
-    """The traceback's frames in Shabash's own code, innermost first: {file, line, fn}, at most FRAMES_MAX."""
-    import traceback
+    """List a traceback's frames in Shabash's own code, innermost first.
+
+    Each is {file, line, fn}, at most FRAMES_MAX.
+    """
 
     out: list[CrashFrame] = []
     for f in reversed(traceback.extract_tb(tb)):
@@ -114,26 +129,27 @@ def frames_of(tb: types.TracebackType | None) -> list[CrashFrame]:
     return out
 
 
-def signature(etype: str, frames: Sequence[CrashFrame]) -> str:
-    """schema.json's recipe: sha256 of the error type, then each of the first 8 frames as file:fn, one per line."""
-    import hashlib
+def make_crash_signature(etype: str, frames: Sequence[CrashFrame]) -> str:
+    """Hash a crash's error type and first frames into the signature that groups the same crash.
+
+    It's schema.json's recipe: sha256 of the error type, then each of the first 8 frames as file:fn, one per line.
+    """
 
     text = "\n".join([etype] + [f"{f['file']}:{f['fn']}" for f in frames[:SIGNATURE_FRAMES]])
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def crash(part: str, etype: str, frames: list[CrashFrame]) -> Crash:
+def make_crash(part: str, etype: str, frames: list[CrashFrame]) -> Crash:
     """One crash as it's written down: which part, the type, the frames and their signature."""
-    return {"part": part, "error_type": etype, "frames": frames, "signature": signature(etype, frames)}
+    return {"part": part, "error_type": etype, "frames": frames, "signature": make_crash_signature(etype, frames)}
 
 
 def of_exception(part: str, exc: BaseException) -> Crash:
-    return crash(part, error_type(exc), frames_of(exc.__traceback__))
+    return make_crash(part, error_type(exc), frames_of(exc.__traceback__))
 
 
 def now_utc() -> str:
     """Now, as the server reads a time: 2026-10-05T09:30:00Z."""
-    import datetime
 
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -142,26 +158,30 @@ _WRITTEN: list[Callable[[], None]] = []  # called in this process after write_cr
 
 
 def when_written(fn: Callable[[], None]) -> None:
-    """fn runs each time this process writes a crash to the inbox: the engine's sender (reports.wake), so a crash the
-    engine writes goes at once. A hook's process has none: its crashes wait for the engine's next pass."""
+    """Register a function to run each time this process writes a crash to the inbox.
+
+    It's the engine's sender (reports.wake_sender), so a crash the engine writes goes at once.
+
+    A hook's process has none: its crashes wait for the engine's next pass.
+    """
     if fn not in _WRITTEN:
         _WRITTEN.append(fn)
 
 
 def write_crash(c: Crash) -> bool:
-    """Writes one crash to the inbox (0600, appended), unless the inbox is already at levers.REPORTS_INBOX_BYTES_MAX
-    (the engine hasn't gathered it in a while). Returns whether it was written."""
-    import json, flags, levers, own
+    """Write one crash to the inbox unless the inbox is full, and return whether it was written.
 
-    p = os.path.join(flags.home(), INBOX)
+    It's appended (0600). Full is at levers.REPORTS_INBOX_BYTES_MAX already (the engine hasn't gathered it in a
+    while).
+    """
+
+    p = os.path.join(flags.find_data_home(), INBOX)
     try:
-        if own.getsize(p) >= levers.REPORTS_INBOX_BYTES_MAX:
+        if own.read_file_size(p) >= levers.REPORTS_INBOX_BYTES_MAX:
             return False
     except FileNotFoundError:
         pass  # no inbox yet: this line starts it
     except OSError:
-        import base
-
         base.log_failure("crashes.inbox_size")  # anything else is a failure, said; the same fallback follows
     line = json.dumps({"at": now_utc(), **c}, separators=(",", ":")) + "\n"
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -174,13 +194,16 @@ def write_crash(c: Crash) -> bool:
     return True
 
 
-def record(part: str, exc: BaseException | None = None) -> None:
-    """Notes the exception being handled (or exc) as a crash of this part, when crash reports are on. Called from an
-    except block or an excepthook: never raises, since a crash report must never become a second failure."""
+def record_crash(part: str, exc: BaseException | None = None) -> None:
+    """Record the exception being handled as a crash, when crash reports are on.
+
+    It's noted as a crash of this part; exc, when given, is noted instead.
+
+    Called from an except block or an excepthook: never raises, since a crash report must never become a second
+    failure.
+    """
     try:
         if exc is None:
-            import sys
-
             exc = sys.exc_info()[1]
         if exc is None or part not in PARTS or not is_reporting_on():
             return

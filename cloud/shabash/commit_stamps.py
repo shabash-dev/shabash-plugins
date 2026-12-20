@@ -5,8 +5,8 @@ A commit or a new branch links its branch to its thread's list. Part of the sess
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, flags, levers, own, reads  # the hooks' shared modules, most of them copies of the engine's
-import chat_lines, chat_marks, chat_place, shabash_line, tool_call  # the prompt hook's other parts (session_event.py)
+import agentio, agents, flags, levers, own, programpaths, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
+import chat_lines, chat_marks, chat_place, default_branch, shabash_line, tool_call  # the prompt hook's other parts (session_event.py)
 from base import maybe_text, ensure_text
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -14,8 +14,8 @@ if TYPE_CHECKING:
     import threadlog
     from commit_asks import Asks, Changed
     from records_carried import ListFile
-    from session_types import Event, ChatPlace
-    from typing import Optional, Tuple, TypedDict
+    from session_types import Event, ChatPlace, ScriptedCommits
+    from typing import Callable, Optional, Tuple, TypedDict
 
     # a commit as its thread's log gets it: (thread id or None, sha, subject, branch, the repo's key)
     Logged = Tuple[Optional[str], str, str, Optional[str], Optional[str]]
@@ -59,12 +59,21 @@ def store_commits(home: str, made: list[tuple[str | None, str | None]], repo: st
     """Store the branch of each thread's commits under the thread's ID, with the repo they're in.
 
     made: (branch, thread id) for each commit; repo: the key of the repo they were made in, None in a folder Shabash
-    doesn't know, where nothing is stored (threadstore.committed)."""
+    doesn't know, where nothing is stored (threadstore.record_commit)."""
     import threadstore
 
     for br, tid in made:
         if br and tid:
-            threadstore.committed(home, tid, br, repo)
+            threadstore.record_commit(home, tid, br, repo)
+
+
+def read_commit(git: Callable[..., str | None], head: str) -> list[str]:
+    """Return a commit's whole sha, short sha, time and subject.
+
+    They're as git gives them, each empty when it gives none."""
+    last = git("log", "-1", "--format=%H%x09%h%x09%ct%x09%s", head)  # not a shortcut: subject shown, never matched
+    long, h, ct, subject = last.split("\t", 3) if last else ("", "", "", "")
+    return [long, h, ct, subject.strip()[:120]]
 
 
 class Made:
@@ -76,8 +85,10 @@ class Made:
 
     __slots__ = ("given", "got", "cwd", "copy", "at", "head", "full", "readable", "quiet")
 
-    def __init__(self, home: str, sid: str, e: Event, cmd: str) -> None:
-        self.given = cloud_commits(e)  # a cloud step's, by the IDs git gave them there (cloudinbox.hand_on)
+    def __init__(self, home: str, sid: str, e: Event, cmd: str, ran: ScriptedCommits | None = None) -> None:
+        # a cloud step's, by the IDs git gave them there (cloudinbox.hand_on); a step whose text runs no git commit,
+        # those its folder's reflog gained (reflog_commits), whole like the cloud's
+        self.given = cloud_commits(e) if ran is None else ran[1]
         self.got = (
             [(sha[:12], subj, br) for sha, subj, br in self.given]
             if self.given is not None
@@ -86,28 +97,45 @@ class Made:
                 for m in tool_call.COMMIT_REPLY.finditer(tool_call.reply(e))
             ]
         )
-        cwd = tool_call.commit_dir(cmd, e.get("cwd") or "")  # where it ran: a work copy, or the chat's folder
+        # where it ran: a work copy, or the chat's folder
+        cwd = tool_call.commit_dir(cmd, e.get("cwd") or "") if ran is None else ran[0]
+        # a folder only the shell knew (`cd "$W"`) isn't the chat's: git there may say which repo a printed commit is
+        # in, by its sha, but the commit at its HEAD is another's
+        unsure = ran is None and not tool_call.says_commit_folder(cmd, e.get("cwd") or "")
         self.cwd = cwd
         # a work copy outside the ticked folders is still stamped: git is asked in the ticked repo it belongs to, about
         # its branch, never in the copy itself
-        chat = e.get("cwd")
-        if not flags.ticked(chat, "chat-tracking"):
-            chat = chat_place.kept_folder(home, sid)
-        self.copy = chat_place.outside_copy(home, chat, cwd) if cwd and not flags.ticked(cwd, "chat-tracking") else None
+        self.copy = (
+            chat_place.outside_copy(home, e.get("cwd"), cwd, sid)
+            if cwd and not flags.is_folder_ticked(cwd, "chat-tracking")
+            else None
+        )
         self.at, self.head = (self.copy[0].folder, f"refs/heads/{self.copy[1]}") if self.copy else (cwd, "HEAD")
         # a cloud step's commits come whole, and git here isn't asked about them: they may not be fetched yet
         self.full: dict[str, str] = {sha[:12]: sha for sha, _, _ in self.given} if self.given is not None else {}
-        self.readable = self.given is None and bool(cwd) and (bool(self.copy) or flags.ticked(cwd, "chat-tracking"))
-        # git printed no commit: the one read back (here below, or by the cloud hook) may be one stamped before
-        self.quiet = e.get("quiet") is True if self.given is not None else not self.got
-        if not self.got and self.readable:
+        self.readable = (
+            (ran is not None or self.given is None)
+            and bool(cwd)
+            and (bool(self.copy) or flags.is_folder_ticked(cwd, "chat-tracking"))
+        )
+        # git printed no commit: the one read back (here below, or by the cloud hook) may be one stamped before; the
+        # reflog's were each made during the step
+        self.quiet = False if ran is not None else e.get("quiet") is True if self.given is not None else not self.got
+        # a step that went to the background hadn't committed yet: the commit at HEAD then is the one before it
+        if ran is not None:
+            pass  # whole already, from git where they were made
+        elif not self.got and self.readable and not unsure and agents.find_unsaid_reason(e) != "background":
             self.read_last_commit()
         elif self.got and self.readable:
             self.read_full_shas()
+            if unsure and len(self.full) < len(self.got):
+                self.cwd, self.readable = "", False  # made in a repo nothing names
 
     def git(self, *a: str) -> str:
         """Return what git prints for these arguments, run where the commits are."""
-        return reads.run_captured([flags.program("git"), "-C", self.at, *a], "chat-tracking", timeout=3).stdout.strip()
+        return programruns.run_captured(
+            [programpaths.require_program("git"), "-C", self.at, *a], "chat-tracking", timeout=3
+        ).stdout.strip()
 
     def read_last_commit(self) -> None:
         """Take the commit git just made here when the command printed none, if it's under two minutes old.
@@ -115,11 +143,10 @@ class Made:
         A quiet commit (-q, an amend) says nothing in git's reply."""
         import time
 
-        git, head = self.git, self.head
-        last = git("log", "-1", "--format=%H%x09%h%x09%ct%x09%s", head)  # not a shortcut: subject shown, never matched
-        long, h, ct, subj = (last.split("\t", 3) + ["", "", "", ""])[:4]  # the full sha is the id
+        long, h, ct, subj = read_commit(self.git, self.head)  # the full sha is the id
         if h and ct.isdigit() and time.time() - int(ct) < 120:
-            self.got = [(h, subj[:120], self.copy[1] if self.copy else git("symbolic-ref", "--short", "-q", "HEAD"))]
+            branch = self.copy[1] if self.copy else self.git("symbolic-ref", "--short", "-q", "HEAD")
+            self.got = [(h, subj, branch)]
             self.full[h] = long
 
     def read_full_shas(self) -> None:
@@ -142,17 +169,20 @@ def stamp_commit(
     left: list[str] | None = None,
     waiting: str | None = None,
     rerun: list[tuple[str, str, int]] | None = None,
+    ran: ScriptedCommits | None = None,
 ) -> list[tuple[str, str]] | None:
     """Stamp each commit the command made with the session's task, its thread and its repo.
 
     Each stamp has the task and thread ID, the full sha, the branch git printed it on and the repo's key: what Shabash
     matches the commit on later, by ID. Returns the commits made, as (short sha, subject), or None; with waiting, only
     those left waiting for the task named next. rerun: given, each (thread, check, result line) whose pass before a
-    commit wasn't carried to it is added to it (log_commits)."""
+    commit wasn't carried to it is added to it (log_commits). ran: the folder and commits HEAD's reflog gained during a
+    step whose text runs no git commit (reflog_commits.made), stamped as git made them."""
     cmd = tool_call.command(e)
-    if not sid or not tool_call.COMMIT_CMD.search(tool_call.shell(cmd)):
+    said = tool_call.COMMIT_CMD.search(tool_call.shell(cmd))
+    if not sid or not (said or ran and ran[1]):
         return None
-    made = Made(home, sid, e, cmd)
+    made = Made(home, sid, e, cmd, None if said else ran)
     got = made.got
     tasks = chat_marks.session_tasks(home, sid)
     if not got or not (tasks or waiting):
@@ -164,8 +194,8 @@ def stamp_commit(
     stored: list[tuple[str | None, str | None]] = []  # (branch, thread id) of each commit, as stamped
     stamped: list[tuple[str, str | None, str | None]] = []  # (short sha, task, thread id) of each, for the line
     logged: list[Logged] = []  # each as its thread's log gets it (log_commits)
-    by_ask: dict[str, threadlog.Event] = {}  # each commit's asks, for a typed thread (commit_asks.fields)
-    changed: dict[str, Changed] = {}  # and what it changed, for a pass to be carried to it (check_runs.carry)
+    by_ask: dict[str, threadlog.Event] = {}  # each commit's asks, for a typed thread (commit_asks.read_commit_fields)
+    changed: dict[str, Changed] = {}  # and what it changed, for a pass to be carried to it (check_runs.carry_passes)
     with open(os.path.join(home, "commit-marks.jsonl"), "a") as fh:
         for h, subj, br in got:
             t, i = (own.get(br) or (None, None)) if own is not None else linked.get(br) or (task, mid)
@@ -193,6 +223,36 @@ def stamp_commit(
         carried_shas = {h for h, _, _ in got if made.sha(h) in carry}
         branch_to_task(home, made.cwd, mid, shas=[h for h, _, _ in got], w=w, carried_shas=carried_shas)
     return [(h, subj) for h, subj, _ in got]
+
+
+UNSEEN = (
+    "Shabash didn't see that commit ({why}), so it isn't on your task. Once it's made, name the step it did with "
+    "add_decision: `ask` the step, `commit` the commit's ID. Or, once its PR is open: `ask` the step, `pr` the PR's link."
+)
+
+
+def unseen_commit(home: str, sid: str, e: Event) -> str | None:
+    """Return what the agent is told when a commit under a task ran where Shabash can't read it.
+
+    None when Shabash could read it.
+
+    Its commit is stamped from git's reply or from git where it ran (Made), so a commit git printed nothing of is never
+    seen when the step went to the background (it hadn't happened when the hook ran), its folder is gone (a worktree
+    removed in the same command) or only the shell knew its folder (`cd "$W"`). The agent then claims it for its step,
+    by its ID or the PR that carries it (claims); what the agent is told stays in its transcript."""
+    if not sid or not tool_call.COMMIT_CMD.search(tool_call.shell(tool_call.command(e))):
+        return None
+    if not chat_marks.session_tasks(home, sid):
+        return None
+    if agents.find_unsaid_reason(e) == "background":
+        why = "it ran in the background"
+    elif not tool_call.says_commit_folder(tool_call.command(e), e.get("cwd") or ""):
+        why = "its folder was in a variable"
+    else:
+        if reads.is_folder(tool_call.commit_folder(e), "chat-tracking"):
+            return None
+        why = "its folder was removed"
+    return UNSEEN.format(why=why)
 
 
 def commit_place(home: str, made: Made) -> ChatPlace | None:
@@ -297,12 +357,12 @@ def asks_of(home: str, tid: str | None, sid: str, folder: str | None, sha: str, 
     """Return the asks a commit changed and what it changed, for its stamp and its thread's log.
 
     (the asks a commit stamped for thread tid changed, kept in its stamp and its log line; what it changed, for a pass
-    to be carried to it), as commit_asks.fields gives them; ({}, None) for a thread that isn't typed, and when git or
-    the log can't say: the commit is then stamped as any other."""
+    to be carried to it), as commit_asks.read_commit_fields gives them; ({}, None) for a thread that isn't typed, and
+    when git or the log can't say: the commit is then stamped as any other."""
     import commit_asks
 
     with agentio.traced("session_event commit asks"):  # the stamp still stands, naming no ask
-        return commit_asks.fields(home, tid, sid, folder, sha, carried)
+        return commit_asks.read_commit_fields(home, tid, sid, folder, sha, carried)
     return {}, None
 
 
@@ -326,16 +386,16 @@ def log_commits(
     or a waiting one a task claims): only then are all the stamps read, and that thread gets a line saying the commit
     is taken (note_taken). by_ask, changed, amends: by sha, each commit's asks, what it changed and the commit an amend
     replaced (commit_line). A typed thread's commit line missed before is written first (commit_asks.made_good); after
-    each line a dirty pass that stands for it is carried to it (check_runs.carry), and each (thread, check, result
+    each line a dirty pass that stands for it is carried to it (check_runs.carry_passes), and each (thread, check, result
     line) carry didn't carry is added to rerun, when given. Each thread written to has its files written again from its
-    log (threadfiles.write, which leaves a thread that isn't typed alone)."""
+    log (threadfiles.write_files, which leaves a thread that isn't typed alone)."""
     made = [m for m in made if m[0]]
     if not made:
         return
     import check_runs, commit_asks, threadfiles, threadlog
 
     # each one's stamps, the one just written last
-    before = _stamps_of(home, [sha for _, sha, _, _, _ in made]) if again else {}
+    before = stamps_of(home, [sha for _, sha, _, _, _ in made]) if again else {}
     wrote = {str(m[0]): [sha for tid, sha, _, _, _ in made if tid == m[0]] for m in made}
     told: list[tuple[str, str, int]] = []
     for thread, shas in wrote.items():
@@ -344,11 +404,11 @@ def log_commits(
         e = commit_line(
             who, sid, (sha, subject, branch, repo), more, (by_ask or {}).get(sha, {}), (amends or {}).get(sha)
         )
-        threadlog.note(home, tid, e)
-        told += [(str(tid), c, n) for c, n in check_runs.carry(home, tid, sha, (changed or {}).get(sha))]
+        threadlog.note_event(home, tid, e)
+        told += [(str(tid), c, n) for c, n in check_runs.carry_passes(home, tid, sha, (changed or {}).get(sha))]
         note_taken(home, sid, who, sha, tid, before.get(sha, []), wrote)
     for thread in wrote:
-        threadfiles.write(home, thread)
+        threadfiles.write_files(home, thread)
     if rerun is not None:
         rerun += told
 
@@ -369,7 +429,7 @@ def commit_line(
 
     sha, subject, branch, repo = commit
     e: threadlog.Event = {
-        "by": threadlog.agent(who),
+        "by": threadlog.name_agent(who),
         "kind": "commit",
         "sha": sha,
         "subject": subject,
@@ -401,8 +461,8 @@ def note_taken(
 
     was = [t for t in (chat_marks.thread_of(m.get("id")) for m in stamps[:-1]) if t]
     if was and was[-1] != tid:
-        taken: threadlog.Event = {"by": threadlog.agent(who), "kind": "commit", "sha": sha, "taken": True}
-        threadlog.note(home, was[-1], {**taken, "sid": sid})
+        taken: threadlog.Event = {"by": threadlog.name_agent(who), "kind": "commit", "sha": sha, "taken": True}
+        threadlog.note_event(home, was[-1], {**taken, "sid": sid})
         wrote.setdefault(was[-1], [])
 
 
@@ -468,7 +528,7 @@ def claim_waiting(home: str, sid: str) -> list[str]:
                 home,
                 mid,
                 sid,
-                cwd if flags.ticked(cwd, "chat-tracking") else None,
+                cwd if flags.is_folder_ticked(cwd, "chat-tracking") else None,
                 ensure_text(m["sha"]),
                 bool(m.get("carried")),
             )
@@ -497,9 +557,10 @@ def claim_waiting(home: str, sid: str) -> list[str]:
 def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
     """Stamp each PR the command just opened with its thread, number, link, branch and repo.
 
-    The PR is matched to its thread by these IDs later, never by its title or when it was opened. Its branch is the
-    command's --head, else the branch checked out where gh ran, else GitHub's own answer (pr_head) when the shell fills
-    the name in or the creates and links don't pair up. Its thread is pr_thread's. The `gh pr create`s and the links gh
+    The PR is matched to its thread by these IDs later, never by its title or when it was opened. Its repo is its
+    link's (_pr_place). Its branch is the command's --head, else the branch checked out where gh ran, else GitHub's own
+    answer (pr_head) when the shell fills the name in, the creates and links don't pair up, or gh ran somewhere the
+    command doesn't say. Its thread is pr_thread's. The `gh pr create`s and the links gh
     printed pair up in order only when there are as many of each: a loop's one create prints a link a turn. A PR whose
     branch GitHub can't say gets no stamp. Returns the stamps, or None."""
     cmd = tool_call.shell(tool_call.command(e))
@@ -521,16 +582,16 @@ def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
     # every read shares one deadline inside the hook's own time: a loop of slow reads leaves the rest unread for the app
     # to file, never a hook Claude Code stops before it stamps any
     deadline = time.monotonic() + GH_SECONDS
+    github = chat_place.OnGitHub(home, time.monotonic())  # which ticked folder a PR's repo is, asked once a command
     out: list[PrStamp] = []
     for i, url in enumerate(urls):
         m = creates[i] if paired else creates[0]
         carried = said[i] if paired else None
-        d = tool_call.ran_in(cmd, m, e.get("cwd") or "") or e.get("cwd") or ""
-        # gh run in a work copy outside the ticked folders: its repo and branch from the ticked repo it belongs to
-        copy = chat_place.outside_copy(home, e.get("cwd"), d) if d and not flags.ticked(d, "chat-tracking") else None
-        w = copy[0] if copy else chat_place.where(d, home)
-        branch = tool_call.pr_branch(cmd, m, w) if paired else None
-        if not paired or tool_call.expanded(branch):
+        ran = tool_call.ran_in(cmd, m, e.get("cwd") or "")
+        d = ran or e.get("cwd") or ""
+        w, here = _pr_place(home, sid, e, ran, url, bool(paired and tool_call.pr_flag(cmd, m, "--repo")), github)
+        branch = (tool_call.pr_branch(cmd, m, w) if here else tool_call.pr_flag(cmd, m, "--head")) if paired else None
+        if not paired or (w and not here and not branch) or tool_call.expanded(branch):
             got = pr_head(url, d, deadline)
             if not got:
                 continue  # unread: no stamp, so the app files it by GitHub's head once it lists it (review.stamp_by_branch)
@@ -548,12 +609,41 @@ def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
 
     import threadlog
 
-    prmarks.stamp(out, home, by=threadlog.agent(agents.find_agent(e)))
+    prmarks.stamp_prs(out, home, by=threadlog.name_agent(agents.find_agent(e)))
 
     for r in out:  # each thread's PR, in the store by its ID
         if tid := r.get("id"):
             threadstore.pr_opened(home, tid, r["number"])
     return out
+
+
+def _pr_place(
+    home: str, sid: str, e: Event, ran: str | None, url: str, named: bool, github: chat_place.OnGitHub
+) -> tuple[ChatPlace | None, bool]:
+    """Return the place of the repo a PR was opened in, and whether gh ran in that repo's folder.
+
+    The PR's own link says which repo it's in. ran: the folder the command's words put gh in, None when only the shell
+    knew it. Its place is the PR's when Shabash knows it, unless gh was told another repo (named: its --repo) or the
+    folder's own repo on GitHub is another one. Any other PR is its link's repo's: the place of the one ticked folder
+    whose PRs go there, or None when no ticked folder or several do, and its branch is then never the folder's."""
+    # gh run in a work copy outside the ticked folders: its repo and branch from the ticked repo it belongs to
+    copy = (
+        chat_place.outside_copy(home, e.get("cwd"), ran, sid)
+        if ran and not flags.is_folder_ticked(ran, "chat-tracking")
+        else None
+    )
+    w = copy[0] if copy else chat_place.where(ran, home)
+    repo = "/".join(url.split("/")[3:5])
+    if w and not (named and os.path.realpath(w.folder) not in github.folders(repo)):
+        if not github.judged_there(w.folder, repo):
+            return w, True
+    return repo_place(home, repo, github), False
+
+
+def repo_place(home: str, repo: str, github: chat_place.OnGitHub) -> ChatPlace | None:
+    """Return the place of the one ticked folder whose PRs go to a repo, or None for none or several."""
+    folders = github.folders(repo)
+    return chat_place.where(folders[0], home) if len(folders) == 1 else None
 
 
 def pr_thread(
@@ -624,9 +714,9 @@ def pr_head(url: str, cwd: str, deadline: float) -> tuple[str, str | None] | Non
     hook's trace), and with GitHub off, which is the person's choice and no trouble to keep."""
     import mergegate, mergestage, threadid
 
-    if not mergegate.asks_github(flags.home()):
+    if not mergegate.asks_github(flags.find_data_home()):
         return None
-    gh = mergegate.gh_path(flags.home())
+    gh = mergegate.gh_path(flags.find_data_home())
     if not gh:
         out, why = None, "gh isn't saved in Setup"
     else:
@@ -659,7 +749,7 @@ def chat_pr_thread(home: str, sid: str, w: ChatPlace | None, branch: str | None)
     import threadid
 
     # each branch's thread by its ID as it is now, as the session gate reads the same map
-    if tid in {threadid.resolve(o) for o in listindex.threads_of_branches(w.project["key"]).values()}:
+    if tid in {threadid.resolve_any_id(o) for o in listindex.threads_of_branches(w.project["key"]).values()}:
         return None  # a thread with a branch of its own lands by its own PR into the chat's branch, never this one
     return (now.name, tid)
 
@@ -682,12 +772,13 @@ def branch_thread(home: str, w: ChatPlace | None, branch: str | None) -> tuple[s
     """Return the task and thread a branch belongs to, or None.
 
     The thread its list is linked to in the checklist index (linked_thread), else the one its stamped commits
-    (commit-marks.jsonl, by branch and repo) name. None when neither says, or when that thread's list is put away in
-    done/: a merged thread takes no new PR or commit."""
+    (commit-marks.jsonl, by branch and repo) name, never on the repo's default branch: every task's work lands there, so
+    one task's commits on it say nothing of the next. None when neither says, or when that thread's list is put away
+    in done/: a merged thread takes no new PR or commit."""
     if not w or not branch:
         return None
     got = linked_thread(w, branch)
-    if not got:
+    if not got and branch != default_branch.default_of(w.project):
         stamps = [
             m
             for m in chat_marks.jsonl(os.path.join(home, "commit-marks.jsonl"))
@@ -701,7 +792,7 @@ def branch_thread(home: str, w: ChatPlace | None, branch: str | None) -> tuple[s
         )
     import listread
 
-    c = listread.find(w.project["key"], thread=got[1]) if got else None
+    c = listread.find_list(w.project["key"], thread=got[1]) if got else None
     return None if c and c["archived"] else got
 
 
@@ -726,7 +817,7 @@ def branch_made(home: str, sid: str, e: Event) -> None:
         )
     tasks = chat_marks.session_tasks(home, sid) if made and sid else []
     w = (
-        chat_place.place_or_copy(made[0], e.get("cwd"), home)
+        chat_place.place_or_copy(made[0], e.get("cwd"), home, sid)
         if made and tasks and chat_place.is_folder(made[0])
         else None
     )
@@ -748,7 +839,7 @@ def carried(at: str, branch: str, shas: list[str]) -> tuple[dict[str, str], dict
     reflog's entry before it, never the command's words."""
 
     argv = [
-        flags.program("git"),
+        programpaths.require_program("git"),
         "-C",
         at,
         "reflog",
@@ -759,7 +850,9 @@ def carried(at: str, branch: str, shas: list[str]) -> tuple[dict[str, str], dict
         f"refs/heads/{branch}",
         "--",
     ]
-    log = reads.run_captured(argv, "chat-tracking", timeout=3).stdout.splitlines()  # recorded, then run (reads.py)
+    log = programruns.run_captured(
+        argv, "chat-tracking", timeout=3
+    ).stdout.splitlines()  # recorded, then run (reads.py)
     rows = [(x.split("\t", 1) + [""])[:2] for x in log]
     out, amends = {}, {}
     for sha in shas:
@@ -785,7 +878,7 @@ def _own_commits(w: ChatPlace, merges: bool = True) -> list[str] | None:
         return None
 
     argv = [
-        flags.program("git"),
+        programpaths.require_program("git"),
         "-C",
         root,
         "rev-list",
@@ -799,11 +892,11 @@ def _own_commits(w: ChatPlace, merges: bool = True) -> list[str] | None:
         f"refs/remotes/origin/{default}",
         "--",
     ]
-    r = reads.run_captured(argv, "chat-tracking", timeout=3)  # recorded, then run (reads.py)
+    r = programruns.run_captured(argv, "chat-tracking", timeout=3)  # recorded, then run (reads.py)
     return r.stdout.split() if r.returncode == 0 else None
 
 
-def _stamps_of(home: str, shas: list[str]) -> dict[str, list[dict[str, object]]]:
+def stamps_of(home: str, shas: list[str]) -> dict[str, list[dict[str, object]]]:
     """Return each of these commits' stamps, matched by full sha.
 
     {sha: its stamps in commit-marks.jsonl}."""
@@ -826,7 +919,7 @@ def others_work(home: str, w: ChatPlace, tid: str) -> bool:
     if not ahead:
         return False
     other = False
-    for ms in _stamps_of(home, ahead).values():
+    for ms in stamps_of(home, ahead).values():
         for m in ms:
             if not m.get("carried") and chat_marks.thread_of(m.get("id")) == tid:
                 return False  # a commit of this thread's own: the branch is its
@@ -845,7 +938,7 @@ def two_threads(home: str, w: ChatPlace) -> list[str]:
     # own too, and they were stamped on it. A stamp with no branch counts
     ids = {
         str(chat_marks.thread_of(m.get("id")))
-        for ms in _stamps_of(home, ahead or []).values()
+        for ms in stamps_of(home, ahead or []).values()
         for m in ms
         if not m.get("carried") and chat_marks.thread_of(m.get("id")) and m.get("branch") in (None, w.branch)
     }
@@ -888,7 +981,7 @@ def branch_to_task(
         if others_work(home, w, tid):
             listindex.unregister_branch(p["key"], branch, mine["path"])
         return
-    have = listread.find(p["key"], branch=branch)
+    have = listread.find_list(p["key"], branch=branch)
     if not fresh and two_threads(home, w):  # two threads' work on one branch: linked to neither, asked on its row
         if have and not have["seeded"]:
             listindex.unregister_branch(p["key"], branch, have["path"])
@@ -928,7 +1021,7 @@ def link_branch(
         return
     if stale and have:
         listindex.unregister_branch(p["key"], branch, have["path"])
-    listindex.register(p["key"], mine["path"], branch=branch)
+    listindex.register_list(p["key"], mine["path"], branch=branch)
 
 
 def takes_unmade(home: str, w: ChatPlace, tid: str | None, mine: ListFile | None) -> str | None:
@@ -938,14 +1031,14 @@ def takes_unmade(home: str, w: ChatPlace, tid: str | None, mine: ListFile | None
     default or a chat's own, is linked to no list, holds no two threads' work, and the thread's list is its own, not
     Shabash's draft. threadgate lets the commit go on the same test, so a commit it lets through on another branch is
     one this links; a gate that passed where the linker declined would leave the thread's work outside its branch."""
-    import chat_branch, chat_place, listindex, listread
+    import chat_branch, default_branch, listindex, listread
 
     p, root, branch, on_main = w
     if not tid or not branch or on_main or not mine or mine.get("seeded"):
         return None
-    if branch == chat_place.default_of(p) or listindex.is_chat_branch(p["key"], branch):
+    if branch == default_branch.default_of(p) or listindex.is_chat_branch(p["key"], branch):
         return None
-    if listread.find(p["key"], branch=branch) or two_threads(home, w):
+    if listread.find_list(p["key"], branch=branch) or two_threads(home, w):
         return None
     return chat_branch.never_made(home, root, p["key"], tid, branch)
 
@@ -961,6 +1054,6 @@ def holds_branch(key: str, tid: str | None, but: str | None = None) -> bool:
 
 def merge_commit(root: str, sha: str) -> bool:
     """Whether a commit has a second parent: one git call, made only when a branch is about to be linked."""
-    argv = [flags.program("git"), "-C", root, "rev-parse", "-q", "--verify", f"{sha}^2"]
-    r = reads.run_captured(argv, "chat-tracking", timeout=3)
+    argv = [programpaths.require_program("git"), "-C", root, "rev-parse", "-q", "--verify", f"{sha}^2"]
+    r = programruns.run_captured(argv, "chat-tracking", timeout=3)
     return r.returncode == 0

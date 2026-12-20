@@ -4,7 +4,7 @@ A thread's ID is `<project slug>/<16 random hex digits>` (secrets.token_hex), ma
 thread is born, and never changed or worked out again (D67). Before that an ID was the project's slug and a slug of the task's first name, so two threads of one name
 were one, and an ID that read like a name invited matching by name. Every thread that had one of those got a random
 ID once (migrate_ids.py); the old ID → new ID map is kept in ~/.shabash/thread-ids.json and read as one dict, so an
-old ID met anywhere later (an old chat's job text, a stale page) is the same thread in one lookup (resolve).
+old ID met anywhere later (an old chat's job text, a stale page) is the same thread in one lookup (resolve_any_id).
 
 Standalone (the standard library and flags), so the hooks carry a copy (plugin/hooks/threadid.py, made by
 mac/build.sh)."""
@@ -22,15 +22,18 @@ MINTED = re.compile(r"^[a-z0-9][a-z0-9-]*/[0-9a-f]{%d}\Z" % HEX_DIGITS)
 MAP_FILE = "thread-ids.json"  # {"version": n, "done": bool, "map": {old id: new id}} (migrate_ids.py writes it)
 
 
-def mint(project_slug: str) -> str:
+def mint_id(project_slug: str) -> str:
     """A new thread's ID in the project with this slug: random, never from a name."""
-    import secrets  # here, not at the top: a hook that mints nothing never pays its import
+    import secrets  # lazy: start-up, a hook that mints nothing never pays its import
 
     return f"{project_slug}/{secrets.token_hex(HEX_DIGITS // 2)}"
 
 
-def minted(tid: object) -> bool:
-    """Whether tid is an ID made by mint (not an old name-made one, or anything else)."""
+def is_minted(tid: object) -> bool:
+    """Whether an ID is one of the random ones Shabash makes, not an old one made from a name.
+
+    mint_id makes them. Anything else isn't one either.
+    """
     return isinstance(tid, str) and MINTED.match(tid) is not None
 
 
@@ -45,14 +48,20 @@ def pr_line(tid: str) -> str:
 
 
 def in_pr(body: object) -> str | None:
-    """The thread ID a PR's description carries (pr_line), resolved when it's an old one; None when it carries none,
-    or more than one different ID (a description pasted from another PR's: which is meant can't be told)."""
-    ids = {resolve(m) for m in PR_LINE.findall(str(body or ""))}
+    """Return the task ID a PR's description carries, or None when it has none or more than one.
+
+    It's in pr_line's form, and resolved when it's an old one. With more than one different ID (a description pasted
+    from another PR's), which is meant can't be told.
+    """
+    ids = {resolve_any_id(m) for m in PR_LINE.findall(str(body or ""))}
     return ids.pop() if len(ids) == 1 else None
 
 
 def project_slug(tid: object) -> str | None:
-    """The slug of the project a thread was born in: the part of its ID before the slash, set when it was minted."""
+    """Return the slug of the project a task was born in, or None when its ID has none.
+
+    The part of its ID before the slash, set when it was minted.
+    """
     return tid.split("/", 1)[0] if isinstance(tid, str) and "/" in tid else None
 
 
@@ -62,10 +71,13 @@ _MAP: list[tuple[object, dict[str, str], dict[str, list[str]]]] = []
 
 
 def _json_once(p: str) -> object:
-    """A JSON file's contents in the data folder (map_path, marks-ids.json), read again only when it changes (the hooks ask several times a prompt); None when it
-    isn't there or doesn't read."""
+    """Read a JSON file in the data folder, again only when it changes, or return None.
+
+    The files are map_path and marks-ids.json; the hooks ask several times a prompt. None when the file isn't there or
+    doesn't read.
+    """
     try:
-        st = own.stat(p)
+        st = own.read_stat(p)
     except OSError:  # not there yet
         return None
     key = (st.st_mtime_ns, st.st_size)
@@ -81,8 +93,11 @@ def _json_once(p: str) -> object:
 
 
 def _maps() -> tuple[dict[str, str], dict[str, list[str]]]:
-    """({old ID: new ID}, {new ID: its old IDs}), made again only when the map file changes: resolve runs once per mark
-    and per commit stamp."""
+    """Return the map from old task IDs to new ones, and the map back.
+
+    They're ({old ID: new ID}, {new ID: its old IDs}), made again only when the map file changes: resolve_id runs once
+    per mark and per commit stamp.
+    """
     d = _json_once(map_path())
     if not (isinstance(d, dict) and isinstance(d.get("map"), dict)):  # lost or broken: its copy (migrate_ids)
         d = _json_once(map_path() + ".copy")
@@ -97,35 +112,56 @@ def _maps() -> tuple[dict[str, str], dict[str, list[str]]]:
 
 
 def map_path() -> str:
-    return os.path.join(flags.home(), MAP_FILE)
+    return os.path.join(flags.find_data_home(), MAP_FILE)
 
 
 def old_to_new() -> dict[str, str]:
-    """{old ID: new ID} for every thread the migration gave a random ID; {} before it ran, while it runs (until then
-    the files still hold the old IDs, and the hooks go on writing them, to be rewritten), or when the file doesn't
-    read (then nothing resolves, and migrate_ids logs why). Read again only when the file changes."""
+    """Return the map from each old task ID to the random one that replaced it.
+
+    It's {old ID: new ID} for every thread the migration gave one.
+
+    {} before it ran, while it runs (until then the files still hold the old IDs, and the hooks go on writing them, to
+    be rewritten), or when the file doesn't read (then nothing resolves, and migrate_ids logs why). Read again only
+    when the file changes.
+    """
     return _maps()[0]
 
 
-def given(sid: str, home: str | None = None) -> dict[str, str]:
-    """{a mark's time in ms: the thread ID Shabash gave it after it was made} for one chat (marks-ids.json,
-    marks.give_ids): for a mark from before the hook kept IDs, which the hook reads from the chat's file as it is."""
-    d = _json_once(os.path.join(home or flags.home(), "marks-ids.json"))
+def read_given_ids(sid: str, home: str | None = None) -> dict[str, str]:
+    """Return the task IDs Shabash gave one session's marks after they were made, by each mark's time.
+
+    It's {a mark's time in ms: the thread ID} (marks-ids.json, marks.give_ids).
+
+    For a mark from before the hook kept IDs, which the hook reads from the chat's file as it is.
+    """
+    d = _json_once(os.path.join(home or flags.find_data_home(), "marks-ids.json"))
     per = d.get(sid) if isinstance(d, dict) else None
     return {str(k): v for k, v in per.items() if isinstance(v, str) and v} if isinstance(per, dict) else {}
 
 
 def old_ids(tid: str) -> list[str]:
-    """The IDs this thread had before the migration (one, at most, unless two names were one thread): for a record
-    kept off this Mac under the old one (a thread shared with the team)."""
+    """List the IDs a task had before the migration gave it a random one.
+
+    There's one, at most, unless two names were one thread.
+
+    For a record kept off this Mac under the old one (a thread shared with the team).
+    """
     return list(_maps()[1].get(tid, ()))
 
 
-def resolve(tid: object) -> str | None:
-    """The thread's ID now: an old ID's replacement, else the ID as given (None, and anything not a string, is None)."""
+def resolve_any_id(tid: object) -> str | None:
+    """Return a task's ID as it is now, or None for anything that isn't text.
+
+    It's an old ID's replacement, else the ID as given.
+    """
     return resolve_id(tid) if isinstance(tid, str) else None
 
 
 def resolve_id(tid: str) -> str:
-    """resolve for an ID that's text: its replacement, else itself."""
+    """An ID that's text, as it is now: its replacement, else itself."""
     return old_to_new().get(tid, tid)
+
+
+def resolve_only_id(tids: set[str]) -> str | None:
+    """A set's one ID, as it is now; None when the set is empty or holds several."""
+    return resolve_id(next(iter(tids))) if len(tids) == 1 else None

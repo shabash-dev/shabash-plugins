@@ -1,10 +1,14 @@
-"""What Shabash tells the agent at each moment a recorded thread's record (threadrecord.fold) still needs something of
-it: a decision for a commit outside the plan, the check to run once an ask has its commit, what a PR opened short of,
-and, in Claude Code, its own plan mode ended with no plan saved (docs/THREAD-RECORD.md step 4, the step plan's section 3). One
-function a moment, each -> one short line naming its call (a Said), or None. Only for a typed thread: an old thread, a
-chat with no task and a subagent are told nothing here, and early stays an old thread's. Part of the session-event hook
-(after_tool.after_tool calls each one where it stamps); none is behind a switch but the plan-mode line, which
-speaks for the hold before an edit (R-plan-first) and is under Plan before coding as it is."""
+"""Tell the agent what a task's record still needs from it, at the moment it's needed.
+
+The record is a recorded thread's (threadrecord.fold_events), and what it needs is a decision for a commit
+outside the plan, the check to run once an ask has its commit, what a PR opened short of, and, in Claude
+Code, its own plan mode ended with no plan saved (docs/THREAD-RECORD.md step 4, the step plan's section 3).
+
+One function a moment, each -> one short line naming its call (a Said), or None. Only for a typed thread: an old
+thread, a chat with no task and a subagent are told nothing here, and early stays an old thread's. Part of the
+session-event hook (after_tool.after_tool calls each one where it stamps); none is behind a switch but the plan-mode
+line, which speaks for the hold before an edit (R-plan-first) and is under Plan before coding as it is.
+"""
 
 from __future__ import annotations
 
@@ -15,11 +19,8 @@ if TYPE_CHECKING:
     from commit_stamps import PrStamp
     from rulebook import Said
     from session_types import Event
-    from threadrecord import Commit, Record
+    from threadrecord import Ask, Commit, Record
 
-# the run of an agent's check, as the Stop's Next line names it too (stop_sends.next_move): short enough that a
-# three-ask change, its /pr included, stays under levers.THREAD_WORDS_MAX with one at each commit
-RUN = "Run {check}, ending `#SHABASH_CHECK={check}`."
 OUTSIDE = "commit {sha} changed files outside {asks}'s folders. Call add_decision with that ask, commit, text and why."
 NO_ASK = (
     "commit {sha} counts for no ask. Call add_decision with its ask, commit, text and why; start_ask before the next."
@@ -32,6 +33,11 @@ ELSEWHERE = "commit {sha} is on `{default}`; this thread's work goes on {mine}."
 CREATE_VALUED = {"-B", "--base", "-b", "--body", "-F", "--body-file", "-H", "--head", "-t", "--title", "-a",
                  "--assignee", "-l", "--label", "-m", "--milestone", "-p", "--project", "-r", "--reviewer", "-R",
                  "--repo", "-T", "--template", "--recover"}  # fmt: skip
+# a commit that finished an ask no check of the agent's holds: a small first commit finishes it too
+TICKED = (
+    "{ask} is ticked: it has a commit and no check to run. Not finished? Call add_decision with `ask` {ask}, "
+    "`result` Not finished, text and why."
+)
 # a Performance ask's fix in (row 101: what ticking a fix about speed asked, fixcheck.tick_note's words before the record)
 SPEED = (
     "{ask} is about how long something takes or how much it holds: say what you measured before and after (time, "
@@ -42,30 +48,27 @@ SAID = "thread-moments"  # ~/.shabash/thread-moments/<session>.jsonl: each commi
 
 
 def record_of(home: str, tid: str | None) -> Record | None:
-    """Thread tid's Record when it's typed (the rule threadfiles.recorded asks of a list), else None."""
+    """Return a task's record when the task is typed, else None.
+
+    Typed goes by the rule threadfiles.is_recorded_list asks of a list. tid: the thread's ID.
+    """
     if not tid:
         return None
     import threadlog, threadrecord
 
-    record = threadrecord.fold(threadlog.read(home, tid))
+    record = threadrecord.fold_events(threadlog.read_events(home, tid))
     return record if record["typed"] else None
 
 
 def chat_record(e: Event, home: str, sid: str) -> tuple[str, Record] | None:
-    """(thread, its Record) of the chat's current thread when it's typed and the step is the chat's own: a subagent
-    can't call the helper for its chat, so it is told none of these."""
+    """Return the session's current task and its record, or None when the agent should be told nothing.
+
+    Gives (thread, its Record) when that thread is typed and the step is the chat's own: a subagent can't call
+    the helper for its chat, so it is told none of these.
+    """
     now = chat_marks.current_task(home, sid) if sid and not e.get("agent_id") else None
     record = record_of(home, now.thread_id) if now else None
     return (str(now.thread_id), record) if now and record else None
-
-
-def to_run(record: Record, ask: str) -> list[str]:
-    """The agent's checks of ask not passed since its last commit (todo, or rerun), by ID."""
-    return [
-        x["id"]
-        for x in record["checks"]
-        if x["ask"] == ask and x["whose"] == "agent" and x["state"] in ("todo", "rerun")
-    ]
 
 
 def _open(record: Record) -> list[str]:
@@ -73,12 +76,16 @@ def _open(record: Record) -> list[str]:
 
 
 def after_commit(e: Event, home: str, sid: str, made: list[tuple[str, str]], told: set[str]) -> Said | None:
-    """Right after commits made (stamp_commit's short shas) on the chat's typed thread: for each one Record.undecided
-    names, the add_decision that gives it its ask (OUTSIDE, or NO_ASK for one that counts for none), and for each ask
-    it counts for that isn't done, the run of each agent check not passed since (RUN); a check already told by the
-    commit's own note (told: not_carried's) is left out. A commit on the default branch while the thread has a branch
-    of its own (threadgate.on_default) is told where its work goes (ELSEWHERE) in place of its checks. Each commit,
-    by the sha it was first stamped under (an amend is its copy), and each check once. None when nothing is due."""
+    """Tell the agent what the commits it just made still need, or None when nothing is due.
+
+    made: stamp_commit's short shas, on the chat's typed thread. For each one Record.undecided names, it says the
+    add_decision that gives it its ask (OUTSIDE, or NO_ASK for one that counts for none), and for each ask it
+    counts for that isn't done, the run of each agent check not passed since (RUN); a check already told by the
+    commit's own note (told: not_carried's) is left out. An ask it finished with no agent check of its own is told
+    ticked, with the call that opens it again (TICKED). A commit on the default branch while the thread has a
+    branch of its own (threadgate.on_default) is told where its work goes (ELSEWHERE) in place of its checks.
+    Each commit, by the sha it was first stamped under (an amend is its copy), and each check once.
+    """
     got = chat_record(e, home, sid)
     if not got or not made:
         return None
@@ -95,20 +102,48 @@ def after_commit(e: Event, home: str, sid: str, made: list[tuple[str, str]], tol
             out.append(ELSEWHERE.format(sha=c["sha"], default=off[0], mine=" or ".join(f"`{b}`" for b in off[1])))
         if decide and c["sha"] in undecided and fixcheck.once(home, SAID, sid, f"{tid} {c['first']}"):
             out.append(_decision(c))
+    import check_runs  # lazy: start-up
+
     asks = {a["id"]: a for a in record["asks"]}
     for ask in dict.fromkeys(a for c in ([] if off else mine) for a in c["asks"]):
         if asks[ask]["state"] in ("done", "closed"):
+            out += ticked(home, sid, tid, record, asks[ask]) if decide else []
             continue
         last = asks[ask]["commits"][-1]  # the commit each run must come after
-        runs = [x for x in to_run(record, ask) if x not in told and fixcheck.once(home, SAID, sid, f"{tid} {last} {x}")]
-        out += [RUN.format(check=x) for x in runs]
+        runs = [
+            x
+            for x in check_runs.to_run(record, ask)
+            if x not in told and fixcheck.once(home, SAID, sid, f"{tid} {last} {x}")
+        ]
+        out += [check_runs.RUN.format(check=x) for x in runs]
     out += speed(home, sid, tid, record)
     return said(out)
 
 
+def ticked(home: str, sid: str, tid: str, record: Record, ask: Ask) -> list[str]:
+    """Tell the agent an ask is ticked by its commits alone, once each time that happens in a session.
+
+    Nothing for one a check of the agent's proves, or one a decision answered or closed.
+    """
+    proved = any(x["ask"] == ask["id"] and x["whose"] == "agent" and x["state"] != "closed" for x in record["checks"])
+    if proved or ask["result"]:
+        return []
+    import threadrecord
+
+    reopened = sum(
+        d.get("ask") == ask["id"] and d.get("result") == threadrecord.NOT_FINISHED for d in record["decisions"]
+    )
+    key = f"{tid} {ask['id']} ticked {reopened}"
+    return [TICKED.format(ask=ask["id"])] if fixcheck.once(home, SAID, sid, key) else []
+
+
 def speed(home: str, sid: str, tid: str, record: Record) -> list[str]:
-    """SPEED for each of the thread's Performance asks done now (its commit in and its checks passed), once each in a
-    session: said where it gets done, after its commit (after_commit) or its last check's pass (after_tool.check_ran)."""
+    """List what to tell the agent about each performance ask that is done now.
+
+    It's SPEED for each of the thread's asks of type Performance whose commit is in and whose checks passed, once
+    each in a session: said where it gets done, after its commit (after_commit) or its last check's pass
+    (after_tool.check_ran).
+    """
     return [
         SPEED.format(ask=a["id"])
         for a in record["asks"]
@@ -125,41 +160,99 @@ def _decision(c: Commit) -> str:
 
 
 def opened(e: Event, home: str, sid: str, stamps: list[PrStamp] | None) -> Said | None:
-    """Right after `gh pr create` opened PRs (stamp_pr's stamps) that aren't drafts: at_pr for each typed thread's."""
+    """Tell the agent what the PRs it just opened fall short of, unless they're all drafts.
+
+    It runs right after `gh pr create` (stamps: stamp_pr's), and gives at_pr for each typed thread's.
+    """
     if not stamps or not opens_ready(e):
         return None  # a draft opens before the work is done: marking it ready says the line
     return at_pr(e, home, sid, [(int(s["number"]), str(s["id"])) for s in stamps if s.get("id")])
 
 
 def opens_ready(e: Event) -> bool:
-    """Whether a `gh pr create` in the step opens a PR that isn't a draft."""
+    """Whether the step opens a PR that isn't a draft.
+
+    It reads each `gh pr create` in the step.
+    """
+    return any(not _draft(words) for words in _creates(e))
+
+
+def opens_draft(e: Event) -> bool:
+    """Whether the step opens a PR as a draft."""
+    return any(_draft(words) for words in _creates(e))
+
+
+def _creates(e: Event) -> list[list[str]]:
+    """List the flags and values of each command the step opens a PR with."""
     import mergegate
 
     steps = [w for w in mergegate.segment_words(_shell(e)) if w and w[0].endswith("gh")]
-    return any(w[1:3] == ["pr", "create"] and not _draft(w[3:]) for w in steps)
+    return [w[3:] for w in steps if w[1:3] == ["pr", "create"]]
 
 
 def marks_ready(e: Event) -> bool:
-    """Whether the step marks a PR ready: `gh pr ready`, never its --undo."""
+    """Whether the step marks a PR ready for review.
+
+    That's `gh pr ready`, never its --undo.
+    """
     import mergegate
 
-    return any(w[0] == "ready" and "--undo" not in w for w, _ in mergegate.pr_steps(_shell(e)))
+    return any(w[0] == "ready" and not _undo(w[1:]) for w, _ in mergegate.pr_steps(_shell(e)))
 
 
 def _draft(words: list[str]) -> bool:
-    """Whether gh pr create's own words (after `create`) hold --draft or -d as a flag, never as another flag's value."""
-    i = 0
-    while i < len(words):
-        if words[i] in ("-d", "--draft"):
-            return True
-        i += 2 if words[i] in CREATE_VALUED else 1
-    return False
+    """Whether the words of a command that opens a PR ask for a draft.
+
+    They're `gh pr create`'s own words (after `create`).
+    """
+    return _flag_on(words, "--draft", "-d", CREATE_VALUED)
+
+
+def _undo(words: list[str]) -> bool:
+    """Whether the words of a command that marks a PR ready turn it back into a draft."""
+    import mergegate
+
+    return _flag_on(words, "--undo", "", mergegate.VALUED)
+
+
+def _flag_on(words: list[str], long: str, short: str, valued: set[str]) -> bool:
+    """Whether a command's words turn one of its on and off flags on, as gh reads them.
+
+    gh reads flags with github.com/spf13/pflag: on alone, or by a value after its `=` (--draft=false, -d=1), short
+    flags joined in one word (-fd), and the last one given wins. A word that's the value of a flag in valued is never
+    a flag itself.
+    """
+    import mergegate
+
+    on, rest = False, iter(words)
+    for word in rest:
+        if word == "--":  # what follows is never a flag
+            break
+        name, eq, value = word.partition("=")
+        flags = [name]
+        if not word.startswith("--"):
+            flags = [f"-{letter}" for letter in name[1:]] if word.startswith("-") else []
+        takes = next((n for n, flag in enumerate(flags) if flag in valued), None)
+        if takes is not None:  # the rest of the word is its value, or the next word when nothing is left
+            on = on or short in flags[:takes]
+            if takes == len(flags) - 1 and not eq:
+                next(rest, "")
+        elif flags and flags[-1] in (long, short):
+            on = not eq or value.lower() not in mergegate.ADMIN_OFF
+        else:
+            on = on or short in flags
+    return on
 
 
 def made_ready(e: Event, home: str, sid: str) -> Said | None:
-    """Right after `gh pr ready`: at_pr for the PR it names by its number or link, by the thread its stamp names
-    (prmarks.thread_of), by its branch's PR as gh names it in that folder (pr_of_branch), or with none named, the one
-    PR stamped for the chat's own thread in its repo. `gh pr ready --undo` makes it a draft again: nothing."""
+    """Tell the agent what a PR it just marked ready falls short of.
+
+    It runs right after `gh pr ready`, and gives at_pr for the PR it names by its number or link, by the thread
+    its stamp names (prmarks.thread_of), by its branch's PR as gh names it in that folder (pr_of_branch), or with
+    none named, the one PR stamped for the chat's own thread in its repo.
+
+    `gh pr ready --undo` makes it a draft again: nothing.
+    """
     import chat_place, mergegate, prmarks
 
     shell = _shell(e)
@@ -167,7 +260,7 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
     words = [w for w, _ in mergegate.pr_steps(shell, e.get("cwd")) if w[0] in ("merge", "ready")]  # merges' verbs
     prs: list[tuple[int, str]] = []
     for (verb, pick, folder, _), said in zip(mergegate.merges(shell, e.get("cwd")), words):
-        w = chat_place.where(folder, home) if verb == "ready" and "--undo" not in said else None
+        w = chat_place.where(folder, home) if verb == "ready" and not _undo(said[1:]) else None
         if not w or mergegate.not_given(pick, folder):
             continue
         repo = str(w.project["key"])
@@ -185,11 +278,14 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
 
 
 def pr_of_branch(branch: str, folder: str | None) -> str:
-    """The number of the PR whose branch is branch, as `gh pr view <branch> --json number` answers in folder (where
-    `gh pr ready` ran, so gh reads the same repo), or "" when GitHub is off, or gh isn't found or can't say."""
+    """Ask gh for the number of a branch's PR, or return nothing when it can't say.
+
+    It's what `gh pr view <branch> --json number` answers in folder (where `gh pr ready` ran, so gh reads the
+    same repo), or "" when GitHub is off, or gh isn't found or can't say.
+    """
     import flags, json, mergegate
 
-    gh = mergegate.gh_path(flags.home())
+    gh = mergegate.gh_path(flags.find_data_home())
     a = (
         mergegate.gh_answer(gh, ["pr", "view", branch, "--json", "number"], folder, mergegate.GH_SECONDS)
         if gh
@@ -203,8 +299,13 @@ def pr_of_branch(branch: str, folder: str | None) -> str:
 
 
 def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str]]) -> Said | None:
-    """For each (PR number, its thread) of a typed thread whose record has an ask neither done nor closed, or a commit
-    in Record.undecided: PR_SHORT, naming them, once a PR. None for a subagent's step and when nothing is due."""
+    """Tell the agent which asks and commits its PRs leave unsettled, once for each PR.
+
+    prs: each (PR number, its thread). It's PR_SHORT, naming them, for a typed thread whose record has an ask
+    neither done nor closed, or a commit in Record.undecided.
+
+    None for a subagent's step and when nothing is due.
+    """
     if e.get("agent_id"):
         return None
     out: list[str] = []
@@ -221,10 +322,13 @@ def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str]]) -> Said | N
 
 
 def plan_ended(e: Event, home: str, sid: str) -> Said | None:
-    """After Claude Code's own plan mode ends (PostToolUse of ExitPlanMode, by the tool's name: its plan is never
-    read, and whether the person approved it isn't known), with Plan before coding on, on a typed change's thread that needs
-    a plan (Record.plan_needed) with an open ask that no saved plan has (Record.unplanned): PLAN_ENDED, under the
-    hold's rule. Claude Code alone has the tool."""
+    """Tell the agent to save its plan when Claude Code's own plan mode ends without one saved.
+
+    It's seen at PostToolUse of ExitPlanMode, by the tool's name: its plan is never read, and whether the person
+    approved it isn't known. It's told with Plan before coding on, on a typed change's thread that needs a plan
+    (Record.plan_needed) with an open ask that no saved plan has (Record.unplanned): PLAN_ENDED, under the hold's
+    rule. Claude Code alone has the tool.
+    """
     if e.get("tool_name") != "ExitPlanMode" or agents.find_agent(e) != "claude":
         return None
     import repotop
@@ -244,7 +348,7 @@ def said(out: list[str]) -> Said | None:
         return None
     import rulebook
 
-    return rulebook.always("R-record-true").tell(" ".join(out))
+    return rulebook.get_always_yes("R-record-true").tell(" ".join(out))
 
 
 def _shell(e: Event) -> str:

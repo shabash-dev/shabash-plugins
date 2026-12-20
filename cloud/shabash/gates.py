@@ -1,7 +1,9 @@
-"""Where a human decides: the parts of a change a person should sign off on. Shared by the dashboard (work.py marks
-PRs that touch them), the job brief (repo_profile.sensitive), the PR receipt and the hooks (a migration's check after an edit,
-the PR size budget). Standalone: no imports from the engine but levers.py, which the hooks carry beside it, so a hook
-can run it from ~/.shabash/hooks.
+"""Say which parts of a change a person should sign off on, and how big a PR may be.
+
+Shared by the dashboard (work.py marks PRs that touch them), the job brief
+(repo_profile.list_sensitive_paths), the PR receipt and the hooks (a migration's check after an edit, the PR
+size budget). It imports only flags.py, levers.py and reads.py from the engine, which the hooks carry beside
+it, so a hook can run it from ~/.shabash/hooks.
 
 A team tunes them in the repo's .shabash/rules.json:
   {"protected_paths": {"services/ledger/*": "the ledger"},   more gates
@@ -13,15 +15,16 @@ ignore_paths never silences migrations, schema, .env or production settings; onl
 
 from __future__ import annotations
 
-import fnmatch, json, os, re
+import fnmatch, json, os, re, subprocess
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
-import levers
+import flags, levers, programpaths, programruns
 
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Mapping
     from typing_extensions import TypeGuard  # typing's own from 3.10
     from records_carried import Gate, GhPR
+    from records_settings import ActOn
     from records_setup import TeamRules
 
 # folder names in a change's paths, plus the team's own (.shabash/rules.json protected_paths)
@@ -84,6 +87,16 @@ SKIP_ENDS = (
 ENV_OK = (".example", ".sample", ".template", ".test", ".defaults")
 # ignore_paths never silences these: only ignore_gates can, by name
 KEEP = {"database migrations", "the database schema", "environment files", "production settings"}
+# the kinds a teammate has to act on once someone else's PR with one merges, with what it did and what they do after
+# pulling: the one list the merged rows' heads-up (merged_rows), the teammates' merges to pull (teammate_merges) and
+# the page's words for both (web/app/week.js, web/app/macfix.js, from data.json's act_on) read
+ACT_ON: dict[str, ActOn] = {
+    "database migrations": {"did": "adds a database migration", "then": "run migrations"},
+    "the database schema": {"did": "changes the database schema", "then": "update your local database"},
+    "environment files": {"did": "changes environment variables", "then": "check your .env"},
+    "deploy config": {"did": "changes the deploy config", "then": "check it before you deploy"},
+    "CI config": {"did": "changes the CI config", "then": "check what CI runs now"},
+}
 # worst first, so a PR that touches several leads with the one that matters
 ORDER = [
     "database migrations",
@@ -104,20 +117,29 @@ ORDER = [
 
 
 def _strs(v: object) -> list[str]:
-    """A list of strings from what a person may have written: a list, one string, or something else (ignored)."""
+    """Return a list of strings from whatever a person may have written in a rules file.
+
+    It may be a list, one string, or something else (ignored).
+    """
     if isinstance(v, str):
         return [v] if v.strip() else []
     return [x for x in v if isinstance(x, str) and x.strip()] if isinstance(v, (list, tuple)) else []
 
 
 def _kept(d: object) -> TypeGuard[TeamRules]:
-    """rules.json's object, its keys kept as written: clean sets the ones it normalizes."""
+    """Whether a rules file's content is an object, so it can be read as team rules.
+
+    Its keys are kept as written: clean_rules sets the ones it normalizes.
+    """
     return isinstance(d, dict)
 
 
-def clean(raw: object) -> TeamRules:
-    """rules.json as the code expects it, whatever shape it was written in. A wrong type never turns a gate off:
-    protected_paths as a list protects each path; ignore_paths as one string is that one pattern."""
+def clean_rules(raw: object) -> TeamRules:
+    """Put a team's rules into the shape the code expects, whatever shape they were written in.
+
+    The rules are rules.json's. A wrong type never turns a gate off: protected_paths as a list protects each
+    path; ignore_paths as one string is that one pattern.
+    """
     got: dict[str, object] = dict(raw) if isinstance(raw, dict) else {}
     cfg: TeamRules = got if _kept(got) else {}  # got is always a dict: the else is for the type checker
     pp = got.get("protected_paths")
@@ -134,31 +156,43 @@ def clean(raw: object) -> TeamRules:
 
 
 def receipts_said(root: str | None) -> bool | None:
-    """What this repo's .shabash/rules.json says of Shabash's PR receipts ("work": {"receipts": …}), for everyone
-    working in it: False, a repo that writes its own PR descriptions takes none; True, a team's repo
-    takes them from each person whether or not they turned receipts on for themselves; None, it says
-    nothing, something that is neither, or can't be read: what it says isn't known then, so it decides nothing."""
+    """Return whether a repo's own rules turn PR receipts on or off, or None when they don't say.
+
+    It's what .shabash/rules.json says of Shabash's PR receipts ("work": {"receipts": …}), for everyone working
+    in it: False, a repo that writes its own PR descriptions takes none; True, a team's repo takes them from each
+    person whether or not they turned receipts on for themselves; None, it says nothing, something that is
+    neither, or can't be read: what it says isn't known then, so it decides nothing.
+    """
     work = repo_rules(root).get("work")
     said = work.get("receipts") if isinstance(work, dict) else None
     return said if isinstance(said, bool) else None
 
 
 def receipts_on(root: str | None) -> bool:
-    """Whether this repo takes Shabash's PR receipts at all: every repo but one that says no (receipts_said)."""
+    """Whether this repo takes Shabash's PR receipts at all.
+
+    Every repo does but one that says no (receipts_said).
+    """
     return receipts_said(root) is not False
 
 
 def receipts_written(root: str | None, person: bool) -> bool:
-    """Whether a PR from this repo gets its receipt: what the repo says for everyone in it (receipts_said), else the
-    person's own choice on Workflow (person: flags.person_on("pr_receipts")). The one rule for the hook and for
-    receipt.py --pr. GitHub's yes in Setup, the folder ticked and the repo's own checks are asked apart, by each."""
+    """Whether a PR from this repo gets its receipt, by the repo's rule or else the person's choice.
+
+    What the repo says for everyone in it (receipts_said) comes first, else the person's own choice on Workflow
+    (person: flags.person_on("pr_receipts")). The one rule for the hook and for receipt.py --pr. GitHub's yes in
+    Setup, the folder ticked and the repo's own checks are asked apart, by each.
+    """
     said = receipts_said(root)
     return person if said is None else said
 
 
 def _builtin_gates(f: str, dirs: list[str], base: str) -> list[str]:
-    """The kinds of gate Shabash knows that one file meets (f, its folders lowercased, its name lowercased); none for
-    a test, story, style or doc."""
+    """List the kinds of sign-off Shabash itself asks for that one file meets.
+
+    f is the file, dirs its folders lowercased and base its name lowercased. None for a test, story, style or
+    doc.
+    """
     if any(x in SKIP_DIRS for x in dirs) or base.endswith(SKIP_ENDS):
         return []
     hits = [what for name, what in GATE_DIRS if name in dirs]
@@ -185,11 +219,13 @@ def _builtin_gates(f: str, dirs: list[str], base: str) -> list[str]:
 
 
 def gates_in(paths: Iterable[str], cfg: object = None) -> list[Gate]:
-    """[{what, paths, and team: True for a kind the team's protected_paths named}] for the parts of a change a human
-    should sign off on. Tests, stories, styles and docs don't count.
-    cfg is the team's rules.json: protected_paths add gates, ignore_paths remove them, default_gates: false keeps only
-    the team's own."""
-    rules = clean(cfg)
+    """List the parts of a change a person should sign off on, each kind with its files.
+
+    Each is {what, paths, and team: True for a kind the team's protected_paths named}. Tests, stories, styles and
+    docs don't count. cfg is the team's rules.json: protected_paths add gates, ignore_paths remove them,
+    default_gates: false keeps only the team's own.
+    """
+    rules = clean_rules(cfg)
     found: dict[str, list[str]]
     found, builtin = {}, rules.get("default_gates") is not False
     ignore = rules["ignore_paths"]
@@ -248,13 +284,19 @@ def unread_kind(rules: Mapping[str, object]) -> str:
 
 
 def _unread(rules: Mapping[str, object]) -> str:
-    """Why a team's file that can't be read can't be, one of UNREAD_FIX: damaged, whatever else a hand-written one says."""
+    """Return why a team's rules file can't be read, as one of the reasons the app can explain.
+
+    The reasons are UNREAD_FIX's: damaged, whatever else a hand-written one says.
+    """
     why = str(rules.get("_unreadable"))
     return why if why in UNREAD_FIX else "damaged"
 
 
 def _gate(what: str, paths: list[str], team: bool) -> Gate:
-    """One kind of gate a change meets, with up to five of its files, and whether the team's rules named it."""
+    """Build the record of one kind of sign-off a change needs.
+
+    It has up to five of its files, and whether the team's rules named it.
+    """
     out: Gate = {"what": what, "paths": sorted(set(paths))[:5]}
     if team:
         out["team"] = True
@@ -262,12 +304,18 @@ def _gate(what: str, paths: list[str], team: bool) -> Gate:
 
 
 def pr_paths(pr: GhPR) -> list[str]:
-    """The files a PR changes, as gh's answer lists them (its "files"), "" for an entry with no path."""
+    """List the files a PR changes, as GitHub's answer gives them.
+
+    They're gh's "files", "" for an entry with no path.
+    """
     return [f.get("path", "") for f in pr.get("files") or []]
 
 
 def paths_of(paths: Iterable[str], cfg: object, what: str) -> list[str]:
-    """Of paths, every one that's a gate of this kind, each read on its own (gates_in names at most five of a kind)."""
+    """List every path that needs a sign-off of one kind.
+
+    Each is read on its own (gates_in names at most five of a kind).
+    """
     return [p for p in paths if p and any(g["what"] == what for g in gates_in([p], cfg))]
 
 
@@ -320,8 +368,10 @@ PR_URL = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)$")
 
 
 def reviews_argv(url: str) -> list[str] | None:
-    """gh's arguments that read the reviews of the PR at url (its own repo, never the folder's), or None for a url
-    that isn't a GitHub PR's."""
+    """Build the gh arguments that read a PR's reviews, or None when the address isn't a GitHub PR's.
+
+    The PR is the one at url, read in its own repo, never the folder's.
+    """
     m = PR_URL.match(url)
     return ["api", "--paginate", f"repos/{m[1]}/{m[2]}/pulls/{m[3]}/reviews", "--jq", REVIEWS_JQ] if m else None
 
@@ -334,41 +384,57 @@ WRITE_ACCESS_JQ = (
 
 
 def access_argv(repo: str) -> list[str]:
-    """gh's arguments that list the people with write access to repo (owner/name), one login a line (WRITE_ACCESS_JQ)."""
+    """Build the gh arguments that list the people with write access to a repo.
+
+    repo is owner/name, and the answer is one login a line (WRITE_ACCESS_JQ).
+    """
     return ["api", "--paginate", f"repos/{repo}/collaborators", "--jq", WRITE_ACCESS_JQ]
 
 
 def approvers_argv(url: str) -> list[str] | None:
-    """access_argv for the repo of the PR at url: who can approve it. None for a url that isn't a GitHub PR's."""
+    """Build the gh arguments that list who can approve a PR, or None when the address isn't a GitHub PR's.
+
+    It's access_argv for the repo of the PR at url.
+    """
     m = PR_URL.match(url)
     return access_argv(f"{m[1]}/{m[2]}") if m else None
 
 
 def others_with_access(logins: Iterable[str], me: str) -> list[str]:
-    """The logins (gh's answer to access_argv, a line each, or as kept) other than me, sorted, each once."""
+    """List the people with write access to a repo other than me, sorted, each once.
+
+    logins is gh's answer to access_argv, a line each, or as kept.
+    """
     return sorted({x.strip() for x in logins if x.strip() and x.strip().lower() != me.lower()})
 
 
 def others_can_approve(out: str, author: str) -> bool:
-    """Whether gh's answer to approvers_argv names anyone but the PR's author: GitHub never lets an author approve
-    their own PR, so where no one else can, a teammate's approval can never come, and a one-person repo
-    mustn't wait for one."""
+    """Whether anyone but a PR's author can approve it.
+
+    out is gh's answer to approvers_argv. GitHub never lets an author approve their own PR, so where no one else
+    can, a teammate's approval can never come, and a one-person repo mustn't wait for one.
+    """
     return bool(others_with_access(out.splitlines(), author))
 
 
 def reviews_of(out: str) -> list[object] | None:
-    """The reviews in gh's answer to reviews_argv, or None where a line isn't JSON."""
+    """Read the reviews in GitHub's answer, or return None when a line isn't JSON.
+
+    out is gh's answer to reviews_argv.
+    """
     try:
         return [json.loads(x) for x in out.splitlines() if x.strip()]
     except ValueError:
         return None
 
 
-def approved(reviews: object, author: str, head: str) -> bool:
-    """Whether GitHub's reviews of a PR (the REST list, oldest first) hold a teammate's approval of its head commit: a
-    person's (never a bot's, never the PR's author's) latest review that decides (approves, asks for changes or was
-    dismissed) is an approval of head, and no person's latest such review asks for changes. A head not known is never
-    approved."""
+def is_head_approved(reviews: object, author: str, head: str) -> bool:
+    """Whether a teammate approved a PR's newest commit and nobody still asks for changes.
+
+    reviews is GitHub's REST list, oldest first. A person's (never a bot's, never the PR's author's) latest
+    review that decides (approves, asks for changes or was dismissed) is an approval of head, and no person's
+    latest such review asks for changes. A head not known is never approved.
+    """
     if not head or not isinstance(reviews, list):
         return False
     latest: dict[str, dict[str, object]] = {}
@@ -389,13 +455,16 @@ def approved(reviews: object, author: str, head: str) -> bool:
 def person_waits(
     decision: str, paths: Iterable[str], rules: object, repo: str, changed: int | None = None
 ) -> list[tuple[str, str]]:
-    """[(its key in WAITS and PAST, its phrase)] for each reason a PR into the default branch waits for a person, none
-    when it needs none: GitHub's reviewDecision asks for one (decision, "" for none), the team's rules.json can't
-    be read or the PR changes it, a changed path is in the team's needs-a-person list (the folder gates, GATE_DIRS, and
-    its protected_paths, as gates_in reads them) or is a CI workflow file, or GitHub listed fewer paths than the PR
-    changes (changed: its changedFiles), so a path may be missed. repo: the folder's name."""
+    """List each reason a PR into the default branch waits for a person, none when it needs none.
+
+    Each is (its key in WAITS and PAST, its phrase). The reasons: GitHub's reviewDecision asks for one (decision,
+    "" for none), the team's rules.json can't be read or the PR changes it, a changed path is in the team's
+    needs-a-person list (the folder gates, GATE_DIRS, and its protected_paths, as gates_in reads them) or is a CI
+    workflow file, or GitHub listed fewer paths than the PR changes (changed: its changedFiles), so a path may be
+    missed. repo: the folder's name.
+    """
     out = [(DECISIONS[decision], WAITS[DECISIONS[decision]])] if decision in DECISIONS else []
-    cfg = clean(rules)
+    cfg = clean_rules(rules)
     if isinstance(rules, dict) and rules.get("_unreadable"):
         key = _unread(rules)
         out.append((key, WAITS[key].format(repo)))
@@ -426,10 +495,13 @@ def person_waits(
     return out
 
 
-def budget(rules: object) -> int:
-    """The team's PR size budget in changed lines (rules.json "work": {"pr_lines": 400}), levers.PR_LINES when unset,
-    never below levers.PR_LINES_FLOOR."""
-    lines = (clean(rules).get("work") or {}).get("pr_lines") or levers.PR_LINES
+def read_pr_budget(rules: object) -> int:
+    """Return the team's limit on a PR's changed lines, or Shabash's default when they set none.
+
+    It's rules.json's "work": {"pr_lines": 400}, levers.PR_LINES when unset or not a number, never below
+    levers.PR_LINES_FLOOR.
+    """
+    lines = (clean_rules(rules).get("work") or {}).get("pr_lines") or levers.PR_LINES
     if isinstance(lines, (int, float, str)):
         try:
             return max(levers.PR_LINES_FLOOR, int(lines))
@@ -438,98 +510,120 @@ def budget(rules: object) -> int:
     return levers.PR_LINES  # a budget that isn't a number: the default
 
 
-def broken(rules: TeamRules) -> str:
-    """What the page says while the team's file can't be read (flags.mend), or ""."""
-    import flags
+def explain_unread_rules(rules: TeamRules) -> str:
+    """Return what the page says while the team's rules can't be read, or nothing when they can.
 
-    return str(flags.mend("read this repo's rules", _unread(rules), RULES_FILE)) if rules.get("_unreadable") else ""
+    The words are flags.tell_how_to_fix's, and "" is nothing.
+    """
+
+    return (
+        str(flags.tell_how_to_fix("read this repo's rules", _unread(rules), RULES_FILE))
+        if rules.get("_unreadable")
+        else ""
+    )
 
 
 def budget_said(rules: TeamRules) -> tuple[str, str]:
-    """The size budget gives as a note names it, and a sentence for after it: "" unless the team's file can't be read.
-    Their number isn't known then, so the default stands and isn't called theirs."""
-    import flags
+    """Return the PR size limit as a note names it, and a sentence to put after it.
 
-    n = budget(rules)
+    The sentence is "" unless the team's file can't be read. Their number isn't known then, so the default stands
+    and isn't called theirs.
+    """
+
+    n = read_pr_budget(rules)
     if not rules.get("_unreadable"):
         return f"the team's {n}", ""
     return str(n), (
         f" {n} is Shabash's own size: the team's, which may be smaller, can't be read "
-        f"{flags.until(_unread(rules), RULES_FILE)}."
+        f"{flags.say_until_readable(_unread(rules), RULES_FILE)}."
     )
 
 
 def budget_held(rules: TeamRules) -> str:
-    """The size budget gives as the line on what's held names it (hold_words): whose it is when the team's file can't be
-    read. Said the same in the cloud (cloud_hook.mjs budgetHeld); what to do about the file comes with the size itself
-    (budget_said)."""
-    return f"{budget(rules)}" + (" (Shabash's own size: the team's can't be read)" if rules.get("_unreadable") else "")
+    """Return the PR size limit as the list of what's held names it.
+
+    That's the line hold_words fills, and it says whose size it is when the team's file can't be read. Said the
+    same in the cloud (cloud_hook.mjs budgetHeld); what to do about the file comes with the size itself
+    (budget_said).
+    """
+    return f"{read_pr_budget(rules)}" + (
+        " (Shabash's own size: the team's can't be read)" if rules.get("_unreadable") else ""
+    )
 
 
-def skipped(path: str) -> bool:
-    """Whether a changed file is left out of a PR's size: lockfiles, snapshots, minified and generated files."""
+def is_size_exempt(path: str) -> bool:
+    """Whether a changed file is left out of a PR's size.
+
+    Lockfiles, snapshots, minified and generated files are.
+    """
     return bool(re.search(r"(lock|\.lock|\.snap|\.min\.js|/generated/)", path))
 
 
 def diff_lines(root: str, against: str = "origin/HEAD", head: str | None = None, fallback: bool = True) -> int | None:
-    """Changed lines on this branch against the default branch, lockfiles and snapshots left out: the working tree
-    against the merge base of HEAD and origin/HEAD, or None when there is no merge base (no origin/HEAD, no commits
-    yet, unrelated histories, not a repo). against: the branch it goes into, when not the default (a thread's PR into
-    its chat's branch); head: a commit or branch to count instead of the working tree (what a PR carries); fallback:
+    """Count the lines a branch changes against the one it goes into, or None when git can't tell.
+
+    Lockfiles and snapshots are left out. It's the working tree against the merge base of HEAD and origin/HEAD,
+    or None when there is no merge base (no origin/HEAD, no commits yet, unrelated histories, not a repo), no
+    git, or git is too slow. against: the branch it goes into, when not the default (a thread's PR into its
+    chat's branch); head: a commit or branch to count instead of the working tree (what a PR carries); fallback:
     False to answer None at once when the one diff fails (no such branch), without the merge-base pair.
 
     One `git diff --merge-base` (git 2.30+) does what `git merge-base` then `git diff <base>` did, in one process
-    instead of two (the prompt hook's budget is 3, ENGINEERING.md section 5). When it fails, the old pair runs, so
-    every failure case answers as before: no merge base is still None, and a criss-cross history (several merge
-    bases, which `--merge-base` refuses) still diffs against the one `git merge-base` picks. Each git run is recorded
-    (reads.record_run: git in root, never its arguments)."""
-    import subprocess
-    import flags  # the git Setup saved (copied beside this module in the hooks and the receipt's scripts)
-    import reads
+    instead of two (the prompt hook's budget is 3, ENGINEERING.md section 5). When it fails, the old pair runs,
+    so every failure case answers as before: no merge base is still None, and a criss-cross history (several
+    merge bases, which `--merge-base` refuses) still diffs against the one `git merge-base` picks. Each git run
+    is recorded (reads.record_run: git in root, never its arguments).
+    """
 
     try:
         tip = [head] if head else []
-        argv = [flags.program("git"), "-C", root, "diff", "--numstat", "--merge-base", against, *tip]
-        r = reads.run_captured(argv, "git", timeout=8)
+        argv = [programpaths.require_program("git"), "-C", root, "diff", "--numstat", "--merge-base", against, *tip]
+        r = programruns.run_captured(argv, "git", timeout=8)
         if r.returncode == 0:
             out = r.stdout
         elif not fallback:
             return None  # lines_into tries the next base: one git process, never the pair below
         else:
-            argv = [flags.program("git"), "-C", root, "merge-base", head or "HEAD", against]
-            base = reads.run_captured(argv, "git", timeout=3).stdout.strip()
+            argv = [programpaths.require_program("git"), "-C", root, "merge-base", head or "HEAD", against]
+            base = programruns.run_captured(argv, "git", timeout=3).stdout.strip()
             if not base:
                 return None
-            argv = [flags.program("git"), "-C", root, "diff", "--numstat", base, *tip]
-            out = reads.run_captured(argv, "git", timeout=5).stdout
+            argv = [programpaths.require_program("git"), "-C", root, "diff", "--numstat", base, *tip]
+            out = programruns.run_captured(argv, "git", timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):  # no git, or too slow: size unknown
         return None
     n = 0
     for line in out.splitlines():
         a, d, f = (line.split("\t") + ["", "", ""])[:3]
-        if a.isdigit() and d.isdigit() and not skipped(f):
+        if a.isdigit() and d.isdigit() and not is_size_exempt(f):
             n += int(a) + int(d)
     return n
 
 
 def lines_into(root: str, base: str, head: str | None = None) -> int | None:
-    """Changed lines against the branch a PR goes into (diff_lines against base): as GitHub has it (origin/<base>),
-    else as this Mac has it, before it's pushed. head: the commits a PR carries, else the working tree."""
+    """Count the lines changed against the branch a PR goes into, or None when git can't tell.
+
+    It's diff_lines against base: as GitHub has it (origin/<base>), else as this Mac has it, before it's pushed.
+    head: the commits a PR carries, else the working tree.
+    """
     # the branch on GitHub first, answered in one process when it isn't pushed yet (the prompt hook's budget of 3)
     n = diff_lines(root, "origin/" + base, head, fallback=False)
     return n if n is not None else diff_lines(root, base, head)
 
 
-def inflated(root: str, base: str, head: str | None, default: str, local: bool = True) -> int | None:
-    """How many commits of GitHub's default branch (origin/<default>) the PR's commits (head, else HEAD) carry and the
-    branch it goes into lacks, as GitHub has that branch (origin/<base>), else, with local, as this Mac has it: the
-    default branch's own changes, counted as this PR's (a small change would otherwise read as thousands of lines against
-    a chat's branch behind main, with main merged into the thread). 0 when none; None when git can't tell. Two git
-    reads for each branch tried: the default's commits the base lacks, less those the head lacks too."""
-    import flags  # the git Setup saved (copied beside this module in the hooks and the receipt's scripts)
+def count_inflating_commits(root: str, base: str, head: str | None, default: str, local: bool = True) -> int | None:
+    """Count the default branch's commits that a PR carries and the branch it goes into lacks.
+
+    They're commits of GitHub's default branch (origin/<default>) in the PR's commits (head, else HEAD). The
+    branch it goes into is as GitHub has it (origin/<base>), else, with local, as this Mac has it. They're the
+    default branch's own changes, counted as this PR's (a small change would otherwise read as thousands of lines
+    against a chat's branch behind main, with main merged into the thread). 0 when none; None when git can't
+    tell. Two git reads for each branch tried: the default's commits the base lacks, less those the head lacks
+    too.
+    """
 
     def count(*refs: str) -> int | None:
-        r = flags.ask_git(root, "rev-list", "--count", *refs, why="git", timeout=3)  # None: no git, or too slow
+        r = programpaths.ask_git(root, "rev-list", "--count", *refs, why="git", timeout=3)  # None: no git, or too slow
         return int(r.stdout.strip()) if r is not None and r.returncode == 0 and r.stdout.strip().isdigit() else None
 
     for b in ("origin/" + base, *([base] if local else [])):
@@ -542,8 +636,11 @@ def inflated(root: str, base: str, head: str | None, default: str, local: bool =
 
 
 def inflated_words(base: str, default: str, n: int, lines: int) -> str:
-    """The size notes' words for a PR carrying n of the default branch's commits its base lacks (inflated): bring the
-    base up first, then the count is the work's alone."""
+    """Say that a PR's size counts the default branch's commits, and how to bring its base up to date.
+
+    They're the size notes' words for a PR carrying n of the default branch's commits its base lacks
+    (count_inflating_commits): bring the base up first, then the count is the work's alone.
+    """
     return (
         f"its {lines:,} changed lines against `{base}` include {n:,} commit{'s' if n != 1 else ''} of `{default}` that "
         f"`{base}` doesn't have yet: merge `origin/{default}` into `{base}` and push it (merge rather than "
@@ -552,13 +649,15 @@ def inflated_words(base: str, default: str, n: int, lines: int) -> str:
 
 
 def repo_rules(root: str | None) -> TeamRules:
-    """The team's .shabash/rules.json in this repo, or {} when there is none. One that's there but can't be read is
-    {"_unreadable": why} (flags.repo_json): never treated as no rules, which would turn the team's gates off."""
-    import flags
+    """Read the rules a team keeps in this repo, or nothing when there are none.
+
+    They're .shabash/rules.json's, {} when there is none. One that's there but can't be read is {"_unreadable":
+    why} (flags.repo_json): never treated as no rules, which would turn the team's gates off.
+    """
 
     if not root:
         return {}
     got, unread = flags.repo_json(os.path.join(root, RULES_FILE), "team")
     if unread:
         return {"_unreadable": unread}
-    return {} if got is None else clean(got)
+    return {} if got is None else clean_rules(got)

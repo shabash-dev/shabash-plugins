@@ -1,12 +1,15 @@
-"""A commit that adds a known shortcut waits (E53, E54; P1), where the person added its block.
+"""Hold a commit that adds a known shortcut, where the person added that block.
 
-That is the no-shortcuts block for the repo (blocks.py; none until added). Read from the same lines the key
-check reads (keygate.added: one read of what the commit adds, on this Mac, nothing kept or sent), and only those: code
-already in the repo and lines the commit moves never count, so a repo is held only to not getting worse, and an
-untyped one is never asked for types (shortcut_lines.py says which kinds, by each file's language).
+The standards are E53 and E54, at P1. The block is no-shortcuts, for the repo (blocks.py; none until added).
+
+Read from the same lines the key check reads (keygate.added: one read of what the commit adds, on this Mac, nothing
+kept or sent), and only those: code already in the repo and lines the commit moves never count, so a repo is held only
+to not getting worse, and an untyped one is never asked for types (shortcut_lines.py says which kinds, by each file's
+language).
 
 The way past, as for every P1 hold: the agent writes why. A line `Kept: <file>:<line> <why>` in the commit's message
-lets that one line through, where history and the PR's reviewer see it; a comment in the code never does."""
+lets that one line through, where history and the PR's reviewer see it; a comment in the code never does.
+"""
 
 from __future__ import annotations
 
@@ -21,14 +24,20 @@ KEPT = re.compile(r"(?:^|[\s=])Kept:\s*(\S+?):(\d+)\s+\S")  # `Kept: app/gh.py:1
 
 
 def kept(words: list[str]) -> set[tuple[str, int]]:
-    """Each (file, line) the commit's message keeps, with its reason, from the command's words: its -m and --message=
-    values. A message in a file (-F) isn't read, so the refusal says to put the line in -m."""
+    """List each line the commit's message says to keep as it is, with a reason given.
+
+    Each is (file, line), from the command's words: its -m and --message= values.
+
+    A message in a file (-F) isn't read, so the refusal says to put the line in -m.
+    """
     return {(m.group(1), int(m.group(2))) for m in KEPT.finditer(" ".join(words))}
 
 
 def held(yes: Yes, got: tuple[list[str], str]) -> Said | None:
-    """The refusal of a commit whose added lines take a known shortcut the message doesn't keep, or None. got: the
-    command's words and the lines it adds (keygate.added)."""
+    """Return the refusal of a commit that adds a known shortcut its message doesn't keep, or None.
+
+    got: the command's words and the lines it adds (keygate.added).
+    """
     import shortcut_lines
 
     words, diff = got

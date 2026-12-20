@@ -10,20 +10,41 @@ MIME = "text/html;profile=mcp-app"
 VIEWS = ["Work", "Git", "PRs", "Recap", "Connections"]
 RESOURCE = {"uri": URI, "name": "Shabash", "mimeType": MIME}
 HELP = [
-    ("Shabash for Mac", "Track work across repos and see which sessions need input. Free for individuals. https://shaba.sh/"),
-    ("Codex Cloud", "In Shabash for Mac, open Settings → Connections. Turn on Codex Cloud and select a folder for each environment. Turn it off to forget those task details."),
-    ("Workflow", "For local reminders, enable shabash-workflow only if Mac hooks are off. It receives prompt and tool events in memory. Disable it in Plugins and start a fresh session to stop."),
+    (
+        "Shabash for Mac",
+        "Track work across repos and see which sessions need input. Free for individuals. https://shaba.sh/",
+    ),
+    (
+        "Codex Cloud",
+        "In Shabash for Mac, open Settings → Connections. Turn on Codex Cloud and select a folder for each environment. Turn it off to forget those task details.",
+    ),
+    (
+        "Workflow",
+        "For local reminders, enable shabash-workflow only if Mac hooks are off. It receives prompt and tool events in memory. Disable it in Plugins and start a fresh session to stop.",
+    ),
     ("Repo access", "Each check is optional and expires after one report. Choose Session only to skip Git and GitHub."),
 ]
 TEXT = {"type": "string", "minLength": 1}
 FIELDS = {"title": TEXT, "evidence": TEXT, "status": TEXT}
-ROW = {"type": "object", "properties": {**FIELDS, "view": {"enum": VIEWS[:4], "type": "string"}},
-       "required": [*FIELDS, "view"], "additionalProperties": False}
-SCHEMA = {"type": "object", "properties": {"scope": TEXT, "view": {"type": "string", "enum": VIEWS},
-          "rows": {"type": "array", "items": ROW}}, "required": ["scope", "view", "rows"], "additionalProperties": False}
-TOOL = {"name": "show_board", "description": "Show session evidence. Use Verified, Missing or Unverified for Work. Include scope and unavailable sources.",
-        "inputSchema": SCHEMA, "annotations": {"readOnlyHint": True, "openWorldHint": False},
-        "_meta": {"ui": {"resourceUri": URI}, "openai/outputTemplate": URI}}
+ROW = {
+    "type": "object",
+    "properties": {**FIELDS, "view": {"enum": VIEWS[:4], "type": "string"}},
+    "required": [*FIELDS, "view"],
+    "additionalProperties": False,
+}
+SCHEMA = {
+    "type": "object",
+    "properties": {"scope": TEXT, "view": {"type": "string", "enum": VIEWS}, "rows": {"type": "array", "items": ROW}},
+    "required": ["scope", "view", "rows"],
+    "additionalProperties": False,
+}
+TOOL = {
+    "name": "show_board",
+    "description": "Show session evidence. Use Verified, Missing or Unverified for Work. Include scope and unavailable sources.",
+    "inputSchema": SCHEMA,
+    "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    "_meta": {"ui": {"resourceUri": URI}, "openai/outputTemplate": URI},
+}
 
 
 def report(data: dict[str, Any]) -> dict[str, Any]:
@@ -51,8 +72,10 @@ def report(data: dict[str, Any]) -> dict[str, Any]:
             lines.extend(f"- {r['title']} {r['status']} — {r['evidence']}" for r in group)
     if not rows and data["view"] != "Connections":
         lines.append("No results in this report.")
-    return {"content": [{"type": "text", "text": "\n".join(lines)}],
-            "structuredContent": {"scope": scope, "view": data["view"], "rows": clean}}
+    return {
+        "content": [{"type": "text", "text": "\n".join(lines)}],
+        "structuredContent": {"scope": scope, "view": data["view"], "rows": clean},
+    }
 
 
 def respond(req: dict[str, Any]) -> dict[str, Any]:
@@ -64,8 +87,13 @@ def respond(req: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any]
     if method == "initialize":
         version = params.get("protocolVersion")
-        result = {"protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2025-11-25",
-                  "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "shabash-board", "version": "0.4.1"}}
+        result = {
+            "protocolVersion": version
+            if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+            else "2025-11-25",
+            "capabilities": {"tools": {}, "resources": {}},
+            "serverInfo": {"name": "shabash-board", "version": "0.4.2"},
+        }
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -83,8 +111,13 @@ def respond(req: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             result = {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
     else:
-        return {**msg, "error": {"code": -32602 if method in ("tools/call", "resources/read") else -32601,
-                                 "message": "Unknown method, tool or resource."}}
+        return {
+            **msg,
+            "error": {
+                "code": -32602 if method in ("tools/call", "resources/read") else -32601,
+                "message": "Unknown method, tool or resource.",
+            },
+        }
     return {**msg, "result": result}
 
 
@@ -93,7 +126,10 @@ if __name__ == "__main__":
         try:
             request = json.loads(line)
         except json.JSONDecodeError:
-            print(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON"}}), flush=True)
+            print(
+                json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON"}}),
+                flush=True,
+            )
             continue
         if isinstance(request, dict) and "id" in request and "method" in request:
             print(json.dumps(respond(request)), flush=True)

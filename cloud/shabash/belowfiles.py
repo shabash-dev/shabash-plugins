@@ -96,7 +96,7 @@ def read_below(
     if not names_below(top, p):
         raise PermissionError(f"not inside {top}: {p}")  # as folder_fd_below says it, before anything at p is looked at
     try:
-        now: os.stat_result | None = own.lstat(p)
+        now: os.stat_result | None = own.read_link_stat(p)
     except FileNotFoundError:
         _READ.pop(key, None)
         raise  # nothing there: the safe way would find nothing too, after walking every folder to it
@@ -242,7 +242,7 @@ def stat_below(top: str, p: str) -> os.stat_result | None:
     except OSError:
         return None  # not below top, or a folder on the way is missing or a link
     try:
-        return own.stat(name, dir_fd=d, follow_symlinks=False)  # by the folder's fd
+        return own.read_stat(name, dir_fd=d, follow_symlinks=False)  # by the folder's fd
     except OSError:
         return None  # not there
     finally:

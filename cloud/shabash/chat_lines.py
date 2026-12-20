@@ -42,7 +42,7 @@ def after(lead: str, line: str) -> Card:
 
 
 # Holds: a step Shabash refused, said as what was held (here, and in the cloud hook, cloud/cloud_hook.mjs, held equal
-# by tests/test_cloud_hook.py)
+# by tests/test_cloud_sends.py)
 # a step made around gh, which any merge block turns on (mergeroutes)
 HELD_ROUTE = Card("Held a merge made around gh pr merge", place="step:merge")
 HELD_OPENED = Card("Held a PR opened around gh pr create", place="step:merge")  # a PR opened through the API
@@ -97,8 +97,8 @@ MERGE_ALLOWED = "Merge allowed: "  # then what it passed, joined by " · "
 
 # Tasks: one named, filed, parked or closed, and its branch
 STARTED = "Started a task: {task}"
-FILED = "Filed for later: {task}"
-PARKED = "Parked {task} under Not started"
+FILED = "Added to Backlog: {task}"
+PARKED = "Moved {task} to Backlog"
 CLOSING = "Closing {task} when this turn ends"
 BRANCH_YOURS = "Named branch {name}, for you to make"
 BRANCH_OFF = "Named branch {name}, off {chat}"

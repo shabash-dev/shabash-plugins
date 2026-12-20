@@ -1,9 +1,12 @@
-"""GitHub Copilot CLI, as Shabash knows it: its folder, its hooks and settings, its program, how its commands are
-typed, the files of its own in a repo, and what its hooks can and can't do.
+"""What Shabash knows about GitHub Copilot CLI, kept as plain data.
 
-Plain data for agents.Profile (its fields documented there), made into a profile by agents.py, like every agent_*.py:
-it imports only agent_shared's pieces (Claude Code's event names, tool matchers and fields, and a hooks file of its
-own in Claude's shapes), and plugin/hooks/ holds a copy the hooks read (mac/build.sh).
+It holds its folder, its hooks and settings, its program, how its commands are typed, the files of its
+own in a repo, and what its hooks can and can't do.
+
+The data is for agents.Profile (its fields documented there), made into a profile by agents.py, like
+every agent_*.py: it imports only agent_shared's pieces (Claude Code's event names, tool matchers and
+fields, and a hooks file of its own in Claude's shapes), and plugin/hooks/ holds a copy the hooks read
+(mac/build.sh).
 """
 
 from __future__ import annotations

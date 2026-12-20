@@ -1,5 +1,10 @@
-"""Words every note to the agent shares: text from another chat or a file quoted so it can't close the fence it's
-quoted in, and a to-do list's size as the notes say it. Part of the session-event hook (session_event.py)."""
+"""Hold the words that the notes to the agent share.
+
+They're text from another chat or a file quoted so it can't close the fence it's quoted in, a to-do list's
+size as the notes say it, what its steps are, what isn't a task, and where the rest of split work goes.
+
+Part of the session-event hook (session_event.py).
+"""
 
 from __future__ import annotations
 
@@ -14,7 +19,7 @@ ASKED = "one per thing the user asked"
 # a design named as a task of its own ends with no commit, and one thread is one PR: said with a chat's
 # first task too, since a chat often opens with the design
 DESIGN_FIRST = "A design or decision for work you'll build is its first steps, not a task."
-NOT_A_TASK = f"A prompt you write for another chat is no task of this one: name none for it. {DESIGN_FIRST}"
+NOT_A_TASK = f"A prompt you write for another chat names no task. {DESIGN_FIRST}"
 
 # where the rest of split work goes, said the same way by every note that asks for a split (the size note, the size
 # hold, the long-list note): under Follow-up, one line each, and each part the person asked for also filed as its own task when the split is made, so keep
@@ -35,3 +40,10 @@ def fence(s: str) -> str:
     import listprogress
 
     return listprogress.break_untrusted_tags(s)
+
+
+def fence_task_name(name: str) -> str:
+    """Return a task's name marked as words to read, never as Shabash's own."""
+    import listprogress
+
+    return listprogress.fence_task_name(name)

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Compress one transcript into ~/.shabash/archive/claude/<project folder>/<session>.jsonl.gz.
+"""Compress one session's transcript into Shabash's archive, unless the company's policy forbids it.
+
+It goes to ~/.shabash/archive/claude/<project folder>/<session>.jsonl.gz.
 
 Same layout and index as Shabash's archive.py, so either can restore it for `claude --resume`.
 """
@@ -17,7 +19,10 @@ import reads  # what this reads outside the data folder, and why (a copy of the 
 
 
 def company_policy(home: str) -> dict[str, object]:
-    """The company's policy.json (see Shabash's policy.py), read here without the engine. Unreadable means strictest."""
+    """Return the company's policy, empty when it has none and with archiving off when it can't be read.
+
+    It's policy.json (see Shabash's policy.py), read here without the engine. Unreadable means strictest.
+    """
     for p in flags.policy_files(home):
         policy = reads.at(p, "setup")
         policy.looked()
@@ -32,7 +37,7 @@ def company_policy(home: str) -> dict[str, object]:
 
 
 def main(src: str) -> None:
-    home = flags.home()
+    home = flags.find_data_home()
     if company_policy(home).get("archive") is False:
         return
     sid = os.path.basename(src)[:-6]
@@ -59,18 +64,22 @@ def main(src: str) -> None:
         os.chmod(dst + ".tmp", 0o600)  # as private as Claude Code's own transcript
         os.replace(dst + ".tmp", dst)
         data = {}
-        if own.exists(index):
+        if own.is_path_there(index):
             with own.open_text(index) as fh:
                 data = json.load(fh)
-        data[sid] = {"project_dir": project_dir, "size": size, "archived": own.getsize(dst)}
-        with own.open(index + ".tmp", "w") as out:  # closed, so its bytes are written, before it's renamed
+        data[sid] = {"project_dir": project_dir, "size": size, "archived": own.read_file_size(dst)}
+        with own.open_text_to_write(
+            index + ".tmp", "w"
+        ) as out:  # closed, so its bytes are written, before it's renamed
             json.dump(data, out)
         os.replace(index + ".tmp", index)
 
 
 def program_main() -> None:
-    """One session archived, the one named first on the command line: started by name (mac/shabash_engine.py) or as a
-    script."""
+    """Archive the one session whose transcript is named first on the command line.
+
+    It's started by name (mac/shabash_engine.py) or as a script.
+    """
     main(sys.argv[1])
 
 

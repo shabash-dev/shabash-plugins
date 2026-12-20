@@ -4,20 +4,20 @@ A typed thread's checklist, spec and plan, written from its record (docs/THREAD-
 record, the three files a copy of it for people and agents to read. listread.read_file gives a reader the list from
 the record (listread.from_record), never from this file's words; the list's steps are the ones it draws from.
 
-render gives the three texts from a Record (threadrecord.fold), whole each time and in the lines listread.py reads
-for any list: an ask is a step that ends with its spec id (ask R2 is S2 and plan part P2), ticked when it's done or
-closed and by nothing else; a question a `You:` step; a check a `Test:` line under the spec's `## Testing`, tried
-only while its result is newer than its ask's last commit. The plan holds no box, so only the list's ticks say what's
-left.
+render_files gives the three texts from a Record (threadrecord.fold_events), whole each time and in the lines
+listread.py reads for any list: an ask is a step that ends with its spec id (ask R2 is S2 and plan part P2), ticked when
+it's done or closed and by nothing else; a question a `You:` step; a check a `Test:` line under the spec's `## Testing`,
+tried only while its result is newer than its ask's last commit. The plan holds no box, so only the list's ticks say
+what's left.
 
-write puts them where the thread's list is (the index, by the thread's ID), each replaced only when its text differs.
-An old thread's files are never written. A write that fails is said in errors.log and leaves the file as it was; the
-next event writes it again.
+write_files puts them where the thread's list is (the index, by the thread's ID), each replaced only when its text
+differs. An old thread's files are never written. A write that fails is said in errors.log and leaves the file as it
+was; the next event writes it again.
 
 The Work tab's views of the same record are threadview's; the thread's PR description is threadpr's.
 
-Every other writer of a list asks thread_of first: for a typed thread it writes a line of the log and then write,
-never the file (sized, for Shabash's own two header lines; srv_job, for the person's presses).
+Every other writer of a list asks thread_of first: for a typed thread it writes a line of the log and then
+write_files, never the file (save_head_change, for Shabash's own two header lines; srv_job, for the person's presses).
 
 Imports only what the hooks carry, so they carry a copy of this too (plugin/hooks/threadfiles.py, mac/build.sh).
 """
@@ -47,8 +47,8 @@ def _each(words: Iterable[str], mark: str = "") -> str:
 def _step(item: ListStep) -> list[str]:
     """Return a step's list line and the lines under it.
 
-    A step (threadview.step, threadview.question) as its list line and the lines under it: its kind, with its
-    result once it has one, then its Now, Why and Cause.
+    A step (threadview.build_step, threadview.build_question_step) as its list line and the lines under it: its kind,
+    with its result once it has one, then its Now, Why and Cause.
     """
     lines = [checklist_text.item_line(item["text"], item["done"])]
     if "kind" in item:
@@ -62,7 +62,7 @@ def _list(record: threadrecord.Record) -> str:
 
     A typed thread's list: its name, its header lines, its product spec (a `Problem:`, a `Success:` and a
     `Non-goal:` line for each, as save_task last gave them), then its steps, each with its checks under it
-    (threadview.under), and a moved thread's In review and Follow-up.
+    (threadview.puts_checks_under_steps), and a moved thread's In review and Follow-up.
     """
     said = (
         ("Short", record["short"]),
@@ -76,7 +76,7 @@ def _list(record: threadrecord.Record) -> str:
     head = [f"# {base.make_plain_line(record['title']) or 'Work'}"]
     head += [f"{name}: {base.make_plain_line(v)}" for name, v in said if v]
     head += [checklist_text.IGNORED_LINE] if record["ignored"] else []
-    proof = threadview.proof(record)
+    proof = threadview.build_proof_line(record)
     head += [f"Proof: {proof}"] if proof is not None else []
     head += [
         f"{name}: {base.make_plain_line(v)}"
@@ -88,9 +88,9 @@ def _list(record: threadrecord.Record) -> str:
         f"{k}: {base.make_plain_line(v)}" for k, v in (("Problem", spec["problem"]), ("Success", spec["success"])) if v
     ]
     head += [f"Non-goal: {base.make_plain_line(g)}" for g in spec["non_goals"]]
-    under = threadview.under(record)
+    under = threadview.puts_checks_under_steps(record)
     steps: list[str] = []
-    for item in threadview.steps(record):
+    for item in threadview.list_steps(record):
         steps += _step(item)
         steps += [f"  {_test(c, record, True)}" for c in record["checks"] if under and c["ask"] == item.get("id")]
     asks = {a["id"] for a in record["asks"]}
@@ -146,7 +146,7 @@ def _test(c: threadrecord.Check, record: threadrecord.Record, under: bool = Fals
     It goes under its step when `under` is set, else under Testing naming its step. It says tried (passed or failed,
     and by whom) only while that result is newer than its ask's last commit, else not tried, so every reader asks for
     it again. One a decision closed says that decision's result, in a line no reader takes for a check."""
-    asked = base.make_plain_line(c["text"]) if under else threadview.naming(c["text"], c["ask"])
+    asked = base.make_plain_line(c["text"]) if under else threadview.add_spec_id(c["text"], c["ask"])
     if c["state"] == "closed":
         closing = [d for d in record["decisions"] if d.get("check") == c["id"] and d.get("result")]
         return f"{closing[-1]['result']}: {asked}"
@@ -172,12 +172,16 @@ def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
 
     The plan's text, the thread's design doc: the standards read, then a fix's `## Cause`, or a change's
     `## Design` (its approach, each way picked and turned down, its cost and what it reuses) and `## Review Focus`
-    from its risks (each `- Risk:` its words, and under it `Check:` the check that covers it: threaddocs.risks). No
+    from its risks (each `- Risk:` its words, and under it `Check:` the check that covers it: threaddocs.read_risks). No
     build steps: the commits say what was built, and the list what each step is checked by.
     No line starts with the agent's words: each has its label first, so none reads as a line of
-    another kind (a `Test passed:`, a heading, a fence).
+    another kind (a `Test passed:`, a heading, a fence). A plan the person approved says so first, with how the
+    message taken as their yes starts.
     """
-    read = ["Standards read: " + _each(plan["standards"]), ""] if plan.get("standards") else []
+    yes = record["approved"] == plan.get("n") and record["approved"] is not None
+    words = base.make_plain_line(record["yes_words"])
+    read = [f"Approved by you: “{words}”" if words else "Approved by you", ""] if yes else []
+    read += ["Standards read: " + _each(plan["standards"]), ""] if plan.get("standards") else []
     if record["work"] == "fix":
         return "\n".join([*read, "## Cause", f"Cause: {base.make_plain_line(plan.get('cause'))}"]) + "\n"
     design = [
@@ -203,7 +207,7 @@ def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
     return "\n".join([*read, "## Design", *design, "", "## Review Focus", *focus]) + "\n"
 
 
-def render(record: threadrecord.Record) -> tuple[str, Optional[str], Optional[str]]:
+def render_files(record: threadrecord.Record) -> tuple[str, Optional[str], Optional[str]]:
     """Return the list's, spec's and plan's texts of a typed thread, from its record alone.
 
     (the list's text, the spec's, the plan's) of a typed thread, from its record alone; a moved one's spec and
@@ -245,7 +249,7 @@ def _doc_text(doc: threadlog.MovedDoc, plan: bool) -> Optional[str]:
     return "\n".join(out[:-1]) + "\n"
 
 
-def write(home: str, tid: str, company: str | None = None) -> list[str]:
+def write_files(home: str, tid: str, company: str | None = None) -> list[str]:
     """Write a thread's list, spec and plan from its log, and return the paths replaced.
 
     Writes thread tid's list, spec and plan from its log in the data folder home, each only when its text
@@ -259,13 +263,16 @@ def write(home: str, tid: str, company: str | None = None) -> list[str]:
     was; the files replaced before it are still returned.
     """
     try:
-        events = threadlog.read(home, tid)
-        if not threadlog.typed(events):
+        events = threadlog.read_events(home, tid)
+        if not threadlog.is_typed(events):
             return []
         # a typed thread with no list (its first save, or one whose list couldn't be made then): made here, the one
         # place that makes one, from the log, under its project's key, else the folder its ID names
         c = listread.by_id(tid) or listwrite.make_list(
-            company or tid.partition("/")[0], kinds.thread_key(tid), render(threadrecord.fold(events))[0], thread=tid
+            company or tid.partition("/")[0],
+            kinds.thread_key(tid),
+            render_files(threadrecord.fold_events(events))[0],
+            thread=tid,
         )
         if not c:
             raise FileNotFoundError(f"no list for {tid}")
@@ -282,7 +289,7 @@ def write(home: str, tid: str, company: str | None = None) -> list[str]:
             if not now or now["archived"]:
                 return {}
             paths = [now["path"], *threaddocs.doc_paths(now["path"])]
-            return dict(zip(paths, render(threadrecord.fold(threadlog.read(home, tid)))))
+            return dict(zip(paths, render_files(threadrecord.fold_events(threadlog.read_events(home, tid)))))
 
         return listindex.replace_changed(c["path"], made)
     except OSError:
@@ -303,20 +310,20 @@ def thread_of(home: str, p: str) -> str | None:
     errors.log.
     """
     tids = listindex.threads_of_file(p)
-    tid = threadid.resolve(next(iter(tids))) if len(tids) == 1 else None
+    tid = threadid.resolve_only_id(tids)
     if not tid:
         return None
     try:
-        log = threadlog.read(home, tid)
+        log = threadlog.read_events(home, tid)
     except OSError:
         if tid not in _UNREAD:
             _UNREAD.add(tid)
             base.log_failure(f"threadfiles.thread_of {tid}: its log can't be read")
         return None
-    return tid if threadlog.typed(log) else None
+    return tid if threadlog.is_typed(log) else None
 
 
-def recorded(home: str, p: object) -> bool:
+def is_recorded_list(home: str, p: object) -> bool:
     """Return whether a list belongs to a recorded thread.
 
     Whether the list at p is a recorded (typed) thread's (thread_of): the one rule every note about a thread's
@@ -327,7 +334,7 @@ def recorded(home: str, p: object) -> bool:
     return isinstance(p, str) and bool(p) and thread_of(home, p) is not None
 
 
-def sized(
+def save_head_change(
     home: str, p: str, repos: Iterable[str] = (), follows: str | None = None, ignored: bool | None = None
 ) -> bool:
     """Write Shabash's own change to the head of a typed thread's list.
@@ -343,7 +350,7 @@ def sized(
             return False
 
         def made(log: int) -> threadlog.Event | None:
-            now = threadrecord.fold(threadlog.events(log))
+            now = threadrecord.fold_events(threadlog.read_open_events(log))
             e: threadlog.Event = {"by": threadlog.SHABASH, "kind": "sized"}
             more = [r for r in repos if r not in now["repos"]]
             if more:
@@ -355,7 +362,7 @@ def sized(
             return e if len(e) > 2 else None
 
         if threadlog.append_made(home, tid, made) is not None:
-            write(home, tid)
+            write_files(home, tid)
     except (OSError, ValueError):
         base.log_failure(f"threadfiles.sized {p}")
     return True

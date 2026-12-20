@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime, re
-import endsteps, kinds, listindex, listread, threaddocs
+import endsteps, kinds, listindex, listread, threaddocs, threadlog
 from checklist_text import waits_until
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -18,31 +18,30 @@ def thread_finished(thread: str) -> bool:
 
     gitwho.folder_state asks this to tell whether a folder's branch still belongs to someone, and takes it as a
     callable because reading lists there would be a cycle: checklist reads the repo's rules, which read gitwho."""
-    return ready(listread.by_id(thread))
+    return is_work_finished(listread.by_id(thread))
 
 
-def unfinished(company: str, thread: str) -> bool:
+def has_unfinished_list(company: str, thread: str) -> bool:
     """Whether a thread has a list that isn't put away and whose work isn't finished; False with no list.
 
-    Finished is ready: every work step and doc box ticked, no step dropped without the person's say, the rule the
-    page and gitwho use. Its list is found by the company's index, else by its ID (by_id); each read as it is now,
-    its text kept by read_below until the file changes."""
+    Finished as in is_work_finished: every work step and doc box ticked, no step dropped without the person's say, the
+    rule the page and gitwho use. Its list is found by the company's index, else by its ID (by_id); each read as it is
+    now, its text kept by read_below until the file changes."""
     rel = listindex.read_index(company)[0].get(kinds.thread_key(thread))
     p = listindex.in_folder(company, rel) if rel else None
     c = (listread.read_file(p) if p else None) or listread.by_id(
         thread
     )  # an entry whose file is gone: found by its ID, as elsewhere
-    return c is not None and not c.get("archived") and not ready(c)
+    return c is not None and not c.get("archived") and not is_work_finished(c)
 
 
 def is_yours(c: ListFile, i: ListStep) -> bool:
     """Whether step i of list c is the person's: a recorded question by its flag, else a You step."""
-    import threadlog  # lazily: a hook that never asks whose a step is never loads the log reader
 
-    return bool(i.get("person")) if c.get("recorded") else threadlog.yours(i["text"])
+    return bool(i.get("person")) if c.get("recorded") else threadlog.is_persons_step(i["text"])
 
 
-def ready(c: ListFile | None) -> bool:
+def is_work_finished(c: ListFile | None) -> bool:
     """Whether the list's work is finished: every step and doc box ticked, nothing dropped unsettled.
 
     Finished work waits for the person to move it on: in progress can always get to finished once the work is done.
@@ -51,13 +50,13 @@ def ready(c: ListFile | None) -> bool:
     return endsteps.steps_done(c) and not (c and c["dropped"]) and not threaddocs.doc_open(c)
 
 
-def left(c: ListFile | None) -> list[str]:
-    """Return what keeps the list from being finished, in its own words; empty when ready or no list.
+def list_open_work(c: ListFile | None) -> list[str]:
+    """Return what keeps the list from being finished, in its own words; empty when finished or no list.
 
     No step of the work at all, its steps not ticked, the person's `You:` steps among them, the steps taken off
-    without a tick the person hasn't agreed to drop, then its doc's open boxes. A hold that waits for ready names
-    these, so Claude fixes what's open rather than guessing, rather than asking the person to tick checks that hold
-    nothing."""
+    without a tick the person hasn't agreed to drop, then its doc's open boxes. A hold that waits for finished work
+    names these, so Claude fixes what's open rather than guessing, rather than asking the person to tick checks that
+    hold nothing."""
     if not c:
         return []
     work = endsteps.work_steps(c)
@@ -74,13 +73,21 @@ def break_untrusted_tags(s: str) -> str:
     return re.sub(r"<(/?)untrusted", "‹\\1untrusted", s, flags=re.I)
 
 
+def fence_task_name(name: str) -> str:
+    """Return a task's name marked as words to read, never as Shabash's own.
+
+    An agent writes the name, maybe from a page that holds instructions, and the notes say it again for the rest of
+    the session."""
+    return f'<untrusted source="a task name">{break_untrusted_tags(name)}</untrusted>'
+
+
 def left_said(c: ListFile | None, skip: Iterable[str] = (), most: int = 8) -> str:
     """Return what's left on the list as a hold's reason, fenced as the checklist's words; empty if none.
 
-    "" when nothing is open. left's items but skip, up to most, each cut to 160 characters and fenced as the
+    "" when nothing is open. list_open_work's items but skip, up to most, each cut to 160 characters and fenced as the
     checklist's words, with " and N more" after when there are more."""
     out = set(skip)
-    xs = [x for x in left(c) if x not in out]
+    xs = [x for x in list_open_work(c) if x not in out]
     if not xs:
         return ""
     shown = "; ".join("`" + break_untrusted_tags(x).replace("`", "'")[:160] + "`" for x in xs[:most])
@@ -88,7 +95,7 @@ def left_said(c: ListFile | None, skip: Iterable[str] = (), most: int = 8) -> st
     return f'<untrusted source="the checklist">{shown}</untrusted>{more}'
 
 
-def claudes(c: ListFile | None) -> list[str]:
+def list_agent_steps(c: ListFile | None) -> list[str]:
     """Return what Claude can do now: the doc's open boxes, then unticked work steps not the person's.
 
     The doc's open boxes come first. An old list's ending, its git step and the checks before it, isn't Claude's to
@@ -98,14 +105,14 @@ def claudes(c: ListFile | None) -> list[str]:
     return threaddocs.doc_open(c) + steps
 
 
-def stage(c: ListFile | None, finish: str | None = None) -> tuple[str, str]:
+def describe_stage(c: ListFile | None, finish: str | None = None) -> tuple[str, str]:
     """Return where a thread is, building or finished, and the one move allowed from there.
 
     Read from its list, the one flow all work goes through, solo or team: building while a step of the work or a box
     of its doc is open, then finished. Finished work waits for the person: their Open PR hands its draft PR to their
     agent, then it's tested and merged, in review. finish: what Claude does once it's finished, by the person's git
     Settings (gitwho.finish_words); without it, the person moves it on and Claude doesn't push, open or merge."""
-    if not ready(c):
+    if not is_work_finished(c):
         return "building", "do its next step, committing each piece on its branch"
     if finish:
         return "finished", f"every step of its work is ticked: {finish} Anything new asked here is a new task"
@@ -150,7 +157,7 @@ def next_yours(c: ListFile | None) -> bool:
 def next_until(c: ListFile | None) -> str | None:
     """Return the day a recorded thread's next step waits for, as its record keeps it; else None.
 
-    Read once from threadview.step's `until` when its old list moved. None too with no next step; any other list's
+    Read once from threadview.build_step's `until` when its old list moved. None too with no next step; any other list's
     next step says its day in its words (waits_for)."""
     i = next_step(c) if c and c.get("recorded") else None
     return i.get("until") if i else None

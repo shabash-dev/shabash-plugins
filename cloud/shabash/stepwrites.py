@@ -1,8 +1,12 @@
-"""The files a step an agent is about to take writes, as the step names them: an edit tool's (agentio.edited_paths), or
-a shell step's targets (cmdwords.targets: a redirect, tee, sed -i, cp, mv, rm). The holds that refuse the write of a
-file read them here: before_tool's, for the person's own files of choices, Claude Code's chat records and the three
-files Shabash writes from a thread's record. Not seen: a file named through a glob, or written by a program the step
-runs (python3 -c)."""
+"""List the files that a step an agent is about to take would write, as the step names them.
+
+They're an edit tool's (agentio.edited_paths), or a shell step's targets (cmdwords.targets: a redirect, tee,
+sed -i, cp, mv, rm).
+
+The holds that refuse the write of a file read them here: before_tool's, for the person's own files of choices, Claude
+Code's chat records and the three files Shabash writes from a thread's record. Not seen: a file named through a glob,
+or written by a program the step runs (python3 -c).
+"""
 
 from __future__ import annotations
 
@@ -16,7 +20,10 @@ import agentio  # every agent's edit tools, and the files each names
 
 
 def written(tool: str, inp: Mapping[str, object]) -> list[str]:
-    """Each path the step names as one it writes, as written there: quoted, with ~ or a variable, from its folder."""
+    """List each path a step names as one it writes, exactly as the step writes it.
+
+    It may be quoted, with ~ or a variable, or from the step's folder.
+    """
     if tool in agentio.EDITS:
         return agentio.edited_paths(tool, inp)
     cmd = inp.get("command") if tool == "Bash" else None
@@ -28,8 +35,10 @@ def written(tool: str, inp: Mapping[str, object]) -> list[str]:
 
 
 def whole(path: str, cwd: str | None) -> str:
-    """A path as a step names it, made whole: its quotes off, ~ and $HOME written out, from the step's folder, and
-    every link in it followed."""
+    """Return the full path of a file a step names.
+
+    Its quotes are taken off, ~ and $HOME written out, from the step's folder, and every link in it followed.
+    """
     import cmdwords
 
     return os.path.realpath(os.path.join(cwd or "", cmdwords.home_written(path.strip("\"'"))))
@@ -39,8 +48,11 @@ CD_OPTIONS = ("-P", "-L", "-e", "-@")  # what cd takes before its folder; none c
 
 
 def cd_folder(words: list[str]) -> str | None:
-    """The folder a `cd` command's words go to (`cd x`, `cd -P x`, `cd -- x`), else None: not a cd, or one with no
-    folder or more than one (`cd` alone goes home, which a hook doesn't read)."""
+    """Return the folder a change-folder command goes to, or None when its words don't give one.
+
+    The command is `cd` (`cd x`, `cd -P x`, `cd -- x`). None is for words that aren't a cd, or one with no
+    folder or more than one (`cd` alone goes home, which a hook doesn't read).
+    """
     if not words or words[0] != "cd":
         return None
     rest = words[1:]
@@ -52,10 +64,14 @@ def cd_folder(words: list[str]) -> str | None:
 
 
 def commands_in(cmd: str, cwd: str, depth: int = 0) -> Iterator[tuple[list[str], str]]:
-    """Each simple command a command line runs, as (its words, the folder it runs in: the last `cd <folder>` before it,
-    else cwd), the shell of a `bash -c` and then what it runs, a few levels deep: the one way a hook reads where a
-    step runs (whogate's, after_tool's and paths'; the cloud hook's commandsIn reads it the same). A `cd` whose folder
-    its words don't give (`cd -`, a variable) moves it nowhere that's there."""
+    """Yield each simple command a command line runs, with the folder it runs in.
+
+    Each is (its words, the folder: the last `cd <folder>` before it, else cwd). The shell of a `bash -c` comes
+    first and then what it runs, a few levels deep. This is the one way a hook reads where a step runs
+    (whogate's, after_tool's and paths'; the cloud hook's commandsIn reads it the same).
+
+    A `cd` whose folder its words don't give (`cd -`, a variable) moves it nowhere that's there.
+    """
     import cmdwords
 
     here = cwd
@@ -73,8 +89,11 @@ def commands_in(cmd: str, cwd: str, depth: int = 0) -> Iterator[tuple[list[str],
 
 
 def paths(tool: str, inp: Mapping[str, object], cwd: str | None) -> list[str]:
-    """Each file the step writes, whole: a shell step's from the folder each command runs in (commands_in), so
-    `cd ~/.shabash/checklists/web && sed -i … thread-x.md` names the list, and so does that line inside `bash -c`."""
+    """List the full path of each file a step writes.
+
+    A shell step's are from the folder each command runs in (commands_in), so `cd ~/.shabash/checklists/web &&
+    sed -i … thread-x.md` names the list, and so does that line inside `bash -c`.
+    """
     cmd = inp.get("command") if tool == "Bash" else None
     if not isinstance(cmd, str):
         return [whole(p, cwd) for p in written(tool, inp)]

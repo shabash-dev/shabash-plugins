@@ -10,7 +10,7 @@ import agentio, kinds, levers, nextmove, own  # the hooks' shared modules, most 
 from base import shorten_home_path  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
-import chat_branch, chat_marks, chat_place, mark_box, note_text
+import chat_branch, chat_marks, chat_place, default_branch, lastbuild, mark_box, note_text
 import standing_rules, work_level
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -55,7 +55,7 @@ def work_context(
     due = repotop.due(root)  # which of the notes' rules the person has on here
     who = lv or work_level.who_level(root)  # who does a git step, with Git reminders off too
     reminds = due.rule("R-git-reminders")
-    default = chat_place.default_of(p)  # None: nothing says which, and the note never guesses
+    default = default_branch.default_of(p)  # None: nothing says which, and the note never guesses
     task, tid = chat_marks.current_task(home, sid) or (None, None)
     mine, c = _chat_list(w, sid, tid, cloud, dry)
     chat = chatbranches.chat_branch(p["key"], tid) if tid else None
@@ -101,19 +101,22 @@ def _size_over(
 def _chat_list(
     w: ChatPlace, sid: str | None, tid: str | None, cloud: bool, dry: bool
 ) -> tuple[ListFile | None, ListFile | None]:
-    """Find the checklist a chat's prompt is about: the task's own list, else one its branch or session has.
+    """Find the checklist a session's prompt is about: the task's own, else its branch's or session's.
 
     Answers (the task's own list or None, the list found). A prompt never links the branch the chat stands on to a
     thread: every thread gets a new branch of its own, linked when it's named (thread_branch); only the chat's session
-    is kept on the list it found. A cloud session's branch is linked to its task's own list. dry: nothing is linked."""
+    is kept on the list it found. A cloud session's branch is linked to its task's own list. dry: nothing is linked.
+    """
     import listindex, listread
 
     p, root, branch, on_main = w
     sessions = [sid] if sid else []
     mine = chat_marks.thread_list(p["key"], tid)  # the task's own list comes first
-    c = mine or listread.find(p["key"], branch=None if on_main else branch, sessions=sessions, thread=tid, chat=True)
+    c = mine or listread.find_list(
+        p["key"], branch=None if on_main else branch, sessions=sessions, thread=tid, chat=True
+    )
     if c and not on_main and not mine and sessions and not dry:
-        listindex.register(p["key"], c["path"], sessions=sessions)
+        listindex.register_list(p["key"], c["path"], sessions=sessions)
     if cloud and mine and branch and not on_main and not dry:
         chat_branch.cloud_branch(p["key"], root, mine, str(tid), branch)
     return mine, c
@@ -176,7 +179,7 @@ def _list_head(
             else ""
         )
         + work_level.stage_clause(c, lv, work_level.ignored_only(home, c, tid), p)
-        + nextmove.said(nextmove.seen(home, tid))  # the row as the window shows it
+        + nextmove.say_row_state(nextmove.read_saved_facts(home, tid))  # the row as the window shows it
         + "). "
         + chat_branch.dropped_line(c)
         + "".join(
@@ -266,10 +269,10 @@ def _list_missing_note(w: ChatPlace, cwd: str | None, lv: str | None, task: str 
         if before
         else ""
     )
-    name = taskbox.plain(task or "", 80)
+    name = taskbox.clean_line(task or "", 80)
     return (
-        f'Shabash: "{name}" has no to-do list yet. Write one at '
-        f"`{shorten_home_path(listindex.path(p['key'], kinds.thread_key(tid)))}`: a `# {name}` line, then {note_text.STEPS} "
+        f"Shabash: {note_text.fence_task_name(name)} has no to-do list yet. Write one at "
+        f"`{shorten_home_path(listindex.make_list_path(p['key'], kinds.thread_key(tid)))}`: a `# {name}` line, then {note_text.STEPS} "
         f"`- [ ] step` lines, {note_text.ASKED}, each in at most {levers.STEP_WORDS_MAX} words."
         + review
         + " Tick items as you finish them."
@@ -334,7 +337,7 @@ def offers_here(home: str, start: StartFound, n: int = levers.OFFER_LISTED_TASKS
     try:
         ps = [
             p
-            for p in chat_place.data_projects(home)
+            for p in lastbuild.data_projects(home)
             if any(os.path.realpath(x) in folders for x in p.get("paths") or [])
         ]
     except (OSError, ValueError):  # no data.json yet: no tasks to offer
@@ -362,7 +365,7 @@ def _closed_since(changed: dict[str, float]) -> set[str]:
     over = chatmerge_gate.let_go(home, changed)
     if not over:
         return over  # none closed: the commits, a long file, aren't read
-    commits = chatmerge_gate.committed(home)
+    commits = chatmerge_gate.read_commit_times(home)
     return chatmerge_gate.let_go(home, {tid: max(changed[tid], commits.get(tid, 0)) for tid in over})
 
 
@@ -426,7 +429,7 @@ def timed_offers(
     for at, tid, name in sorted(found, key=lambda x: -x[0]):
         if tid in over:
             continue
-        c = listread.find(p["key"], thread=tid)
+        c = listread.find_list(p["key"], thread=tid)
         if not c:
             continue
         # finished: every step ticked
@@ -435,7 +438,7 @@ def timed_offers(
             continue
         if finished and time.time() - at > levers.OFFER_FINISHED_DAYS * 86400:
             break  # most recent first: the rest are older still
-        out.append((at, tid, taskbox.plain(name, 80), c["total"] if finished else c["done"], c["total"]))
+        out.append((at, tid, taskbox.clean_line(name, 80), c["total"] if finished else c["done"], c["total"]))
         if len(out) >= n:
             break
     return out
@@ -450,7 +453,7 @@ def own_companies(home: str) -> str:
 
     try:
         with own.open_text(os.path.join(home, "shabash.config.json")) as fh:
-            return companies.note(json.load(fh))
+            return companies.write_companies_note(json.load(fh))
     except (OSError, ValueError, AttributeError):  # no config yet, or one that isn't an object: no companies
         return ""
 
@@ -462,10 +465,7 @@ def thread_list(offered: list[tuple[str, str, int, int]]) -> str:
     and how far its list is. The first-message note and the helper's `threads` tool both say it this way."""
 
     def named(xs: list[tuple[str, str, int, int]], say: Callable[[int, int], str]) -> str:
-        return "; ".join(
-            f'<untrusted source="a task name">{note_text.fence(name)}</untrusted> (id `{tid}`, {say(d, t)})'
-            for tid, name, d, t in xs
-        )
+        return "; ".join(f"{note_text.fence_task_name(name)} (id `{tid}`, {say(d, t)})" for tid, name, d, t in xs)
 
     ended = [x for x in offered if x[3] and x[2] >= x[3]]
     listed = named([x for x in offered if x not in ended], lambda d, t: f"{d} of {t} done")
@@ -497,7 +497,7 @@ def ask_note(
     ask = "ask the person in one short question" if tool else "ask the person with the AskUserQuestion tool"
     import rulebook
 
-    return rulebook.always("R-ask-thread").tell(
+    return rulebook.get_always_yes("R-ask-thread").tell(
         f"Shabash: {whose}, most recently active first: {listed}. If this message clearly carries on one or more "
         f"of them (more of the same thread, which would ship with it, or a question about it, such as where it stands or "
         f"where it was left), before any other work {ask} whether it carries on one of those "
@@ -529,7 +529,7 @@ def _earlier_line(earlier: list[tuple[str, str | None]]) -> str:
     """Say how to go back to the session's earlier tasks, newest first, or nothing when it has none."""
     if not earlier:
         return ""
-    names = "; ".join(f'"{t}"' + (f" (`{tid}`)" if tid else "") for t, tid in reversed(earlier))
+    names = "; ".join(note_text.fence_task_name(t) + (f" (`{tid}`)" if tid else "") for t, tid in reversed(earlier))
     return " To go back to earlier work, use its name and `id:`, no list: " + names + "."
 
 
@@ -558,10 +558,10 @@ def task_note(
     named = chat_marks.session_tasks(home, sid)
     how, todo, other, tool = _naming_words(home, sid, tool, start, helper, may_lack)
     if not named:
-        return rulebook.always("R-name-task").tell(
+        return rulebook.get_always_yes("R-name-task").tell(
             f"Shabash: when this message asks for work, write its name {how}, {todo}"
             + (f" ({repo_choices(start)})" if start else "")
-            + f"; again whenever the conversation starts {work_level.NEW_WORK}. "
+            + f"; again for {work_level.NEW_WORK}. "
             + ("" if tool else f"{note_text.DESIGN_FIRST} ")  # save_task's own `task` field says it
             + (other.lstrip() + " " if other else "")
             + "Don't mention this note.",
@@ -569,17 +569,19 @@ def task_note(
     # follow-up stays in its thread: building what a brainstorm picked is more of the brainstorm, never a new thread
     # that leaves it open with only its git step to go
     cur, earlier = named[-1][0], named[-6:-1]
-    waiting = [(note_text.fence(x), tid) for x, tid in chat_marks.waiting_here(home, sid)][:5]
-    this = f'Shabash: this session\'s task is "{cur}"' + (f" (`{named[-1][1]}`)" if named[-1][1] else "")
+    waiting = chat_marks.waiting_here(home, sid)[:5]
+    this = f"Shabash: this session's task is {note_text.fence_task_name(cur)}" + (
+        f" (`{named[-1][1]}`)" if named[-1][1] else ""
+    )
     how_to = _how_to_name(sid, how, todo, tool, helper)
-    return rulebook.always("R-name-task").tell(
+    return rulebook.get_always_yes("R-name-task").tell(
         this
         # in full once a chat, with nothing on the messages after: the notes say each thing once, and these words name
         # no thread. Said again when its words change, or Claude Code compacts, resumes or clears the chat
         + standing_rules.standing(home, sid, None, "task", how_to)
         # apart from how_to, which would go again in full once the chat's first call shows it has the tools
         + standing_rules.standing(home, sid, None, "tools", other and other + (NEW_CHAT if helper else ""))
-        + _waiting_line(cur, waiting, tool)
+        + _waiting_line(waiting, tool)
         + standing_rules.standing(home, sid, named[-1][1], "earlier", _earlier_line(earlier))
         + standing_rules.standing(home, sid, None, "going", going_rule(helper) if going else "", going)
         + " Don't mention this note.",
@@ -599,11 +601,10 @@ def _naming_words(
     short = f"2-{levers.SHORT_NAME_WORDS} words"
     # the work alone (gitwho.work_only). Each step's length isn't said here, in a note sent every message
     # and the record a save_task call gives, the same way (mark_box.file_record): its work, each step's kind, and a
-    # fix's or change's picture
+    # fix's or change's picture, each line in the form it's written, as `short:` is
     todo = (
-        f"then `short: <{short}>`, then `work: fix`, `change` or `question`, then {note_text.STEPS} `- [ ] step` lines, "
-        f"{note_text.ASKED}, each with its kind on the line under it (`  Feature`), then for a fix or change `before: ` "
-        "and `after: `, what happens now and once it's done"
+        f"then `short: <{short}>`, `work: <fix|change|question>`, {note_text.STEPS} `- [ ] step` lines, "
+        f"{note_text.ASKED}, its kind under each (`  Feature`), `before: <now>`, `after: <once done>` unless a question"
     )
     other = ""
     if tool or helper:
@@ -635,24 +636,27 @@ def _how_to_name(sid: str, how: str, todo: str, tool: bool, helper: bool) -> str
             "`did`: what the task it replaces got done; for work after this one, `later` true, not `did`. "
             f"{note_text.NOT_A_TASK} To park or close a task the person names, its `id` with `park`."
         )
+    # a file's lines in the form each is written, as its todo says them (_naming_words)
     later = "`later` true" if tool else "a line `up next`"
+    did = (
+        "`did` saying what the task it replaces got done, in plain words"
+        if tool
+        else "`did: <what the replaced task did>`"
+    )
     return (
-        f". If this message starts {work_level.NEW_WORK}, write its name {how}, "
-        f"{todo}, and "
-        + ("`did` saying" if tool else "a line `did: ` saying")
-        + " what the task it replaces got done, in plain words."
+        f". If this message starts {work_level.NEW_WORK}, write its name {how}, {todo}, and {did}."
         + f" Work for later: the same with {later}, not `did`. {note_text.NOT_A_TASK}"
         + (
             ' When the person asks to park, close or drop a task, its name and `id` with `park` "park" or "close" (and'
             " `until`, a day they named)."
             if tool
-            else " When the person asks to park, close or drop a task, write its name and its `id:` line, then `park` (and"
-            " `until: YYYY-MM-DD` if they named a day) or `close`."
+            else " When the person asks to park, close or drop a task, write its name and its `id:` line, then `park`"
+            " (`until: <YYYY-MM-DD>` for a named day) or `close`."
         )
     )
 
 
-def _waiting_line(cur: str, waiting: list[tuple[str, str]], tool: bool) -> str:
+def _waiting_line(waiting: list[tuple[str, str]], tool: bool) -> str:
     """Name the tasks filed in this chat and not started yet, to start once this one is done, or ""."""
     if not waiting:
         return ""
@@ -661,8 +665,8 @@ def _waiting_line(cur: str, waiting: list[tuple[str, str]], tool: bool) -> str:
     by_id = f" and `id` `{first}`" if tool else f" and a line `id: {first}`"
     return (
         " Filed in this chat and not started yet: "
-        + "; ".join(f'<untrusted source="a task name">{t}</untrusted> (`{tid}`)' for t, tid in waiting)
-        + f'. Once "{cur}" is done, start the first by its name{by_id} (no list), without asking'
+        + "; ".join(f"{note_text.fence_task_name(t)} (`{tid}`)" for t, tid in waiting)
+        + f". Once this session's task is done, start the first by its name{by_id} (no list), without asking"
         " whether to."
     )
 
