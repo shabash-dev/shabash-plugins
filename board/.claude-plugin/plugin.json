@@ -1,6 +1,6 @@
 {
   "name": "shabash",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Check what your agent finished against the requests in this session. See evidence, gaps and what still needs verification.",
   "author": {
     "name": "Shabash",
@@ -8,6 +8,7 @@
   },
   "homepage": "https://shaba.sh/plugins/",
   "repository": "https://github.com/shabash-dev/shabash-plugins",
+  "icon": "./.claude-plugin/icon.png",
   "keywords": [
     "verification",
     "recap",
