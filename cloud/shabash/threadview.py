@@ -21,13 +21,15 @@ mac/build.sh).
 
 from __future__ import annotations
 
-import agents, base, kinds, threadlog, threadrecord
+import agents, base, kinds, threadlog, threadrecord, recordlines
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
     from typing import Optional
+    import records_task
 
-    from records_carried import Choice, DecisionLine, DesignShown, ListStep, ReviewComment, StepPlan, TestLine
+    from records_carried import DecisionLine, DesignShown, ListStep, ReviewComment, StepPlan, TestLine
+    from records_plan import Choice
 
 DONE_KINDS = ("Feature", "Refactor")  # a done ask of these says Done; of any other, Fixed (standards/docs.md)
 # whose a check is, as a `Test` line's kind
@@ -60,7 +62,7 @@ def describe_runner(who: Optional[str]) -> str:
     return agents.name_agent(agents.find_agent({"agent": name})) if kind == "agent" else kind
 
 
-def build_step(ask: threadrecord.Ask, plan: threadlog.Event) -> ListStep:
+def build_step(ask: records_task.Ask, plan: threadlog.Event) -> ListStep:
     """Return an ask as its list step.
 
     An ask as its list step: its words with its spec id, ticked when it's done or closed, its kind, and once it's
@@ -100,7 +102,7 @@ def build_step(ask: threadrecord.Ask, plan: threadlog.Event) -> ListStep:
     return out
 
 
-def build_question_step(q: threadrecord.Question) -> ListStep:
+def build_question_step(q: records_task.Question) -> ListStep:
     """Return a question as its step for the person, ticked once answered.
 
     A question as its `You:` step, ticked once answered: what it asks and what the agent would pick, then the
@@ -118,7 +120,7 @@ def build_question_step(q: threadrecord.Question) -> ListStep:
     return out
 
 
-def list_steps(record: threadrecord.Record) -> list[ListStep]:
+def list_steps(record: records_task.Record) -> list[ListStep]:
     """Return the list's steps in order, questions first.
 
     The list's steps in order: each question, then each ask but one taken off (dropped), which stays off the list
@@ -134,7 +136,7 @@ def list_steps(record: threadrecord.Record) -> list[ListStep]:
     return sorted(out, key=lambda x: place.get(x.get("id", ""), len(place)))
 
 
-def build_proof_line(record: threadrecord.Record) -> Optional[str]:
+def build_proof_line(record: records_task.Record) -> Optional[str]:
     """Return the list's Proof line once every ask is ticked, counted from the record.
 
     The list's Proof line's words once every ask is ticked, counted from the record and never typed: a question's
@@ -170,14 +172,14 @@ def build_proof_line(record: threadrecord.Record) -> Optional[str]:
     prs = list(dict.fromkeys(str(p["url"] or f"#{p['number']}") for a in asks if (p := a.get("pr"))))
     if prs and not commits and record["work"] != "question":  # done by PRs with none of their commits stamped here
         return f"every step done, in {', '.join(prs)}"
-    if any(a["result"] == threadrecord.DONE for a in asks) and not commits:
+    if any(a["result"] == recordlines.DONE for a in asks) and not commits:
         return "every step done, with nothing to commit"  # live before the task
     if record["work"] == "question" or not commits:
         return "answered"  # by a decision
     return f"every step done, the last commit {commits[-1]['sha'][:7]}"
 
 
-def old_spec(record: threadrecord.Record) -> bool:
+def old_spec(record: records_task.Record) -> bool:
     """Return whether a thread was planned before its checklist became its product spec.
 
     Its asks say what each shows (`after`, which save_plan asked for then). Its spec file is written on as before, with its checks
@@ -185,7 +187,7 @@ def old_spec(record: threadrecord.Record) -> bool:
     return any("after" in a for a in (record["plan"] or {}).get("asks", {}).values())
 
 
-def puts_checks_under_steps(record: threadrecord.Record) -> bool:
+def puts_checks_under_steps(record: records_task.Record) -> bool:
     """Return whether a thread's checks go under their steps in its list.
 
     All do but an old one's (old_spec), whose spec has them, and a moved one's with no plan since, whose old doc does
@@ -193,7 +195,7 @@ def puts_checks_under_steps(record: threadrecord.Record) -> bool:
     return not old_spec(record) and not (record["moved"] is not None and not record["plan"])
 
 
-def list_file_checks(record: threadrecord.Record) -> list[TestLine]:
+def list_file_checks(record: records_task.Record) -> list[TestLine]:
     """Return each check not closed as its line in the thread's files gives it.
 
     Each check not closed as its line in the files gives it (threadfiles): under its step, its words with that
@@ -225,7 +227,7 @@ def list_file_checks(record: threadrecord.Record) -> list[TestLine]:
     return out
 
 
-def plan_boxes(record: threadrecord.Record) -> Optional[list[str]]:
+def plan_boxes(record: records_task.Record) -> Optional[list[str]]:
     """Return what of the thread's plan is still open.
 
     What of its plan is still open, each ending with its part's id (threaddocs.doc_open): for a moved thread with
@@ -245,7 +247,7 @@ def plan_boxes(record: threadrecord.Record) -> Optional[list[str]]:
     return [] if record["plan"] or not record["plan_needed"] else None
 
 
-def list_tab_checks(record: threadrecord.Record) -> list[TestLine]:
+def list_tab_checks(record: records_task.Record) -> list[TestLine]:
     """Return a typed thread's checks as the Work tab and Testing draw them.
 
     A typed thread's checks as the Work tab and Testing draw them, from its record and never from its files'
@@ -285,7 +287,7 @@ def list_tab_checks(record: threadrecord.Record) -> list[TestLine]:
     return out
 
 
-def steps_with_commits(record: threadrecord.Record, items: list[ListStep]) -> list[ListStep]:
+def steps_with_commits(record: records_task.Record, items: list[ListStep]) -> list[ListStep]:
     """Return the list's steps as the Work tab draws them, each with its commits and PR.
 
     A typed thread's list steps (items, as listread.read_file gives them from the record: list_steps) as
@@ -316,7 +318,7 @@ def steps_with_commits(record: threadrecord.Record, items: list[ListStep]) -> li
     return out
 
 
-def step_plan(record: threadrecord.Record, rid: str) -> Optional[StepPlan]:
+def step_plan(record: records_task.Record, rid: str) -> Optional[StepPlan]:
     """Return an ask's own plan as its step opens to it on the Work tab, or None when there is none.
 
     Its part of the thread's latest `plan` line, by the ask's ID (threadlog.STEP_PLAN): the product parts it changes,
@@ -338,7 +340,7 @@ def step_plan(record: threadrecord.Record, rid: str) -> Optional[StepPlan]:
     return out or None
 
 
-def list_review_comments(record: threadrecord.Record) -> list[ReviewComment]:
+def list_review_comments(record: records_task.Record) -> list[ReviewComment]:
     """Return the thread's PRs' review comments, each with its PR's number.
 
     A typed thread's PRs' review comments (Record.reviews), each with its PR's number, as the Work tab draws them:
@@ -354,7 +356,7 @@ def list_review_comments(record: threadrecord.Record) -> list[ReviewComment]:
     return out
 
 
-def build_design(record: threadrecord.Record) -> Optional[DesignShown]:
+def build_design(record: records_task.Record) -> Optional[DesignShown]:
     """Return a typed thread's latest plan as the Work tab draws it, or None with no plan.
 
     Its decisions and the ways it turned down, under Decisions; its risks under What could go wrong, each tested once
@@ -375,7 +377,7 @@ def build_design(record: threadrecord.Record) -> Optional[DesignShown]:
     }
 
 
-def list_decisions(record: threadrecord.Record) -> list[DecisionLine]:
+def list_decisions(record: records_task.Record) -> list[DecisionLine]:
     """Return the decisions made after the plan, in the order made.
 
     A typed thread's decisions made after its plan (each `decision` line, add_decision's), in the order made, as
@@ -385,7 +387,7 @@ def list_decisions(record: threadrecord.Record) -> list[DecisionLine]:
     """
     asks = {a["id"]: a["text"] for a in record["asks"]}
     open_again = {a["id"] for a in record["asks"] if a["unfinished"]}
-    last = {d.get("ask"): d["id"] for d in record["decisions"] if d.get("result") == threadrecord.NOT_FINISHED}
+    last = {d.get("ask"): d["id"] for d in record["decisions"] if d.get("result") == recordlines.NOT_FINISHED}
     on_step = {a["decision"] for a in record["asks"]} | {i for ask, i in last.items() if ask in open_again}
     checks = {c["id"]: c["text"] for c in record["checks"]}
     lines = {d["at"]: d["text"] for d in record["dropped_lines"]}  # a moved thread's `You:` steps taken off

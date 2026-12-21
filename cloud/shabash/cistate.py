@@ -13,7 +13,7 @@ TYPE_CHECKING = False  # the hints below are for a type checker: the Stop hook n
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Optional
     from typing_extensions import TypeGuard  # typing's own from 3.10
-    from records_carried import CheckFailed, GhCheck, GhPR
+    from records_prs import CheckFailed, GhCheck, GhPR
 
 
 def is_gh_pr(x: object) -> TypeGuard[GhPR]:

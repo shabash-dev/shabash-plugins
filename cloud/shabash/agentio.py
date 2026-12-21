@@ -81,12 +81,9 @@ def agent_of(e: Event) -> str:
         return marked[0]
     tp = str(e.get("transcript_path") or "")
     codex_home = os.path.expanduser(agents.get_profile("codex").home)
-    if (
-        "turn_id" in e
-        or tp.startswith(codex_home + os.sep)
-        or "/.codex/" in tp
-        or e.get("hook_event_name") == kinds.PERMISSION_REQUEST
-    ):
+    # Codex's events carry turn_id (its docs' common fields); PermissionRequest is Claude Code's event too, so its name
+    # says nothing of the agent
+    if "turn_id" in e or tp.startswith(codex_home + os.sep) or "/.codex/" in tp:
         return "codex"
     return UNMARKED
 

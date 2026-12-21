@@ -33,7 +33,7 @@ ROW_STATES = ("needs", "working", "review", "progress", "team", "quiet", "done")
 # Where a row is in the one flow all work goes through, as the page's tabs list them: Not started,
 # In progress, In review, Done. The engine says it (settle.mark_stage); the page draws it
 STAGES = ("todo", "build", "pr", "done")
-# a PR's step in In review (settle.mark_reviews): Run tests, Merge, or a Merge that waits on its CI or on the thread it
+# a PR's step in In review (rowreview.mark_reviews): Run tests, Merge, or a Merge that waits on its CI or on the thread it
 # carries on
 REVIEW_STEPS = ("test", "merge", "merge-wait", "merge-after")
 UNDER_WAY = STAGES[:2]  # Not started and In progress: the stages whose next move is the work itself (nextmove)
@@ -214,9 +214,10 @@ HELPER_STATES = (
 )
 # the hook entries this build has that an install from before was never shown, by agent, each (its event, its
 # script): one goes in only when Add these or Update, which show it, is pressed, never at a launch (rule 7;
-# hooks_claude.entry_waits). Until then Settings says what Update adds (HELPER_STATES' "fail_hook")
+# hooks_claude.entry_waits), and so does one this build gives other tools than it was shown with (hooks_claude.shown_as).
+# Until then Settings says what Update adds (HELPER_STATES' "fail_hook")
 ENTRIES_PRESSED: dict[str, tuple[tuple[str, str], ...]] = {
-    "claude": (("PostToolUseFailure", "session_event.py"),),
+    "claude": (("PostToolUseFailure", "session_event.py"), ("PermissionRequest", "session_event.py")),
     "cursor": (("postToolUseFailure", "session_event.py"),),
 }
 # the helper's calls that save, approved in each agent so none stops to ask; its four questions are approved nowhere
@@ -698,11 +699,10 @@ def is_asking_notice(notice: object, said: object) -> bool:
 # ---------- A session's events (~/.shabash/events.jsonl) ----------
 
 # each line's event: the hook events session_event keeps (a prompt, a turn's end, a notice), Resumed (working again after
-# asking you), Task (Claude named its task), SessionStart, Pushed (a push or PR, after_tool.sent_to_github), and Merged
-# (a PR merge the agent ran, merge_runs.log); the cloud inbox files UserPromptSubmit, Stop and Notification the same way
-# (its PostToolUse, a cloud step's commits, logs no line). tools/soak.py's made-up world also writes PostToolUse lines,
-# which read as None: no comparison names it
-LOGGED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed", "Merged")
+# asking you), Task (Claude named its task), SessionStart, and Pushed (a push or PR, after_tool.sent_to_github); the
+# cloud inbox files UserPromptSubmit, Stop and Notification the same way (its PostToolUse, a cloud step's commits, logs
+# no line). tools/soak.py's made-up world also writes PostToolUse lines, which read as None: no comparison names it
+LOGGED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed")
 # the events session_event files a chat by (a tool's run among them: a commit stamped), and so the ones the cloud hook
 # sends for the Mac's hook to file (cloudinbox.EVENTS; a cloud step's PostToolUse only for its commits)
 FILED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "PostToolUse")
@@ -734,7 +734,7 @@ PR_GUIDE_KINDS = ("format", "template")
 # bring one to the front, run a playbook's command, or close: Done's own, which Continue sends again from the page, held
 # so an older wait isn't run in its place
 TERMINAL_WAITS = ("open", "focus", "run", "close")
-# a change on the team's retro (weekmake.read_merged_changes): a merged PR, or commits straight to the default branch
+# a change on the team's retro (mergedreads.read_merged_changes): a merged PR, or commits straight to the default branch
 TEAM_CHANGE_KINDS = ("pr", "straight")
 
 # ---------- A list's `Test:` lines (listchecks.tests_in) ----------
@@ -859,7 +859,7 @@ CHECK_STATES: tuple[CheckState, ...] = ("todo", "passed", "failed", "rerun", "cl
 # or no run found and not every agent's history read
 RECEIPT_STATES: tuple[ReceiptState, ...] = ("ran", "changed", "missing", "unknown")
 # how a receipt knows a check ran: the agent's history ran its prompt, the agent said so ("Checks done:"), or a mark on
-# the PR (receipt.runs_marked) says it was run or marked
+# the PR (checkruns.runs_marked) says it was run or marked
 RECEIPT_HOWS: tuple[ReceiptHow, ...] = ("history", "said", "run", "mark")
 # what a line of the reads log did (reasons.KINDS has each one's words; one per function of reads.py's that makes it):
 # looked for by name, read a file, read a folder's files, ran a program, checked a folder is ticked, listed a folder
@@ -1002,9 +1002,7 @@ if TYPE_CHECKING:
     TestKind = Literal["claude", "you", "team", "time"]
     TestResult = Literal["passed", "failed"]
     GhPrState = Literal["OPEN", "CLOSED", "MERGED"]
-    LoggedEvent = Literal[
-        "UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed", "Merged"
-    ]
+    LoggedEvent = Literal["UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed"]
     PrGuideKind = Literal["format", "template"]
     TerminalWaitKind = Literal["open", "focus", "run", "close"]
     TeamChangeKind = Literal["pr", "straight"]

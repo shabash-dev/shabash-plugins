@@ -3,7 +3,7 @@
 The review checks the PR did all they asked.
 
 These are the person's own messages, read from transcripts. Not a thread's asks (threadlog's `ask` lines and
-threadrecord.Ask, the steps an agent saved) nor commit_asks (which ask each commit was for).
+records_task.Ask, the steps an agent saved) nor commit_asks (which ask each commit was for).
 
   typed_by_person(d)      a transcript entry the person typed, as Claude Code marks it (the engine's sort reads it too)
   read_typed_words(line)  the words the person typed in an entry: a prompt, or one sent while Claude was working (a

@@ -8,7 +8,7 @@ Part of the session-event hook (session_event.py).
 
 from __future__ import annotations
 
-import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
+import os, json, re, time  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import agentio, base, chat_lines, levers, own, shabash_line  # the hooks' shared modules, most of them copies of the engine's
 
 # the prompt hook's other parts (session_event.py)
@@ -25,13 +25,13 @@ Expects = dict[str, object]
 TYPE_CHECKING = False  # never true when it runs: the imports below are for the type checker alone
 if TYPE_CHECKING:
     from typing import Callable, Mapping
+    import records_task
     from records_carried import ListFile, ListStep
     from records_files import TurnFacts
     from session_types import Now  # this chat's current task
     from rulebook import Said  # a note's words and their rule
     from agentwork import Left  # a finished agent's work on no thread's branch
     from session_types import Event
-    import threadrecord  # a recorded thread's Record and Ask
 
 
 # ---------- keep going (the keep_going switch: the person walks away and answers only when needed) ----------
@@ -556,12 +556,12 @@ CLAIM = " Already committed? Call add_decision with `ask` {ask} and `commit` its
 
 
 def next_move(
-    record: threadrecord.Record, a: threadrecord.Ask, lv: str | None, branch: str | None
+    record: records_task.Record, a: records_task.Ask, lv: str | None, branch: str | None
 ) -> tuple[str, Expects]:
     """Say in one short line what an ask needs next, or nothing when it waits only on people's checks.
 
     It's read for ask a of a recorded thread, from its state in the record alone: an answer for a question's ask
-    or a Research one, else its plan (threadrecord.is_unplanned, start_ask's own rule), its start, a fix for a
+    or a Research one, else its plan (callrefusals.is_unplanned, start_ask's own rule), its start, a fix for a
     check of its that failed, its commit (the person's, where they do git: lv "hand", the fact keep going's
     words for an old thread read), then a run of the agent's own check not run since its last commit.
 
@@ -570,12 +570,12 @@ def next_move(
     With the line, the call or check run it asks for, by the ask's and check's IDs (send_done matches the agent's
     next call to it): {} where only an edit or a commit answers it, or nothing is asked.
     """
-    import threadrecord
+    import callrefusals
 
     ask = a["id"]
     if record["work"] == "question" or a["type"] == "Research":
         return "Answer it with add_decision (result Answered).", {"tool": "add_decision", "ask": ask}
-    if threadrecord.is_unplanned(record, a):
+    if callrefusals.is_unplanned(record, a):
         return "Call save_plan.", {"tool": "save_plan"}
     if not (a["started"] or a["made"]):
         return "Call start_ask.", {"tool": "start_ask", "ask": ask}
@@ -680,9 +680,10 @@ def work_left(e: Event, home: str, sid: str, cur: Now | None, over: bool) -> Wor
     filed = _to_start(home, sid) if cur and (over or (c and not open_steps)) else []
     w = cur["where"] if cur else None  # where(), read once by current
     lv = work_level.told_level(w.folder) if w else None
-    fix = fix_ask.to_fix(e, home, w, lv, cur.get("thread")) if cur and not over else []
+    by = time.monotonic() + levers.HOOK_ASK_SECONDS  # one deadline for every PR this Stop reads, inside the hook's own
+    fix = fix_ask.to_fix(e, home, w, lv, by, cur.get("thread")) if cur and not over else []
     back = left_open(home, sid)  # the thread this chat moved on from, left with steps open and no hand-off
-    return WorkLeft(cur, over, c, open_steps, mine, [n for n, _ in filed], [t for _, t in filed], w, lv, fix, back)
+    return WorkLeft(cur, over, c, open_steps, mine, [n for n, _ in filed], [t for _, t in filed], w, lv, fix, back, by)
 
 
 def _persons_move(
@@ -721,12 +722,12 @@ def _plan_to_approve(home: str, left: WorkLeft) -> bool:
     tid = cur.get("thread") if cur and not left.over else None
     if not (tid and w):
         return False
-    import repotop, threadlog, threadrecord
+    import repotop, threadlog, threadrecord, callrefusals
 
     if not repotop.due(w.folder).rule("R-plan-approved"):
         return False
     record = threadrecord.fold_events(threadlog.read_events(home, tid))
-    return record["plan"] is not None and threadrecord.waits_approval(record)
+    return record["plan"] is not None and callrefusals.waits_approval(record)
 
 
 def _nothing_left(e: Event, home: str, sid: str, left: WorkLeft, turn: TurnFacts) -> StopDecision:
@@ -745,9 +746,9 @@ def _nothing_left(e: Event, home: str, sid: str, left: WorkLeft, turn: TurnFacts
     ticked = bool(c and not left.open_steps and c["total"] and not c["archived"])
     merge = None
     if cur and ticked:
-        merge = fix_ask.to_merge(e, home, left.w, left.lv, cur.get("thread"), sid)
+        merge = fix_ask.to_merge(e, home, left.w, left.lv, left.by, cur.get("thread"), sid)
     elif left.over or (c and c["archived"]):
-        merge = fix_ask.chats_prs(home, sid, left.w, left.lv)
+        merge = fix_ask.chats_prs(home, sid, left.w, left.lv, left.by)
     if merge:  # the merge the settings make the agent's comes before the checks a PR's absence asks for
         sent_by(home, sid, "merge")
         shabash_line.say(merge[0])

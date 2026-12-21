@@ -2,7 +2,7 @@
 
 /pr asks for it (prompt_note.py finds the repo's own, thread_cmd.py writes the prompt). `## Before you merge`
 comes first everywhere, so nobody merges past a migration or a sign-off; the receipt lifts it and leads the PR
-with its own block (receipt.claude_says_left).
+with its own block (receiptwrite.claude_says_left).
 
   FORMAT, TEMPLATES       where a repo keeps its own: the team's format (.shabash/pr.md, words on how to write it), else
                           its PR template (headings to fill), each by its path
@@ -21,7 +21,7 @@ import flags, reads
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (the hooks carry a copy); mypy reads it the same
 if TYPE_CHECKING:
-    from records_carried import PrGuide
+    from records_prs import PrGuide
 
 FORMAT = os.path.join(".shabash", "pr.md")  # the team's own format, in words, replacing Shabash's
 TEMPLATES = (  # GitHub's own places for a PR template, the first found wins (GitHub's order)

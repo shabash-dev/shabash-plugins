@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from commit_stamps import PrStamp
     from rulebook import Said
     from session_types import Event
-    from threadrecord import Ask, Commit, Record
+    from records_task import Ask, Commit, Record
 
 OUTSIDE = "commit {sha} changed files outside {asks}'s folders. Call add_decision with that ask, commit, text and why."
 NO_ASK = (
@@ -124,10 +124,10 @@ def ticked(home: str, sid: str, tid: str, record: Record, ask: Ask) -> list[str]
     proved = any(x["ask"] == ask["id"] and x["whose"] == "agent" and x["state"] != "closed" for x in record["checks"])
     if proved or ask["result"]:
         return []
-    import threadrecord
+    import recordlines
 
     reopened = sum(
-        d.get("ask") == ask["id"] and d.get("result") == threadrecord.NOT_FINISHED for d in record["decisions"]
+        d.get("ask") == ask["id"] and d.get("result") == recordlines.NOT_FINISHED for d in record["decisions"]
     )
     key = f"{tid} {ask['id']} ticked {reopened}"
     return [TICKED.format(ask=ask["id"])] if fixcheck.once(home, SAID, sid, key) else []

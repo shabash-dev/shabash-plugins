@@ -53,6 +53,7 @@ import flags  # the data folder
 import belowfiles, checklist_text, listindex, threaddocs  # writes inside the checklists folder without following a link (open_below, replace_below)
 import levers  # SHORT_NAME_WORDS: how short a task's short name is; PLAN_LINES
 import note_text  # how many steps a list has, and what each one is, as every note says it
+import helper_input  # the agent's messages, read by the newest build
 import chat_tools  # told, for the hooks, that this chat has the tools
 import whose_chat  # whether the chat is one Shabash is in
 import gitwho  # one_commit: one task, one commit or PR, made once it's finished, in the words every note uses
@@ -137,7 +138,7 @@ def _texts(description: str) -> dict[str, object]:
 def _list(description: str, **fields: object) -> dict[str, object]:
     """Return the schema of a tool's field that holds a list of records with these fields.
 
-    Which of them a call needs is threadrecord.list_missing's to say.
+    Which of them a call needs is callrefusals.list_missing's to say.
     """
     return {"type": "array", "items": {"type": "object", "properties": fields}, "description": description}
 
@@ -649,13 +650,13 @@ def _session(a: Mapping[str, object]) -> str:
 def _refuse(lacks: list[str]) -> None:
     """Refuse a call that lacks something, in one line, with nothing written.
 
-    It's a typed call, refused by raising ValueError (threadrecord.format_refusal); one that lacks nothing
+    It's a typed call, refused by raising ValueError (callrefusals.format_refusal); one that lacks nothing
     goes on.
     """
     if lacks:
-        import threadrecord
+        import callrefusals
 
-        raise ValueError(threadrecord.format_refusal(lacks))
+        raise ValueError(callrefusals.format_refusal(lacks))
 
 
 # what the marks a call took tell the agent (_tell), said after the call's own answer or refusal (answer): each call's
@@ -726,7 +727,7 @@ def _typed_task(sid: str, given: str, a: Mapping[str, object]) -> dict[str, obje
     The taking checks it again on that thread's log, under the log's lock. None for a call made as today: one with
     none of `work`, `asks`, `questions`, that doesn't send a `todo` to a typed thread. Raises ValueError, the refusal.
     """
-    import chat_marks, thread_calls, threadrecord
+    import chat_marks, thread_calls, callwords, callrefusals
 
     asked = any(k in a for k in thread_calls.TASK_RECORD)
     if not asked and "todo" not in a:
@@ -739,11 +740,11 @@ def _typed_task(sid: str, given: str, a: Mapping[str, object]) -> dict[str, obje
         return None  # a list for a thread that isn't typed: made as today
     if asked and not tid and a.get("later") is not True:
         _refuse([FILED] if chat_marks.named_the_other_way(HOME, sid, _one_line(a.get("task"), 120), "tool") else [])
-    _refuse(threadrecord.list_missing("save_task", a, now, thread_calls.facts(HOME, sid, tid, a)(now)))
+    _refuse(callrefusals.list_missing("save_task", a, now, thread_calls.facts(HOME, sid, tid, a)(now)))
     _refuse(["park and close take no work or asks"] if a.get("park") else [])
     _refuse([] if cwd else [thread_calls.NO_FOLDER])
     words = thread_calls.said("save_task", a)
-    return {k: words[k] for k in (*thread_calls.TASK_RECORD, *threadrecord.SPEC_PARTS) if k in words}
+    return {k: words[k] for k in (*thread_calls.TASK_RECORD, *callwords.SPEC_PARTS) if k in words}
 
 
 def _take(sid: str, text: str, typed: Mapping[str, object]) -> str:
@@ -1175,17 +1176,17 @@ def _on_thread(call: str) -> Callable[[Mapping[str, object]], str]:
     """
 
     def run(a: Mapping[str, object]) -> str:
-        import chat_marks, thread_calls, threadrecord
+        import chat_marks, thread_calls, callrefusals
 
         sid = _session(a)
         cwd = _chat(sid) if sid else None
         on = chat_marks.current_task(HOME, sid) if sid else None
         tid = on.thread_id if on else None
         if not tid:
-            raise ValueError(threadrecord.format_refusal(["this chat's thread (save_task first)"]))
+            raise ValueError(callrefusals.format_refusal(["this chat's thread (save_task first)"]))
         now = thread_calls.record(HOME, tid)  # a thread with no log is answered here: an old one, or one with no asks
         _refuse(
-            threadrecord.list_missing(call, a, now, thread_calls.facts(HOME, sid, tid, {})(now))
+            callrefusals.list_missing(call, a, now, thread_calls.facts(HOME, sid, tid, {})(now))
             if not now["typed"]
             else []
         )
@@ -1329,7 +1330,7 @@ def answer(msg: Mapping[str, object]) -> dict[str, object] | None:
             "id": mid,
             "result": {
                 "protocolVersion": params.get("protocolVersion") or "2025-06-18",
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {"listChanged": True}},  # an update can change them (helper_input)
                 "serverInfo": {"name": "shabash", "version": VERSION},
             },
         }
@@ -1369,7 +1370,7 @@ def program_main() -> None:
     if _on() and _offered():
         standards.write_guide(listindex.ROOT)  # GUIDE, there before an agent reads save_plan's fields
     out: dict[str, object] | None
-    for line in sys.stdin:
+    for line in helper_input.read_messages():
         if not line.strip():
             continue
         try:

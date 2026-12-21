@@ -117,7 +117,7 @@ if TYPE_CHECKING:
         run: NotRequired[str]
         plain: NotRequired[
             bool
-        ]  # its words were read for code as it was saved (threadrecord._plain_words); absent on an older line
+        ]  # its words were read for code as it was saved (callwords.refuse_code_words); absent on an older line
 
     class PlanDecision(TypedDict):
         id: str  # D<n>
@@ -142,7 +142,7 @@ if TYPE_CHECKING:
     class Spec(TypedDict, total=False):
         """A task's product spec, as a line gives it and as the record keeps it.
 
-        The record's spec is threadrecord.Spec, folded from its lines. A line has the parts its save gave; the folded spec has every part, "" and [] for one never given."""
+        The record's spec is records_task.Spec, folded from its lines. A line has the parts its save gave; the folded spec has every part, "" and [] for one never given."""
 
         problem: str  # the problem as the person sees it
         success: str  # how they'll know it's solved

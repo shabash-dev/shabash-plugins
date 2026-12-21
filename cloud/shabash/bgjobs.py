@@ -2,7 +2,7 @@
 
 It's read from the session's transcript.
 
-Shared by the engine (live.background_jobs, which caches the read per file) and the Stop hook (open_jobs: nothing is
+Shared by the engine (chatjobs.background_jobs, which caches the read per file) and the Stop hook (open_jobs: nothing is
 sent while a job runs; list_detached_commands: the commands it asks Claude to stop once its list is done).
 
 Imports nothing outside the standard library but reads.py (what it reads, recorded), own.py (its own keep file),

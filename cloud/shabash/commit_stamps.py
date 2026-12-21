@@ -559,8 +559,10 @@ def claim_waiting(home: str, sid: str) -> list[str]:
     return [ensure_text(m.get("sha")) for m in waiting]
 
 
-def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
+def stamp_pr(home: str, sid: str, e: Event, head: str | None = None) -> list[PrStamp] | None:
     """Stamp each PR the command just opened with its thread, number, link, branch and repo.
+
+    head: the branch GitHub said the PR is from, when its link was read from GitHub by that branch (background_prs).
 
     The PR is matched to its thread by these IDs later, never by its title or when it was opened. Its repo is its
     link's (_pr_place). Its branch is the command's --head, else the branch checked out where gh ran, else GitHub's own
@@ -587,13 +589,13 @@ def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
     out: list[PrStamp] = []
     for i, url in enumerate(urls):
         words, ran = creates[i] if paired else creates[0]
-        head = tool_call.create_flag(words, tool_call.HEAD) if paired else None
+        branch_said = (tool_call.create_flag(words, tool_call.HEAD) or head) if paired else None
         carried = said[i] if paired else None
         d = ran or e.get("cwd") or ""
         w, here = _pr_place(
             home, sid, e, ran, url, bool(paired and tool_call.create_flag(words, tool_call.REPO)), github
         )
-        branch = head or (w.branch if paired and w and here else None)
+        branch = branch_said or (w.branch if paired and w and here else None)
         if not paired or (w and not here and not branch) or tool_call.expanded(branch):
             got = pr_head(url, d, deadline)
             if not got:

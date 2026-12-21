@@ -177,7 +177,7 @@ def own_transcript(e: Event) -> str | None:
     return flags.own_transcript(e.get("transcript_path"))
 
 
-def _lines_back(chats: reads.at, t: str) -> Iterator[bytes]:
+def lines_back(chats: reads.at, t: str) -> Iterator[bytes]:
     """Yield the transcript's lines from its last to its first.
 
     They're read from the end only as far as they're taken: a turn can be any length, so its start is looked for,
@@ -210,7 +210,7 @@ def turn_facts(t: str | None) -> TurnFacts:
         return {}
     chats = reads.at(os.path.dirname(t), "chat-tracking")  # the chat, named on its folder's line
     try:
-        return _facts(_lines_back(chats, t))
+        return _facts(lines_back(chats, t))
     except OSError:  # gone or unreadable: nothing known
         return {}
 

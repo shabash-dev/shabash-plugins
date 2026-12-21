@@ -41,7 +41,7 @@ if TYPE_CHECKING:
         number: int  # its PR's number
         ci: str  # its PR's checks (cistate.ci_state: passing, failing, running...)
         review: str  # GitHub's review decision (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED)
-        held: str  # "after": its merge waits for the thread it carries on (settle.mark_reviews' merge-after)
+        held: str  # "after": its merge waits for the thread it carries on (rowreview.mark_reviews' merge-after)
 
 
 # REVIEW_KINDS: a teammate's work you're asked about (work.js OTHERS); UNDER_WAY: Not started and In progress. Beside

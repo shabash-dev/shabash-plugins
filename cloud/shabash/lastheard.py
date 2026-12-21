@@ -69,8 +69,8 @@ def fold_events(
         if not _is_line(e):
             continue
         event = kinds.logged_event(e)  # read once: nothing below changes it
-        if event in ("Task", "Pushed", "Merged"):
-            # the agent naming its task (marks.py), or its push, PR or merge (for GitHub's side, live.hook_lines): none
+        if event in ("Task", "Pushed"):
+            # the agent naming its task (marks.py), or its push or PR (for GitHub's side, live.hook_lines): neither
             # says whether it's working
             continue
         prev: LiveEvent = out.get(e["sid"]) or {}

@@ -634,7 +634,7 @@ def _own_files() -> list[tuple[str, str]]:
 OWN_REFUSED = "this changes {what} ({where}), which only you set, in Shabash. Go on without changing it."
 
 
-# the records approve_plan reads as the person's yes (threadrecord._approve): an agent that writes a later message time,
+# the records approve_plan reads as the person's yes (callrefusals.refuse_approval): an agent that writes a later message time,
 # or an `approved` line in a task's log, could approve its own plan. (folder, what its files hold)
 def _own_records() -> list[tuple[str, str]]:
     import threadlog, turns
@@ -815,7 +815,7 @@ PLAN_FIRST_QUESTION = (
     "this step changes a file git tracks, and this thread is a question. Call save_task with work fix or change and "
     "its asks, then start_ask."
 )
-# a question with a commit stays a question (threadrecord._task: "work stays question"): the change is a thread of its own
+# a question with a commit stays a question (callrefusals.refuse_task: "work stays question"): the change is a thread of its own
 PLAN_FIRST_NEW = (
     "this step changes a file git tracks, and this thread is a question. Call save_task without its id to start a new "
     "thread for this change, with work fix or change, then start_ask."
@@ -1014,9 +1014,9 @@ def _waits(home: str, tid: str, first: "Yes | None", approve: "Yes | None") -> _
     coding's, approve: the plan-approval block's for the files' repo).
 
       a question    its work sized as a fix or a change (save_task with its id resizes it, unless an ask has a commit,
-                    which keeps the work a question: threadrecord._task, so then a new thread), under either rule
+                    which keeps the work a question: callrefusals.refuse_task, so then a new thread), under either rule
       approve on    a fix's or change's plan saved for every open ask (Record.unplanned), then the person's yes to
-                    the last one saved (threadrecord.waits_approval), whatever its size
+                    the last one saved (callrefusals.waits_approval), whatever its size
       first on      a change's plan for every open ask, once it needs a plan (Record.plan_needed): till then, `now`
                     is False, for _grown to count; a fix waits for nothing
       no work kind  a task kept in its task file, or moved in with none, under first alone: a change not yet grown,
@@ -1025,7 +1025,7 @@ def _waits(home: str, tid: str, first: "Yes | None", approve: "Yes | None") -> _
     held = approve or first
     if held is None:
         return None
-    import levers, threadlog, threadrecord
+    import levers, threadlog, threadrecord, callrefusals
 
     record = threadrecord.fold_events(threadlog.read_events(home, tid))
     unsized = not record["typed"] or record["work"] is None  # kept the file's way, or moved in with no kind
@@ -1045,7 +1045,7 @@ def _waits(home: str, tid: str, first: "Yes | None", approve: "Yes | None") -> _
     if approve:
         if asks:
             return _Wait(words=PLAN_APPROVAL_SAVE.format(asks=named), call="save_plan", now=True, yes=approve, ask=True)
-        if threadrecord.waits_approval(record):
+        if callrefusals.waits_approval(record):
             return _Wait(words=PLAN_APPROVAL_WAIT, call="approve_plan", now=True, yes=approve, ask=True)
         return None
     if record["work"] != "change" or not asks or not first:

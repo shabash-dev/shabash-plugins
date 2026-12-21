@@ -23,7 +23,8 @@ import flags, gitplace, levers, programpaths, programruns
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Mapping
     from typing_extensions import TypeGuard  # typing's own from 3.10
-    from records_carried import Gate, GhPR
+    from records_carried import Gate
+    from records_prs import GhPR
     from records_settings import ActOn
     from records_setup import TeamRules
 

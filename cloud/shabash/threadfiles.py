@@ -29,6 +29,7 @@ import base, checklist_text, kinds, listindex, listread, listwrite, standards, t
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
     from typing import Iterable, Mapping, Optional
+    import records_task
 
     from records_carried import ListStep
 
@@ -57,7 +58,7 @@ def _step(item: ListStep) -> list[str]:
     return lines + [f"  {label}: {v}" for label, v in said if v]
 
 
-def _list(record: threadrecord.Record) -> str:
+def _list(record: records_task.Record) -> str:
     """Return a typed thread's list text.
 
     A typed thread's list: its name, its header lines, its product spec (a `Problem:`, a `Success:` and a
@@ -101,7 +102,7 @@ def _list(record: threadrecord.Record) -> str:
     return "\n".join([*head, "", *steps, *tests, *_after(record)]) + "\n"
 
 
-def _list_tests(record: threadrecord.Record) -> list[str]:
+def _list_tests(record: records_task.Record) -> list[str]:
     """Return a moved thread's checks that its old doc's parts don't hold.
 
     A moved thread's checks, while it has no plan saved since, that aren't a line of its doc's parts (the old
@@ -115,11 +116,11 @@ def _list_tests(record: threadrecord.Record) -> list[str]:
     return ["", checklist_text.TESTING, *tests] if tests else []
 
 
-def _moved_doc(record: threadrecord.Record) -> threadlog.MovedDoc:
+def _moved_doc(record: records_task.Record) -> threadlog.MovedDoc:
     return record["doc"] or {}
 
 
-def _after(record: threadrecord.Record) -> list[str]:
+def _after(record: records_task.Record) -> list[str]:
     """Return a moved thread's In review steps and Follow-up lines.
 
     A moved thread's In review steps and its Follow-up lines, each started one as the old list marked it
@@ -140,7 +141,7 @@ def _after(record: threadrecord.Record) -> list[str]:
     return [*out, *(["", "## Follow-up", *follow] if follow else [])]
 
 
-def _test(c: threadrecord.Check, record: threadrecord.Record, under: bool = False) -> str:
+def _test(c: records_task.Check, record: records_task.Record, under: bool = False) -> str:
     """Return a check's line in the list.
 
     It goes under its step when `under` is set, else under Testing naming its step. It says tried (passed or failed,
@@ -155,7 +156,7 @@ def _test(c: threadrecord.Check, record: threadrecord.Record, under: bool = Fals
     return f"{TEST[c['whose']]}: {asked}"
 
 
-def _spec(record: threadrecord.Record, plan: threadlog.Event) -> str:
+def _spec(record: records_task.Record, plan: threadlog.Event) -> str:
     out: list[str] = []
     for ask in record["asks"]:
         said = plan.get("asks", {}).get(ask["id"], {})
@@ -167,7 +168,7 @@ def _spec(record: threadrecord.Record, plan: threadlog.Event) -> str:
     return "\n".join([*out, checklist_text.TESTING, *(_test(c, record) for c in record["checks"])]) + "\n"
 
 
-def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
+def _plan(record: records_task.Record, plan: threadlog.Event) -> str:
     """Return the plan's text, the thread's design doc.
 
     The plan's text, the thread's design doc: the standards read, then a fix's `## Cause`, or a change's
@@ -216,7 +217,7 @@ def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
 STEP_LINES = dict(zip(threadlog.STEP_CODE, ("Files", "Names", "Tests")))
 
 
-def _steps(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
+def _steps(record: records_task.Record, plan: threadlog.Event) -> list[str]:
     """Return the plan's Steps part: what each step changes and its tests, after a blank line.
 
     Each step it names is its spec id and words (`S1. Export offers CSV`), then a labelled line for each of its
@@ -237,7 +238,7 @@ def _steps(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
     return ["", "## Steps", *out[:-1]] if out else []
 
 
-def render_files(record: threadrecord.Record) -> tuple[str, Optional[str], Optional[str]]:
+def render_files(record: records_task.Record) -> tuple[str, Optional[str], Optional[str]]:
     """Return the list's, spec's and plan's texts of a typed thread, from its record alone.
 
     (the list's text, the spec's, the plan's) of a typed thread, from its record alone; a moved one's spec and

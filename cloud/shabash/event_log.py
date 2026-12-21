@@ -16,7 +16,6 @@ TYPE_CHECKING = False  # never true when it runs: the hook starts on every promp
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-    from kinds import LoggedEvent
     from session_types import Event
 
 
@@ -303,12 +302,11 @@ def record(e: Event, kind: str) -> dict[str, object]:
     if e.get("transcript_path"):
         rec["transcript"] = e["transcript_path"]  # its last write says whether Claude is still going
     if kind == kinds.NOTIFICATION:
-        if (
-            e.get("hook_event_name") == kinds.PERMISSION_REQUEST
-        ):  # Codex: what it wants to run, as Claude's prompt would say it
+        if e.get("hook_event_name") == kinds.PERMISSION_REQUEST:  # what it wants to run, as a permission notice says it
             inp = agentio.tool_input(e)
             what = inp.get("description") or inp.get("command") or e.get("tool_name") or ""
-            rec["msg"] = ("Codex needs your permission: " + re.sub(r"\s+", " ", str(what)))[:200]
+            said = f"{agents.name_agent(e['agent'])} needs your permission: "
+            rec["msg"] = (said + re.sub(r"\s+", " ", str(what)))[:200]
             rec["type"] = "permission_prompt"
         else:
             rec["msg"] = str(e.get("message") or "")[:200]
@@ -435,36 +433,3 @@ def alive(pid: int, mine: bool = False) -> bool:
     except PermissionError:  # running, as another user
         return not mine
     return True
-
-
-def newest_first(home: str, event: LoggedEvent) -> Iterator[tuple[float, dict[str, object]]]:
-    """Give each line of one kind in the events log with when it was written, the newest first.
-
-    From the log's last 300 KB, in seconds since 1970.
-    """
-    import datetime
-
-    try:
-        with own.open_bytes(os.path.join(home, "events.jsonl")) as fh:
-            fh.seek(0, 2)
-            fh.seek(max(0, fh.tell() - 300_000))
-            lines = fh.read().splitlines()
-    except OSError:  # no events yet: nothing on record
-        return
-    for line in reversed(lines):  # they're in the order written
-        e = _parsed(line) if f'"{event}"'.encode() in line else None
-        at = e.get("at") if e and kinds.logged_event(e) == event else None
-        if not e or not isinstance(at, str):
-            continue
-        try:
-            when = datetime.datetime.fromisoformat(at).timestamp()
-        except ValueError:  # not a time Shabash wrote: the line before says it
-            continue
-        yield when, e
-
-
-def is_any_in(folders: object, root: str) -> bool:
-    """Whether any of these folders is the repo's folder or inside it."""
-    top = os.path.realpath(root)
-    real = [os.path.realpath(f) for f in base.ensure_list(folders) if isinstance(f, str)]
-    return any(f == top or f.startswith(top + os.sep) for f in real)

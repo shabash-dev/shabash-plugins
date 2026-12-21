@@ -16,12 +16,13 @@ from __future__ import annotations
 import datetime, os, time
 
 import base, chat_marks, chat_place, commit_asks, commit_stamps, default_branch, ghrepo, prmarks, threadid, threadlog
-import threadrecord
+import callrefusals, threadrecord
 from thread_calls import Claim  # what its save writes with the decision
 
 TYPE_CHECKING = False  # never true when it runs: the helper loads no typing
 if TYPE_CHECKING:
     from typing import Mapping
+    import records_task
     from chat_place import ChatPlace
 
 NO_GIT = "no repo Shabash tracks has that commit. Give the whole ID git shows for it, or its PR's link as `pr`"
@@ -82,7 +83,7 @@ def _held(home: str, sid: str, was: str, stamp: Mapping[str, object], w: chat_pl
     return "its branch is that task's" if _links(w, stamp.get("branch"), was) else None
 
 
-def _commit(out: Claim, home: str, sid: str, tid: str, agent: str, now: threadrecord.Record, said: str) -> None:
+def _commit(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_task.Record, said: str) -> None:
     """Look up a commit by its ID in each ticked repo, and who has it."""
     if any(c["sha"] == said for c in now["commits"]):
         return  # the thread's already
@@ -128,16 +129,16 @@ def _commit(out: Claim, home: str, sid: str, tid: str, agent: str, now: threadre
         out.gone = {"by": threadlog.name_agent(agent), "kind": "commit", "sha": sha, "taken": True, "sid": sid}
 
 
-def _pr(out: Claim, home: str, sid: str, tid: str, agent: str, now: threadrecord.Record, said: object) -> None:
+def _pr(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_task.Record, said: object) -> None:
     """Look up a PR by its address, or by its number in the chat's own repo, and who has it."""
     github = chat_place.OnGitHub(home, time.monotonic())
-    at = threadrecord.pr_address(said)
+    at = callrefusals.pr_address(said)
     if at is None:
         if type(said) is not int or said in now["prs"]:
             return  # the thread's already, or no PR
         w = chat_place.where(chat_place.kept_folder(home, sid), home)
         repo = github.address(w.folder) if w else None
-        at = threadrecord.pr_address(f"https://github.com/{repo}/pull/{said}") if repo else None
+        at = callrefusals.pr_address(f"https://github.com/{repo}/pull/{said}") if repo else None
         if at is None:
             out.why = NO_LINK.format(n=said)
             return

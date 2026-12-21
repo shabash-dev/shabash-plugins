@@ -5,7 +5,7 @@ Their switch is design_checks.
 A rule in a file Claude is only pointed at goes unread, and nothing checks it was followed. So:
 
   a recorded thread             Claude saves its plan first, naming the rules it read by id in save_plan's
-                                `standards` (threadrecord.PLAN_NEEDS); a cloud session's plan names them on its
+                                `standards` (planrefusals.PLAN_NEEDS); a cloud session's plan names them on its
                                 first line (`Standards read:`, DOC_READ; DOCS_SHAPE)
   lists in the older format     their last step, `Stopped everything I started`, names the jobs Shabash still sees
                                 (end_ticked)

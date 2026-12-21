@@ -91,6 +91,7 @@ class WorkLeft(NamedTuple):
     lv: GitLevel | None  # the git steps the person's settings make the agent's (work_level.told_level)
     fix: list[tuple[str, str]]  # what its work reports isn't working: (the row's label, what the agent is told)
     back: tuple[str, str] | None  # the thread this chat moved on from with steps open (stop_sends.left_open)
+    by: float  # when GitHub's answers about its PRs are due, in time.monotonic's seconds (fix_ask.as_now)
 
     @property
     def work(self) -> bool:

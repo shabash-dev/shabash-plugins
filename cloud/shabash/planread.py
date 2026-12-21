@@ -23,7 +23,7 @@ fixes (plugin/agents/shabash-plan-reader.md):
   Word: "<the word>" (Design)
 
 - save_plan's answer (asked): ends with ASK, the one sentence that has the chat start the reader, while the plan just
-  saved is due a read (threadrecord.read_due), Plan before coding is on and the agent runs the reader.
+  saved is due a read (callrefusals.read_due), Plan before coding is on and the agent runs the reader.
 
 Claude Code's only: Codex's, Cursor's and Grok Build's profiles say they run no reader (hook_fallback["reader"],
 read through rulebook's `plan_read` moment): the reader's file is in Claude Code's agents folder, and Codex and Cursor
@@ -34,13 +34,13 @@ from __future__ import annotations
 
 import re
 
-import agentio, base, chat_marks, flags, listread, rulebook, threaddocs, threadlog, threadrecord
+import agentio, base, chat_marks, flags, listread, rulebook, threaddocs, threadlog, threadrecord, callrefusals
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Callable, Optional
 
-    import kinds
+    import kinds, records_task
     from session_types import Event
 
 NAME = "shabash-plan-reader"  # its frontmatter's name: Claude Code's agent_type for it
@@ -87,19 +87,19 @@ def is_reader(e: Event) -> bool:
     return e.get("agent_type") == NAME and runs_reader(agentio.profile(e).id)
 
 
-def asked(record: threadrecord.Record, agent: str, home: str) -> str:
+def asked(record: records_task.Record, agent: str, home: str) -> str:
     """Return the sentence that has the session start the plan reader, or nothing when no read is due.
 
     It's what save_plan's answer ends with (ASK, after a space), from the record as the log holds it once the
     plan is saved, so the plan just saved is its last. It's given while that plan is due a read
-    (threadrecord.read_due: a plan saved in answer to an unclear read isn't), Plan before coding is on and agent
+    (callrefusals.read_due: a plan saved in answer to an unclear read isn't), Plan before coding is on and agent
     runs the reader.
     """
-    due = runs_reader(agent) and flags.person_on(SWITCH, home) and threadrecord.read_due(record)
+    due = runs_reader(agent) and flags.person_on(SWITCH, home) and callrefusals.read_due(record)
     return f" {ASK}" if due else ""
 
 
-def _place(where: str, record: threadrecord.Record) -> Optional[threadlog.Unclear]:
+def _place(where: str, record: records_task.Record) -> Optional[threadlog.Unclear]:
     """Return the ask or plan part a place the reader named stands for, or None when the plan hasn't it.
 
     It's read by its ID: an ask of the record (S2 is R2) or a part this thread's plan has. None is for an S
@@ -150,7 +150,7 @@ def answer(text: str) -> list[str]:
     return lines[first:]
 
 
-def said(text: str, record: threadrecord.Record) -> tuple[kinds.ReadResult, list[threadlog.Unclear]]:
+def said(text: str, record: records_task.Record) -> tuple[kinds.ReadResult, list[threadlog.Unclear]]:
     """Judge from a reader's answer whether the plan is clear, and list each place that isn't.
 
     The places go by the record's IDs. The answer is one of:
@@ -198,7 +198,7 @@ def said(text: str, record: threadrecord.Record) -> tuple[kinds.ReadResult, list
     return ("clear", []) if restated and not other and open_asks <= restated else ("none", [])
 
 
-def _record(home: str, tid: Optional[str]) -> Optional[threadrecord.Record]:
+def _record(home: str, tid: Optional[str]) -> Optional[records_task.Record]:
     """Return a task's record from its log, or None when it has none that can be read.
 
     None is for no thread tid, an old one, or a log that can't be read (said in errors.log).
@@ -211,7 +211,7 @@ def _record(home: str, tid: Optional[str]) -> Optional[threadrecord.Record]:
     return threadrecord.fold_events(log) if threadlog.is_typed(log) else None
 
 
-def _write(home: str, tid: str, make: Callable[[threadrecord.Record], Optional[threadlog.Event]]) -> None:
+def _write(home: str, tid: str, make: Callable[[records_task.Record], Optional[threadlog.Event]]) -> None:
     """Add a line to a task's log, made from its record as it is at that moment.
 
     The record is as the log is once this writer holds it (threadlog.append_made), so two readers starting or
@@ -247,7 +247,7 @@ def started(e: Event, home: str) -> Optional[str]:
     if any(r["plan"] == record["plans"][-1] for r in record["reads"]):
         return ALREADY
 
-    def reading(now: threadrecord.Record) -> Optional[threadlog.Event]:
+    def reading(now: records_task.Record) -> Optional[threadlog.Event]:
         n = now["plans"][-1]
         if any(r["plan"] == n for r in now["reads"]) or any(u["agent"] == agent and u["plan"] == n for u in now["unanswered"]):  # fmt: skip
             return None
@@ -272,7 +272,7 @@ def finished(e: Event, home: str) -> None:
         record = _record(home, tid)
         if tid and record and _open(record, agent):
 
-            def read(now: threadrecord.Record) -> Optional[threadlog.Event]:
+            def read(now: records_task.Record) -> Optional[threadlog.Event]:
                 start = _open(now, agent)
                 if start is None:
                     return None
@@ -286,7 +286,7 @@ def finished(e: Event, home: str) -> None:
             return
 
 
-def _open(record: threadrecord.Record, agent: str) -> Optional[threadlog.Event]:
+def _open(record: records_task.Record, agent: str) -> Optional[threadlog.Event]:
     """Return the line for the plan a reader is still reading, or None when it has none.
 
     It's the reader's latest `reading` line in this record with no `read` line yet, by its agent's ID (a reader

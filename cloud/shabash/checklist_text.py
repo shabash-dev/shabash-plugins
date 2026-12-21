@@ -53,7 +53,7 @@ MERGED_IN = re.compile(r"(?m)^Merged in #(\d+) on \d{4}-\d\d-\d\d\.[ \t]*$")
 PROOF = re.compile(
     r"(?im)^Proof:[ \t]*(\S[^\n]*)$"
 )  # the rest of the line: read_matched_words(), cut to levers.PROOF_SHOWN_MAX
-# a header line's name is levers.HEADER_CHARS at most, here and in COMPANY and SHORT (threadrecord.list_missing refuses
+# a header line's name is levers.HEADER_CHARS at most, here and in COMPANY and SHORT (callrefusals.list_missing refuses
 # a longer one by that number; tests/test_threadrecord_missing.py holds the two together)
 OWNER = re.compile(r"(?im)^Owner:[ \t]*(\S[^\n]{0,59}?)[ \t]*$")
 # the work only changes files git ignores: no branch, no PR, Done once ticked with its Proof line

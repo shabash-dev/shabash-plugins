@@ -34,7 +34,8 @@ if TYPE_CHECKING:
     from typing import Dict, List, Optional, Tuple, TypedDict
 
     from kinds import TestKind, TestResult
-    from records_carried import ListFile, PrGuide
+    from records_carried import ListFile
+    from records_prs import PrGuide
 
     Check = Tuple[str, Optional[TestResult], TestKind]  # a `Test:` line: what it asks, its result if tried, whose
 

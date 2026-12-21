@@ -309,7 +309,7 @@ TOOL_LINE = "way: tool"  # in a note Shabash's save_task wrote, never the agent 
 _PLAIN_LINES = {"did": 160, "owner": 60, "scope": 240, "company": 60, "short": 0}
 _ID_LINES = ("id", "follows")  # the lines that name a thread by its ID
 # the lines that say a task's record (record), each with its most characters: its work and its picture's start and two
-# boxes, whose words the record's check counts (threadrecord.list_missing)
+# boxes, whose words the record's check counts (callrefusals.list_missing)
 RECORD_LINES = {"work": 20, "start": 240, "before": 240, "after": 240}
 
 

@@ -276,7 +276,7 @@ class Profile:
 #   app_opens_work    its Mac app takes its work when its program isn't here (srv_launch.app_for_work): the Codex app,
 #                     given the brief to paste; Claude's app is handed its session by claude itself, so it needs the
 #                     program, and Cursor's editor is found as Cursor (srv_launch.HERE)
-#   procs             its processes' names (live.read_agent_processes, agentio's twin)
+#   procs             its processes' names (agentprocs.read_agent_processes, agentio's twin)
 #   headless          the start of the command that runs it with nobody at the keyboard (runs.py's playbooks)
 #   own_switch        Shabash writes into its own files (Codex's, Cursor's), not Claude Code's (hooks_state.has_own_switch)
 #   says_waiting      its hooks say when it waits on the person (Cursor's have no such event: cursor.com/docs/agent/hooks)

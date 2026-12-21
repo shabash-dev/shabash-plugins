@@ -15,7 +15,8 @@ from checklist_text import ITEM, Line, STEP_ID, FENCE
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
-    from records_carried import Choice, DesignChoice, DocPart, DocRead, ListFile, PlanRead, Risk, TestLine, TurnedDown
+    from records_carried import ListFile, TestLine
+    from records_plan import Choice, DesignChoice, DocPart, DocRead, PlanRead, Risk, TurnedDown
 
 
 SPEC, PLAN = ".spec.md", ".plan.md"

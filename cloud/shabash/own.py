@@ -95,7 +95,7 @@ def _installed_app() -> list[str]:
     """Return where the Mac app that installed this hook is, or nothing in a plain checkout.
 
     It's for a hook, whose code is in the data folder: the app as it wrote ~/.shabash/bin/app-path
-    (hooks._copy_bin).
+    (hookfiles.copy_compiled_engine).
 
     Read only when a path is in none of the other roots.
     """
@@ -746,3 +746,13 @@ def start_detached_process(argv: Sequence[str], *, env: Mapping[str, str] | None
         start_new_session=True,
         env=env,
     )
+
+
+def replace_process(argv: Sequence[str]) -> None:
+    """Run one of Shabash's own programs in this process's place, keeping its open input and output.
+
+    It returns only by raising OSError, when the program can't start.
+    """
+    _program(argv)
+    whole = list(argv) if base.COMPILED else [sys.executable, *argv]
+    os.execv(whole[0], whole)

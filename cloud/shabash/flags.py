@@ -93,7 +93,7 @@ own_json = _own_json  # for other modules' files in the data folder: the same ob
 
 # Private mode: IT turns it on in the policy file only an admin can change (POLICY[0], with "private": true). Shabash's
 # server then gets only the sign-in, your plan, the update check and, on your press, the request that deletes your
-# account (account.PRIVATE_ALLOWS refuses the rest), and Shabash's AI and cloud sessions are off. No switch in the app
+# account (sentcalls.PRIVATE_ALLOWS refuses the rest), and Shabash's AI and cloud sessions are off. No switch in the app
 # turns it on or off, and the data folder's policy.json never turns it on: anyone on the Mac can write that one
 # in the data folder: Team's last read of teammates' branches (srv_team_git.team_read), which the helper's teammates reads
 TEAM_OVERLAP_FILE = "team-overlap.json"
@@ -107,7 +107,7 @@ def is_private_mode() -> bool:
     It's on when IT's policy file says "private": true, or doesn't read, which is read as the strictest, as policy.py
     does.
 
-    Shabash's server then gets only what account.PRIVATE_ALLOWS lets through.
+    Shabash's server then gets only what sentcalls.PRIVATE_ALLOWS lets through.
     """
     p = reads.at(POLICY[0], "policy")
     if not p.exists():
@@ -135,7 +135,7 @@ def app_gone() -> bool:
 
     Then every hook does nothing, so a person who throws Shabash away isn't left with it running.
 
-    ~/.shabash/bin/app-path is written by the app (hooks._copy_bin); with no such file (a checkout, the tests) the app
+    ~/.shabash/bin/app-path is written by the app (hookfiles.copy_compiled_engine); with no such file (a checkout, the tests) the app
     counts as present.
     """
     try:

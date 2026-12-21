@@ -4,7 +4,7 @@ The shortcuts are patterns over a line of code where a principle applies: a matc
 message, names or titles compared, a similarity score, a time window, an id built from a name) and one value
 kept of many (the first, the top few, the biggest). Over the whole repo it's tools/shortcuts.py that reads
 them (ENGINEERING.md §1); a recorded thread's plan names its design and its checks itself
-(threadrecord.PLAN_NEEDS), so no tick of its list asks about them.
+(planrefusals.PLAN_NEEDS), so no tick of its list asks about them.
 
 And the ids of the sections a thread's plan may say it read (section_ids, for thread_calls), and which helpers a
 plan's `reuses` names that its repo hasn't got (not_in_repo, a `git grep` by name).

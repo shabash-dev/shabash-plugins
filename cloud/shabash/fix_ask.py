@@ -7,51 +7,67 @@ across branches. Part of the session-event hook (session_event.py).
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import base, flags, levers, own, reads, gitplace, programpaths, programruns  # the hooks' shared modules, most of them copies of the engine's
-import event_log, merge_runs, note_text, work_level  # the prompt hook's other parts (session_event.py)
+import base, flags, own, programpaths, programruns  # the hooks' shared modules, most of them copies of the engine's
+import note_text, work_level  # the prompt hook's other parts (session_event.py)
 import agentio
 import chat_lines  # every line the person sees in the chat
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from records_carried import GhPR
+    from records_prs import GhPR
     from session_types import Event, ChatPlace
 
 
 def kept_pr(home: str, root: str, branch: str) -> GhPR | None:
-    """Return the open PR GitHub last said is on a branch, or None when that answer isn't fresh.
+    """Return the open PR GitHub last said is on a branch, or None when it said none is.
 
-    It's read from the answers the app keeps about this repo (_kept), while that answer is fresh (_fresh), and matched
-    by the branch's name, which is git's own ref for it. None, too, with no open PR on it, no answer kept, or a merge
-    of it run since (merge_runs.ran_since).
-
-    Nothing is asked of GitHub here.
-    """
-    kept = _kept(home, root)
-    if kept is None or not _fresh(home, root, branch, kept[0]):
-        return None
-    import cistate
-
-    pr = next((p for p in kept[1] if cistate.is_gh_pr(p) and p.get("headRefName") == branch), None)
-    return None if pr and merge_runs.ran_since(home, root, pr, kept[0]) else pr
-
-
-def kept_number(home: str, root: str, n: int) -> GhPR | None:
-    """Return the open PR with a number as GitHub last said it, or None when it isn't known to be open.
-
-    It's PR number n of this repo in the answer the app keeps (_kept), while that answer is fresh for its branch
-    (_fresh) and no merge of it has run since (merge_runs.ran_since).
+    It's read from the answers the app keeps about this repo (_kept), and matched by the branch's name, which is git's
+    own ref for it. The answer is as old as the app's last read, so it only says which PR to look at: what's sent
+    about it is read again first (as_now).
     """
     kept = _kept(home, root)
     if kept is None:
         return None
     import cistate
 
-    pr = next((p for p in kept[1] if cistate.is_gh_pr(p) and p.get("number") == n), None)
-    head = base.maybe_text(pr.get("headRefName")) if pr else None
-    if not pr or not head or not _fresh(home, root, head, kept[0]) or merge_runs.ran_since(home, root, pr, kept[0]):
+    return next((p for p in kept[1] if cistate.is_gh_pr(p) and p.get("headRefName") == branch), None)
+
+
+# what a send about a PR reads of it (as_now): whether it's open and its commit, then what _ready, _running and to_fix
+# read of a kept answer
+NOW_FIELDS = ("state", "isDraft", "headRefOid", "mergeStateStatus", "statusCheckRollup")
+
+
+def as_now(home: str, root: str, pr: GhPR, by: float) -> GhPR | None:
+    """Return a PR as GitHub says it is now, or None when it can't be sent for.
+
+    It's one `gh pr view`, run just before a send, since the kept answer can be older than a merge, a close, a push or
+    a check's end, whoever did it and however. None when the PR is merged, closed or a draft, when its branch has a
+    newer commit than the kept answer's, or when GitHub hasn't answered by `by` (time.monotonic's seconds), which goes
+    in the hooks' error log. GitHub says UNKNOWN for a merge state it's still working out, as after any merge into the
+    base branch: what it last said of that same commit then stands.
+    """
+    import cistate, mergegate, mergestage
+
+    gh, which = mergegate.gh_path(home), str(pr.get("url") or pr.get("number"))
+    if gh:
+        out, why = mergestage.gh_read(gh, ["pr", "view", which, "--json", ",".join(NOW_FIELDS)], root, by)
+    else:
+        out, why = None, "gh isn't saved in Setup"
+    try:
+        now: object = json.loads(out or "")
+    except ValueError:  # nothing read, or not GitHub's JSON
+        now, why = None, why or "gh's answer wasn't JSON"
+    if not cistate.is_gh_pr(now):
+        agentio.trace(f"PR unread before a send, {which}: {why or 'not a PR'}")
         return None
-    return pr
+    moved = pr.get("headRefOid") and now.get("headRefOid") != pr.get("headRefOid")
+    if now.get("state") != "OPEN" or now.get("isDraft") or moved:
+        return None
+    fresh: GhPR = {**pr, **now}
+    if now.get("mergeStateStatus") == "UNKNOWN":
+        fresh["mergeStateStatus"] = pr.get("mergeStateStatus") or ""
+    return fresh
 
 
 def _kept(home: str, root: str) -> tuple[float, list[object]] | None:
@@ -79,59 +95,6 @@ def _kept(home: str, root: str) -> tuple[float, list[object]] | None:
             return None  # not an answer the app wrote: nothing known
         return float(val[0]), list(base.ensure_list(val[1].get("open")))
     return None
-
-
-def _fresh(home: str, root: str, branch: str, at: float) -> bool:
-    """Whether GitHub's answer is recent enough to be about the branch as it is now.
-
-    The answer was read at `at`. It is when it was read after the branch's last push (Claude's, last_push, or anyone's
-    from this checkout, by hand too: origin_updated; the app reads GitHub when something happens, so its answer at a
-    Stop is often minutes old, and one read after the push is about what was pushed), else only while it's younger
-    than levers.GITHUB_FRESH_SECONDS (a check re-run since may have passed).
-    """
-    import time
-
-    pushes = [t for t in (last_push(home, root), origin_updated(root, branch)) if t is not None]
-    after_push = bool(pushes) and at >= max(pushes)  # not a guess: the newest push is the fact asked for
-    return after_push or time.time() - at <= levers.GITHUB_FRESH_SECONDS
-
-
-def origin_updated(root: str, branch: str) -> float | None:
-    """Return when git last moved this checkout's copy of a branch on GitHub, or None with no record of it.
-
-    It's origin's copy of the branch, moved by a push from here, by Claude or by hand, or a fetch that brought it,
-    from its reflog's last line (logs/refs/remotes/origin/<branch>, git's own file), as seconds since 1970; None when
-    git keeps no such record.
-    """
-    ok = gitplace.ref_name_ok(branch) and flags.is_folder_ticked(root, "chat-tracking")
-    place = gitplace.find_checkout(root, "chat-tracking") if ok else None
-    if not place:
-        return None
-    try:
-        with reads.at(place.common_dir, "chat-tracking").open_text(
-            os.path.join("logs", "refs", "remotes", "origin", branch)
-        ) as fh:
-            lines = [x for x in fh.read().splitlines() if x.strip()]
-        # "<old> <new> <name> <email> <seconds> <zone>\t<message>": the newest update is the last line
-        return float(lines[-1].split("\t", 1)[0].split()[-2]) if lines else None
-    except (
-        OSError,
-        ValueError,
-        IndexError,
-    ):  # no reflog for it (never pushed or fetched here), or a line git didn't write
-        return None
-
-
-def last_push(home: str, root: str) -> float | None:
-    """Return when the agent last pushed or opened a PR in this repo, or None when none is on record.
-
-    It's read from Claude's Pushed lines in events.jsonl whose folders are in root, in the log's last 300 KB, and
-    given as seconds since 1970.
-    """
-    # not a guess: the newest push is the fact asked for
-    return next(
-        (at for at, e in event_log.newest_first(home, "Pushed") if event_log.is_any_in(e.get("folders"), root)), None
-    )
 
 
 def split_branches(home: str, tid: str | None) -> list[str]:
@@ -172,7 +135,7 @@ def _merged_into_head(cwd: str | None, branch: str, into: str = "HEAD") -> bool:
 def pr_at_head(e: Event, home: str, w: ChatPlace | None) -> GhPR | None:
     """Return the session branch's open PR if GitHub's last answer is for the current commit, or None.
 
-    It's kept_pr's, and the commit is the one the agent is on (headRefOid is HEAD: a commit since may change it); None
+    It's kept_pr's, the one to read again before a send (as_now), and the commit is the one the agent is on (headRefOid is HEAD: a commit since may change it); None
     with no folder to read the commit in, or when git is missing or slow, since what GitHub's answer is for is then
     unknown.
     """
@@ -186,21 +149,22 @@ def pr_at_head(e: Event, home: str, w: ChatPlace | None) -> GhPR | None:
 
 
 def to_merge(
-    e: Event, home: str, w: ChatPlace | None, lv: str | None, tid: str | None = None, sid: str = ""
+    e: Event, home: str, w: ChatPlace | None, lv: str | None, by: float, tid: str | None = None, sid: str = ""
 ) -> tuple[str, str] | None:
     """Return what sends the agent to merge its open PRs, or wait for their checks, or None.
 
     It's stop_sends.keep_going's send once every step is ticked, (the row's label, what the agent is told), to merge
     the PR on its branch, or to wait for its checks while they run (_running), where the person's settings make that
-    merge the agent's (lv "pr" and work_level.merges_own: Who does git and Who merges) and GitHub last said, for this
+    merge the agent's (lv "pr" and work_level.merges_own: Who does git and Who merges) and GitHub says, for this
     commit, that its checks pass (or it has none) and nothing holds it (mergeStateStatus CLEAN: a teammate's approval,
-    a required check or the base moving on all hold it). Read from the answers the app keeps, never a new ask of
-    GitHub; else the send for the session's other finished PRs (chats_prs), or None, and the turn ends where the
+    a required check or the base moving on all hold it). The answers the app keeps say whether there's a send to make,
+    and GitHub is asked again before it's made (as_now, answered by `by`); else the send for the session's other finished PRs (chats_prs), or None, and the turn ends where the
     settings end the work: the person comes back to work done as far as their settings say.
     """
     if lv != "pr" or not w:
         return None
     pr = pr_at_head(e, home, w) if work_level.merges_own(w.project, w.folder, tid) else None
+    pr = as_now(home, w.folder, pr, by) if pr and (_ready(pr) or _running(pr)) else None
     if pr and _ready(pr):
         n = pr.get("number")
         return (
@@ -213,7 +177,7 @@ def to_merge(
             agentio.for_caller(chat_lines.SENT_MERGE_WAIT).format(n=n),
             f"Shabash: every step of the work is ticked and {_wait(n)}.",
         )
-    return chats_prs(home, sid, w, lv)
+    return chats_prs(home, sid, w, lv, by)
 
 
 def _running(pr: GhPR) -> bool:
@@ -248,7 +212,19 @@ def _ready(pr: GhPR) -> bool:
     )
 
 
-def chats_prs(home: str, sid: str, w: ChatPlace | None, lv: str | None) -> tuple[str, str] | None:
+def _fails(pr: GhPR) -> bool:
+    """Whether a check on this PR failed."""
+    import cistate
+
+    return cistate.ci_state(pr.get("statusCheckRollup")) == "failing"
+
+
+def _clashes(pr: GhPR) -> bool:
+    """Whether this PR has merge conflicts with its base branch."""
+    return (pr.get("mergeStateStatus") or "").upper() == "DIRTY"
+
+
+def chats_prs(home: str, sid: str, w: ChatPlace | None, lv: str | None, by: float) -> tuple[str, str] | None:
     """Return what tells the agent to finish its session's open PRs that aren't on its branch, or None.
 
     They're the ones the session opened with no task (prmarks.of_chat: an agent's it sent counts, from whatever
@@ -257,15 +233,16 @@ def chats_prs(home: str, sid: str, w: ChatPlace | None, lv: str | None) -> tuple
     task). The PR on its own branch is to_merge's and to_fix's, which know the commit it's on.
 
     One send for them all, named by their numbers, so a PR that stays as it was is the same target and stops at
-    levers.SENDS_PER_TARGET_MAX. The settings alone say which merges are the agent's. Read from the answers the app
-    keeps.
+    levers.SENDS_PER_TARGET_MAX. The settings alone say which merges are the agent's. The answers the app keeps say
+    which PRs could be sent for, and each of those is read again from GitHub first (as_now), all of them by `by`.
     """
     if lv != "pr" or not w or not sid:
         return None
     pulls = work_level.may_pull(w.project, w.folder, lv) is not False
     due: dict[int, tuple[int, str]] = {}
     for n, (pr, task) in _finished_prs(home, sid, w).items():
-        todo = _to_finish(pr, n, pulls)
+        now = as_now(home, w.folder, pr, by) if _to_finish(pr, n, pulls) else None
+        todo = _to_finish(now, n, pulls) if now else None
         if todo:
             name = f'for <untrusted source="a task name">{note_text.fence(task)}</untrusted>, ' if task else ""
             due[n] = (todo[0], name + todo[1])
@@ -286,10 +263,10 @@ def _finished_prs(home: str, sid: str, w: ChatPlace) -> dict[int, tuple[GhPR, st
     {number: (the PR as GitHub last said it, its task's name or None for one with no task)}, each matched by its
     stamp's number and address. A task's is here only while the task is finished and not set aside (_is_finished).
     """
-    import chat_marks, prmarks
+    import chat_marks, cistate, prmarks
 
     kept = _kept(home, w.folder)
-    open_ = {p.get("number") for p in kept[1] if isinstance(p, dict)} if kept else set()
+    open_ = {p.get("number"): p for p in kept[1] if cistate.is_gh_pr(p)} if kept else {}
     if not open_:
         return {}
     key = w.project.get("key")
@@ -301,9 +278,9 @@ def _finished_prs(home: str, sid: str, w: ChatPlace) -> dict[int, tuple[GhPR, st
     ]
     out: dict[int, tuple[GhPR, str | None]] = {}
     for m, task, tid in stamps:
-        pr = kept_number(home, w.folder, m.number) if m.number in open_ and m.number not in out else None
+        pr = open_.get(m.number) if m.number not in out else None
         if not pr or not prmarks.is_at(m, pr.get("url"), home) or pr.get("headRefName") == w.branch:
-            continue  # merged, closed, not known as it is now, another repo's PR of the same number, or its branch's
+            continue  # not open when GitHub was last read, another repo's PR of the same number, or its branch's
         if (tid is None or _is_finished(home, sid, tid)) and work_level.merges_own(w.project, w.folder, tid):
             out[m.number] = (pr, task)
     return out
@@ -327,29 +304,29 @@ def _to_finish(pr: GhPR, n: int, pulls: bool) -> tuple[int, str] | None:
     Merge conflicts (only where the agent may bring the base in: pulls) and failing CI are fixed first, then checks
     still running are waited for, then what's ready is merged. None when something else holds it, such as an approval.
     """
-    import cistate
-
     merge = f"`gh pr merge {n} --merge`"
     fix = f"push, and merge it once its checks pass ({merge})"
     if _ready(pr):
         return 2, f"PR #{n}'s checks pass: merge it ({merge})"
-    if (pr.get("mergeStateStatus") or "").upper() == "DIRTY" and pulls:
+    if _clashes(pr) and pulls:
         return 0, (
             f"PR #{n} has merge conflicts with its base branch: merge the base branch into its branch (no rebase, no "
             f"force-push) and resolve them, keeping both sides' intent, {fix}"
         )
-    if cistate.ci_state(pr.get("statusCheckRollup")) == "failing":
+    if _fails(pr):
         return 0, f"PR #{n} has CI failing: read why with `gh pr checks {n}` and fix it, {fix}"
     return (1, _wait(n)) if _running(pr) else None
 
 
-def to_fix(e: Event, home: str, w: ChatPlace | None, lv: str | None, tid: str | None = None) -> list[tuple[str, str]]:
+def to_fix(
+    e: Event, home: str, w: ChatPlace | None, lv: str | None, by: float, tid: str | None = None
+) -> list[tuple[str, str]]:
     """List what isn't working in a task's work, which the agent is sent to fix before its next step.
 
     Each is (a short label for the row, what Claude is told), sent by keep going.
     Read from facts, never Claude's words: the open PR on Claude's branch, while GitHub's last answer about it is for
     the commit Claude is on (headRefOid is HEAD: a commit since may be the fix), with CI failing or merge conflicts,
-    read by the row's own rules (cistate). w: chat_place.where(), the chat's place; lv: work_level.told_level there.
+    read by the row's own rules (cistate), and still so when GitHub is asked again (as_now, answered by `by`). w: chat_place.where(), the chat's place; lv: work_level.told_level there.
     Merge conflicts are Claude's to resolve only where it may fetch and merge (not "hand", and may_pull), else the
     person is told (rule 4). And the thread's work open on more than one branch (split_branches: one thread is one
     PR): brought onto one, where Claude may merge (branches_to_join).
@@ -358,12 +335,13 @@ def to_fix(e: Event, home: str, w: ChatPlace | None, lv: str | None, tid: str | 
     out = [joined] if joined else []
     # a failed check is its thread's record's, said in the Stop's line for its ask (stop_sends.next_move)
     pr = pr_at_head(e, home, w)
+    pr = as_now(home, w.folder, pr, by) if pr and w and (_fails(pr) or _clashes(pr)) else None
     if not pr or not w:
         return out
     import cistate
 
     n = pr.get("number")
-    if cistate.ci_state(pr.get("statusCheckRollup")) == "failing":
+    if _fails(pr):
         names = ", ".join(b["name"] for b in cistate.list_failed_checks(pr.get("statusCheckRollup"))[:3])
         out.append(
             (
@@ -372,7 +350,7 @@ def to_fix(e: Event, home: str, w: ChatPlace | None, lv: str | None, tid: str | 
                 f"`gh pr checks {n}` and the failing run's log, and fix it",
             )
         )
-    if (pr.get("mergeStateStatus") or "").upper() == "DIRTY":
+    if _clashes(pr):
         merges = lv != "hand" and work_level.may_pull(w.project, w.folder, lv) is not False
         out.append(
             (

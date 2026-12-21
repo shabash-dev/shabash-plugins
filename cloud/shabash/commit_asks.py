@@ -1,6 +1,6 @@
 """Record which of a typed thread's steps a commit changed.
 
-An ask here is a step of the work (threadrecord.Ask), never the person's typed messages (asks.py). Which asks a
+An ask here is a step of the work (records_task.Ask), never the person's typed messages (asks.py). Which asks a
 commit changed (docs/THREAD-RECORD.md step 3) is kept with the commit's stamp (commit-marks.jsonl) and its line in
 the thread's log:
 

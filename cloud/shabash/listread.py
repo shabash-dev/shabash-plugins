@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import datetime, os, re
 import base, belowfiles, endsteps, flags, kinds, levers, listchecks, listindex, own, threaddocs, threadid
-import threadlog, threadrecord
+import taskcommits, threadlog, threadrecord
 from checklist_text import (
     CARRIES_ON,
     COMPANY,
@@ -51,6 +51,7 @@ TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's
 
 if TYPE_CHECKING:
     from typing import Iterable
+    import records_task
     from records_carried import ListFile, ListSpec, ListStep, TestLine
 
 
@@ -204,9 +205,9 @@ def find_list_by_key(company: str, key: str | None) -> ListFile | None:
 
 
 # each list as read_file last read it, by its folder and path: (the files that read took, _list_inputs; what its record
-# took from outside its log, threadrecord.Outside; its answer), so a build reads only the lists whose inputs changed,
+# took from outside its log, taskcommits.Outside; its answer), so a build reads only the lists whose inputs changed,
 # not every list of every company. One answer a list, never handed out itself: each caller gets its own copy
-_LISTS: dict[tuple[str, str], tuple[tuple[object, ...], threadrecord.Outside, ListFile]] = {}
+_LISTS: dict[tuple[str, str], tuple[tuple[object, ...], taskcommits.Outside, ListFile]] = {}
 _LISTS_MAX = 20_000  # lists kept, as _DOCS
 
 
@@ -224,7 +225,7 @@ def _list_inputs(p: str) -> tuple[object, ...]:
     A kept read is used only while none of them changed.     The list's identity, its spec and plan by identity (with_doc_tests), the Plan checks switch, and its thread's log
     by identity, since a recorded thread's list is read from it; the log's part is None for a list that isn't one
     thread's own or has no log. What a record takes from outside its log, such as its PR's jobs in CI, is
-    threadrecord.Outside's to say."""
+    taskcommits.Outside's to say."""
 
     log = threadlog.build_log_path(listindex.DATA, _own_thread(p))
     return (_ident(p), *doc_inputs(p), log and _ident(log))
@@ -280,7 +281,7 @@ def read_file(p: str) -> ListFile | None:
     before, kept = _list_inputs(p), _LISTS.get((listindex.ROOT, p))
     if kept is not None and kept[0] == before and kept[1].holds():
         return copy.deepcopy(kept[2])
-    outside = threadrecord.Outside(listindex.DATA)
+    outside = taskcommits.Outside(listindex.DATA)
     got = _read_file_now(p, outside)
     if got is not None and _list_inputs(p) == before:  # kept only when nothing it read changed meanwhile
         if len(_LISTS) >= _LISTS_MAX:
@@ -289,7 +290,7 @@ def read_file(p: str) -> ListFile | None:
     return got
 
 
-def _read_file_now(p: str, outside: threadrecord.Outside) -> ListFile | None:
+def _read_file_now(p: str, outside: taskcommits.Outside) -> ListFile | None:
     """Read the list at p now, from its record or its text; None when it can't be read.
 
     What read_file keeps. A recorded thread's list is built from its log's record, any other from the file's text.
@@ -343,9 +344,9 @@ def list_read(
 
 def _pressed_by(
     out: ListFile,
-    dropped: list[threadrecord.Ask],
-    lines: list[threadrecord.DroppedLine],
-    follow: list[threadrecord.FollowUp],
+    dropped: list[records_task.Ask],
+    lines: list[records_task.DroppedLine],
+    follow: list[records_task.FollowUp],
 ) -> None:
     """Set on a recorded thread's list what a press sends back for its steps taken off and its follow-ups.
 
@@ -411,7 +412,7 @@ def _set_header(
         out["review"] = review
 
 
-def from_record(record: threadrecord.Record, p: str, text: str, mtime: float) -> ListFile:
+def from_record(record: records_task.Record, p: str, text: str, mtime: float) -> ListFile:
     """Return the list at p of a recorded thread, built from its record rather than its file's words.
 
     A typed or moved thread; text and mtime are its file's, kept for its writers. Every key a reader takes is filled
@@ -489,7 +490,7 @@ def _spec_shown(spec: threadlog.Spec) -> ListSpec | None:
     return shown
 
 
-def _merged_in(record: threadrecord.Record, text: str) -> int | None:
+def _merged_in(record: records_task.Record, text: str) -> int | None:
     """Return the PR a recorded thread's list put away in done/ shipped in, or None.
 
     A moved thread's by its `pr` line the move marked merged, never its file's words; a typed one's by the line

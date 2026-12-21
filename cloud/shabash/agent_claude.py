@@ -54,10 +54,16 @@ def find_unsaid_reason(e: Mapping[str, object]) -> str | None:
     return "unsaid" if "returnCodeInterpretation" in out else None
 
 
-# a shell step that failed: whether a check the agent marked for its thread failed (check_runs.py). Not in
-# agent_shared.CLAUDE_ENTRIES, which Grok Build shares: its hooks aren't seen to say how a step went (tells_passed).
-# Cursor's is its own postToolUseFailure entry (agent_cursor.py)
-FAILED_STEP: dict[str, list[tuple[str | None, str]]] = {"PostToolUseFailure": [("Bash", "session_event.py")]}
+# a step that failed, of any tool: whether a check the agent marked for its thread failed (check_runs.py), and that
+# the asker went on after a permission prompt (session_event._answered). A permission prompt, before it shows: who asks,
+# by agent_id, so a helper agent's question is its own (session_event._asking); the hook prints nothing, so Claude
+# Code decides the permission as it would without it. Not in agent_shared.CLAUDE_ENTRIES, which Grok Build shares: its
+# hooks aren't seen to say how a step went (tells_passed). Cursor's is its own postToolUseFailure entry
+# (agent_cursor.py). Each goes in at a press that shows it (kinds.ENTRIES_PRESSED)
+FAILED_STEP: dict[str, list[tuple[str | None, str]]] = {
+    "PostToolUseFailure": [("*", "session_event.py")],
+    "PermissionRequest": [("*", "session_event.py")],
+}
 
 PROFILE: dict[str, object] = dict(
     id="claude",

@@ -43,7 +43,7 @@ import base
 
 # the hook's parts, one concern each: this file is its main() and the events it answers alone. A module is compiled
 # once and kept between runs; the file a hook starts as is compiled on every run
-import after_tool, chat_branch, chat_place, cleanup_ask, day_start, event_log, mark_box, merge_runs, prompt_note
+import after_tool, chat_branch, chat_place, cleanup_ask, day_start, event_log, mark_box, prompt_note
 import standing_rules, step_folder, turns  # compact_note, parks and stop_sends load for the events that use them: most are tool steps
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
@@ -96,11 +96,19 @@ def _change_askers(home: str, mark: str, change: Callable[[set[str]], set[str]])
 def _asking(mark: str, kind: str, e: Event, rec: Mapping[str, object], home: str) -> None:
     """Mark who is asking the person something, or that nobody is once a prompt came or the turn ended.
 
+    The asker is the one the event names (_asker). Claude Code's permission notice names no agent, but its
+    PermissionRequest, which fires first, does: so a notice that names none, while someone is marked, is that same
+    question, and adds nobody (taking it as the session's would keep the session asking after the helper's answer).
     The marks a tool step ends are _answered's.
     """
+
+    def ask(had: set[str]) -> set[str]:
+        unnamed = not _asker(e) and e.get("hook_event_name") == kinds.NOTIFICATION
+        return had if unnamed and had and rec.get("type") == "permission_prompt" else had | {_asker(e)}
+
     with agentio.traced("session_event asking"):  # the event is logged all the same
         if kind == kinds.NOTIFICATION and kinds.is_asking_notice(rec.get("type"), rec.get("msg")):
-            _change_askers(home, mark, lambda had: had | {_asker(e)})
+            _change_askers(home, mark, ask)
         elif kind in (kinds.PROMPT, kinds.STOP) and own.is_path_there(mark):
             _change_askers(home, mark, lambda _: set())
 
@@ -109,10 +117,11 @@ def _answered(e: Event, home: str, mark: str | None) -> bool:
     """Whether this step means the person answered the last open question, which is then no longer marked.
 
     Only a step of the one that asked says so: another agent's in the same session runs while the question is still open.
-    Claude Code's documented fields for a notice name no agent, so one that names none is taken as the session's own: a
-    sent agent's question then stays marked until the session's next step, which comes when the agent reports back, or
-    its next prompt or Stop. Ending it at any agent's step would hide a question that's still open, and leave the person
-    untold. One stat when nothing is asked.
+    Who asked is the agent its PermissionRequest named (_asking); with no such entry in the agent's settings, a notice
+    that names none is taken as the session's own, and a sent agent's question then stays marked until the session's
+    next step, or its next prompt or Stop. A sent agent's SubagentStop ends its question too (agent_stopped). Ending it
+    at any agent's step would hide a question that's still open, and leave the person untold. One stat when nothing is
+    asked.
     """
     if not mark or not own.is_path_there(mark):
         return False
@@ -170,8 +179,8 @@ def step_failed(e: Event) -> None:
     step as a run of one of its thread's checks, that check's failed result is kept (after_tool.check_ran),
     and a commit a script made before it failed is stamped (after_tool.scripted_commits). A run of the check a
     keep-going send named answers that send, failed or not (stop_sends.send_done). A step that ran and failed was
-    allowed, as one that passed was, so it ends its question too (_went_on): shell steps only, since the entry in
-    Claude Code's settings is for Bash (agent_claude.FAILED_STEP).
+    allowed, as one that passed was, so it ends its question too (_went_on), whatever the tool (agent_claude.FAILED_STEP);
+    check_ran and scripted_commits read shell steps alone.
 
     Nothing else is read or kept of it, and the agent is told nothing.
     """
@@ -336,7 +345,9 @@ def main() -> None:
         return
     kind = e.get("hook_event_name") or ""
     if kind == kinds.PERMISSION_REQUEST:
-        kind = kinds.NOTIFICATION  # Codex is about to ask you: what Claude's permission prompt says
+        kind = (
+            kinds.NOTIFICATION
+        )  # the agent is about to ask you, naming who asks (_asking); its answer decides nothing
     if kind in ANSWERED_ALONE:
         return ANSWERED_ALONE[kind](e)
     if kind not in kinds.FILED_EVENTS:
@@ -480,11 +491,9 @@ def _answer_tool(e: Event, home: str, sid: str, took: TookMark | None) -> None:
 
 
 def _tool_logged(e: Event, home: str, mark: str | None) -> bool:
-    """Log what a tool step sent, merged or applied, and return whether it ends what was asked."""
+    """Log what a tool step sent or applied, and return whether it ends what was asked."""
     with agentio.traced("session_event sent"):  # not on record; the question it answers still ends
         after_tool.log_sent(e, home)
-    with agentio.traced("session_event merged"):
-        merge_runs.log(e, home)
     with agentio.traced("session_event applied"):
         after_tool.log_applied(e, home)
     return _answered(e, home, mark)
@@ -494,14 +503,16 @@ def _stop(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | None:
     """Settle what a turn's end leaves to check, then return what the agent is sent on with, or None.
 
     In order: a rewind with no tool step checked (else checked at its first: nothing to say), whether the
-    turn was already carried on (Cursor's read from its loop_count), keeping the checks it says it did, then
-    what Stop sends.
+    turn was already carried on (Cursor's read from its loop_count), keeping the checks it says it did, tying each
+    PR a background command this turn heard finish opened (background_prs), then what Stop sends, which sees them.
     """
-    import stop_sends
+    import background_prs, stop_sends
 
     standing_rules.rewound(e, home, sid)
     e["stop_hook_active"] = agentio.carried_on(e, home)
     _keep_checks(e, home, sid)
+    with agentio.traced("session_event background prs"):
+        background_prs.stamp_background_prs(home, sid, e)
     return stop_sends.stop_send(e, home, sid, rec)
 
 

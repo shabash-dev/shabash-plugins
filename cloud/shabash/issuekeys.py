@@ -24,8 +24,9 @@ TEAM_TICKET_UPPER = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,9})-(\d{1,6})(
 # a ticket number that looks like a year (pilot-offers-2026): not a ticket unless its prefix is certain
 YEAR = re.compile(r"(19|20)\d\d")
 
+# a GitHub owner may hold an underscore: a company's own accounts (Enterprise Managed Users) end in _<company>
 _TRACKER_KEY = r"[A-Za-z][A-Za-z0-9]{0,9}-[0-9]{1,7}"  # SHA-31
-_GITHUB_KEY = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}#[0-9]{1,7}"  # owner/repo#12
+_GITHUB_KEY = r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}#[0-9]{1,7}"  # owner/repo#12
 # either kind, a GitHub issue's first: acme-2/app#12 starts as a tracker's key does (acme-2)
 _EITHER_KEY = f"(?:{_GITHUB_KEY}|{_TRACKER_KEY})"
 # an open issue's key, a tracker's or a GitHub issue's, matched whole against the keys Shabash read (openissues)
@@ -39,7 +40,7 @@ LINEAR_ID_IN_BRANCH = re.compile(r"([a-z][a-z0-9]{1,6}-\d{1,6})")
 # a Jira issue key as Jira makes them (PAY-100): only one of these is put in a search or asked for by key
 JIRA_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,19}-\d{1,9}")
 # a GitHub issue's key, owner/repo#12, with its owner, repo and number as groups
-GITHUB_ISSUE_KEY = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})#([0-9]{1,7})")
+GITHUB_ISSUE_KEY = re.compile(r"([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]{1,100})#([0-9]{1,7})")
 # a GitHub issue's key in a plan item's title (backlog): owner/repo#57
 GITHUB_ISSUE_IN_TITLE = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+)\b")
 # the issue number a branch starts with, as GitHub's own "Create a branch" names it: 123-fix-login, robin/123-fix-login,

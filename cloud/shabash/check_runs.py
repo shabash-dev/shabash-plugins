@@ -36,6 +36,7 @@ import base, commit_asks, flags, own, programpaths, programruns, reads, threadfi
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
     from typing import Optional, Tuple
+    import records_task
     from commit_asks import Changed
 
     Inputs = Tuple[bool, Optional[list[threadlog.Seen]], list[str]]  # read_check_inputs' answer
@@ -369,7 +370,7 @@ def record_result(
         return None
 
 
-def _carries(c: threadrecord.Check, changed: Changed, still: list[tuple[str, bool]] | None) -> bool:
+def _carries(c: records_task.Check, changed: Changed, still: list[tuple[str, bool]] | None) -> bool:
     """Whether a check's last pass, run on uncommitted changes, stands for the commit made from them.
 
     c is the check, and changed the commit: its repo's top, its parent, its files, and whether it may be carried to
@@ -423,7 +424,7 @@ def carry_passes(home: str, tid: str | None, sha: str, changed: Changed | None) 
                 left.append((c["id"], c["n"]))
                 continue
 
-            def make(log: int, c: threadrecord.Check = c) -> threadlog.Event | None:
+            def make(log: int, c: records_task.Check = c) -> threadlog.Event | None:
                 now = {x["id"]: x["n"] for x in threadrecord.fold_events(threadlog.read_open_events(log))["checks"]}
                 if c["n"] is None or now.get(c["id"]) != c["n"]:
                     return None  # a result came since: it's the last
@@ -437,7 +438,7 @@ def carry_passes(home: str, tid: str | None, sha: str, changed: Changed | None) 
         return []
 
 
-def to_run(record: threadrecord.Record, ask: str) -> list[str]:
+def to_run(record: records_task.Record, ask: str) -> list[str]:
     """List the agent's checks of one ask that haven't passed since its last commit.
 
     They're given by ID, and their state is todo or rerun.

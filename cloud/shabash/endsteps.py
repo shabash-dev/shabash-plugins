@@ -39,7 +39,7 @@ def is_ending(text: str) -> bool:
 
     Such as "Commit and open a PR", "PR merged, CI green" or "Open its PR into session/x and merge it". The one test
     for it: a list is written without one (write_list, plan), and an old list lost one without it counting as dropped
-    (oldthreads.kept_steps)."""
+    (keptsteps.kept_steps)."""
     t = base.make_plain_line(STEP_ID.sub("", base.make_plain_line(text))).lower()
     return t in LAST_STEPS or bool(GIT_END.match(t))
 

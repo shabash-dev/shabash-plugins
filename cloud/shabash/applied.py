@@ -120,8 +120,8 @@ def next_free(path: str, names: list[str]) -> str | None:
     return str(max([int(n[1]), *got]) + 1).zfill(len(n[1]))
 
 
-# the receipt's bounds in a PR description (receipt.START and END), and its hidden line inside them: each migration
-# applied at the PR's head, as path@blob (receipt.write_receipt writes it)
+# the receipt's bounds in a PR description (receiptwrite.START and END), and its hidden line inside them: each migration
+# applied at the PR's head, as path@blob (receiptwrite.write_receipt writes it)
 RECEIPT = ("<!-- shabash:receipt -->", "<!-- /shabash:receipt -->")
 MARK = re.compile(r"<!-- shabash:applied=(\S*) -->")
 

@@ -14,6 +14,7 @@ import base, belowfiles, checklist_text, kinds, listindex, listread, prbody, thr
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
+    import records_task
     from records_carried import TestLine
 
 PR = threaddocs.PR  # beside the list: the description of the thread's PR (write_pr), moved with it
@@ -45,7 +46,7 @@ def pr_file(p: str) -> bool:
     return p.endswith(PR) and bool(listindex.threads_of_file(p[: -len(PR)] + ".md"))
 
 
-def _left(record: threadrecord.Record, tests: list[TestLine]) -> list[str]:
+def _left(record: records_task.Record, tests: list[TestLine]) -> list[str]:
     """Return what the person still has to do before the PR finishes the work.
 
     What a person still has to do before the PR finishes the work: each ask not done or closed, each question
@@ -58,7 +59,7 @@ def _left(record: threadrecord.Record, tests: list[TestLine]) -> list[str]:
     return [checklist_text.item_line(x) for x in out]
 
 
-def _does(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
+def _does(record: records_task.Record, plan: threadlog.Event) -> list[str]:
     """Return each ask as the PR lists it, with its kind, state and result.
 
     Each ask, ticked as its list is, with its kind and its state, and, once it's done, what it gives (a closed one:
@@ -90,7 +91,7 @@ def _ran(t: TestLine) -> str:
     return f"- {said}: {base.make_plain_line(t['text'])}{ask}{WHOSE[t['kind']]}"
 
 
-def _decided(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
+def _decided(record: records_task.Record, plan: threadlog.Event) -> list[str]:
     """Return the plan's picks, the ways it turned down and each decision made since.
 
     The plan's picks and the ways it turned down, then each decision made since, by its ID.
@@ -105,7 +106,7 @@ def _decided(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
     return out
 
 
-def _risks(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
+def _risks(record: records_task.Record, plan: threadlog.Event) -> list[str]:
     """Return each risk with the check that covers it, or why there are none.
 
     Each risk with words, by its ID, and the check that covers it; else why there are none.
@@ -119,7 +120,7 @@ def _risks(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
     return out or ([f"None: {p(plan['no_risks'])}"] if plan.get("no_risks") else [])
 
 
-def pr_text(record: threadrecord.Record) -> str:
+def pr_text(record: records_task.Record) -> str:
     """Return the PR's description built from the thread's record.
 
     The PR's description from the record, in prbody's order: `## Before you merge` (_left, else

@@ -47,7 +47,7 @@ ROW_QUIET_DAYS = 7
 # matters).
 THREAD_QUIET_DAYS = 45
 # What needs you counts only work with something on it in this many calendar days, today being the first: a longer
-# window filled the menu bar with threads stopped weeks ago at a step of yours. A review asked of you and Claude waiting on you count whatever their age (settle.rank_of).
+# window filled the menu bar with threads stopped weeks ago at a step of yours. A review asked of you and Claude waiting on you count whatever their age (rowreview.rank_of).
 NEEDS_YOU_DAYS = 1
 # A branch untouched this long drops out of work in progress: it isn't listed or compared for overlapping files,
 # and uncommitted changes in its checkout count as quiet.
@@ -103,7 +103,7 @@ CHECKS_COMMITS_DAYS = 120
 # The most windows' change streams open at once (events.py): a few of the server's MAX_HANDLERS slots, never all
 # of them. Shabash opens two (the window, the panel); one more is refused and opened again at its window's next look.
 STREAMS_AT_MOST = 8
-# The list of running programs (ps, live.read_agent_processes) is read at most this often; a look sooner gets the last
+# The list of running programs (ps, agentprocs.read_agent_processes) is read at most this often; a look sooner gets the last
 # answer, except right after a watched chat's process ended (changes.read_tick_count). Setup says so.
 PS_AT_MOST_EVERY_SECONDS = 5
 # A list of All work built this recently is shown again rather than rebuilt (a change made in the app always
@@ -114,9 +114,6 @@ WORK_REUSE_SECONDS = 15
 # that time joining it: one build a burst, never later than this. The person's own change builds at once (the shape of
 # lodash's maxWait and VS Code's Throttler)
 WORK_BURST_SECONDS = 0.5
-# The Stop hook believes the app's kept GitHub answer about a branch's PR only this old (fix_ask.kept_pr), so a
-# check re-run since can't send Claude back. The app itself reads GitHub only when something happens (ghdue.py).
-GITHUB_FRESH_SECONDS = 90
 # A run, the Stop hook's sends since the person last typed (stop_sends._send_capped), ends at this many whatever its
 # targets: a backstop only, since each target goes at most SENDS_PER_TARGET_MAX times and only to steps open when the
 # person typed. Their next message starts a run again. The agent never loops for ever, and goes on until the work is
@@ -255,14 +252,14 @@ MARK_STEP_CHARS = 160
 # Each step the shabash helper's save_task writes (its todo) is cut to this many characters, for the same reason as
 # MARK_STEP_CHARS; the two were set apart and are kept as they are.
 HELPER_STEP_CHARS = 200
-# A typed thread's asks (threadrecord.list_missing; docs/THREAD-RECORD.md step 3): a save_task that would leave more asks open
+# A typed thread's asks (callrefusals.list_missing; docs/THREAD-RECORD.md step 3): a save_task that would leave more asks open
 # than this, or an ask of more words, is refused, so a thread stays one piece of work and an ask one short line
 ASKS_MAX = 12
 ASK_WORDS_MAX = 10
 # the most words on the button of a question for the person (save_task's `button`): a verb and what it acts on
 BUTTON_WORDS_MAX = 3
 # How each line a teammate scans in the Work tab is written (standards/docs.md's copy brief says these):
-# a check's text, what to try, verb first, is refused past CHECK_WORDS_MAX (threadrecord.list_missing); the others
+# a check's text, what to try, verb first, is refused past CHECK_WORDS_MAX (callrefusals.list_missing); the others
 # are told only, since a name or a reason over by a word is still readable
 CHECK_WORDS_MAX = 10
 NAME_WORDS_MAX = 10  # a thread's name
@@ -271,7 +268,7 @@ NAME_WORDS_MAX = 10  # a thread's name
 PICTURE_WORDS_MAX = 6
 WHY_WORDS_MAX = 12  # a step's why line
 # an ask's own plan in save_plan (how, the way picked, the one turned down): each one line its step opens to on the
-# Work tab, refused past this (threadrecord._step_plan)
+# Work tab, refused past this (planrefusals.refuse_step_plan)
 STEP_PLAN_WORDS_MAX = 14
 COMMIT_WORDS_MAX = 10  # a commit's subject
 # a commit of at most this many files has its lines added and removed counted when it's stamped
@@ -293,7 +290,7 @@ ASKS_EVER_MAX = 99
 # 835 with every block on, and no more than before with none
 THREAD_WORDS_MAX = 860
 # the most characters a list's Owner, Company or Short line holds (checklist_text.OWNER, COMPANY and SHORT read no more,
-# each by its own pattern), so a name an agent sends longer is refused, not cut (threadrecord.list_missing)
+# each by its own pattern), so a name an agent sends longer is refused, not cut (callrefusals.list_missing)
 HEADER_CHARS = 60
 # how much of a thread's doc (its spec and plan, threaddocs.read_doc) the drawer reads: a big change's plan is a few
 # pages, and a runaway one shouldn't stall the drawer (in bytes)
@@ -320,7 +317,7 @@ PLAN_STANDARDS_MAX = 6
 # SIZE_NEAR_BUDGET_MIN of the size, so the split is planned before the branch is over (work_level.over_budget).
 SIZE_REASON_CHARS, SIZE_NEAR_BUDGET_MIN = 20, 0.75
 # A PR this many times its size budget is far past reviewable: merging it isn't a real finish, so it's never "ready"
-# on Today (settle.rank_of; the page's bigPR files it last in its rank).
+# on Today (rowreview.rank_of; the page's bigPR files it last in its rank).
 READY_PR_BUDGETS_AT_MOST = 10
 # How long a build of All work waits for the app to hand over the changes it has seen so far, before reading every
 # checkout as it would without a watcher. The app answers in milliseconds; this only bounds a hung one.
@@ -386,7 +383,7 @@ WORK_CHECK_SECONDS = 5
 READS_FILE_BYTES_MAX = 2_000_000
 READS_COMPACT_TO_MAX = 1_000_000
 
-# ---------- App updates (account.latest_build, mac/ShabashApp.swift) ----------
+# ---------- App updates (macupdate.latest_build, mac/ShabashApp.swift) ----------
 
 # The app asks for an update each time it comes forward, never on a timer. An answer that offered
 # nothing new is kept this long, so someone switching back to Shabash all day asks Shabash's server about once an hour
@@ -477,8 +474,13 @@ PLAN_FILE_BYTES_MAX = 200_000
 TICKET_PREFIX_SIGHTINGS = 2
 # Linear issues read: yours, plus anything in your teams touched this many days back.
 LINEAR_DAYS = 120
-# Pages of 100 issues read from each project your issues are in (a Linear project, a Jira parent, a GitHub milestone
-# or parent issue).
+# A refresh reads every open issue a tracker gives it, page by page: yours, your Linear teams' recent ones, and the
+# open issues of each project yours are in. This many pages of 100 a list is a safety limit, never the normal case:
+# 5,000 issues, each page one request of up to 30 seconds, so a refresh can't run for hours on a workspace far past
+# any pilot team's. A list that reaches it is said in errors.log (trackers.read_pages), never cut without a trace.
+TRACKER_PAGES_AT_MOST = 50
+# Pages of 100 issues a card's roadmap on Team reads of one project, done ones too, while the person waits for the
+# card (a Linear project, a Jira parent, a GitHub milestone or parent issue); reaching it is said in errors.log too.
 TRACKER_PROJECT_PAGES_AT_MOST = 8
 
 # ---------- Checklists (listindex.py, listread.py, listwrite.py) ----------
@@ -505,7 +507,7 @@ INDEX_LOCK_WAIT_SECONDS = 2
 THREAD_LOG_WAIT_SECONDS = 1.0
 # How long one gh call of a PR's receipt (receipt.py) may take before the receipt gives up on the PR.
 RECEIPT_GH_SECONDS = 120
-# How long a PR's receipt (receipt.write_pr) waits for another receipt of the same PR to let go of its lock. The
+# How long a PR's receipt (receiptwrite.write_pr) waits for another receipt of the same PR to let go of its lock. The
 # holder runs gh pr view and gh pr edit, each given RECEIPT_GH_SECONDS, and may record a failure (its lock waited for
 # THREAD_LOG_WAIT_SECONDS); the last 30 s cover its own start and work, which take well under a second. So a waiter
 # gives up only when a holder took longer than gh is ever given, and that is recorded as the repo's failure. The
@@ -517,7 +519,8 @@ RECEIPT_LOCK_WAIT_SECONDS = 2 * RECEIPT_GH_SECONDS + THREAD_LOG_WAIT_SECONDS + 3
 # one command together, a second short of the hook's 5 so a refusal is said before the command runs unheld.
 HOOK_GH_SECONDS = 4
 # A push hook's questions to the remote (pushgate: git ls-remote), every one of a command's together, inside the
-# merges' 4 seconds so a command that both pushes and merges still ends in time.
+# merges' 4 seconds so a command that both pushes and merges still ends in time. Also a Stop's reads of the PRs it
+# would send the agent to merge or fix (fix_ask.as_now), all together, so its own work still fits in the hook's 5.
 HOOK_ASK_SECONDS = 3
 # A session's start asking git about every selected folder's remote (chat_place), all together: two seconds leaves
 # the hook's other reads their time, and a folder git hasn't answered for by then holds no merge by name.
@@ -541,7 +544,7 @@ MARKS_LOG_BYTES_MAX = 64 * 1024
 # the branch is another thread's work before linking it to the chat's task: a task's branch has a handful, and the
 # answer comes from the newest, so this only bounds the hook's time on a branch with an unrelated history.
 BRANCH_COMMITS_READ_MAX = 200
-# how alike a step's words must be to count as the same step reworded (oldthreads._alike): the share of the shorter
+# how alike a step's words must be to count as the same step reworded (keptsteps.score_alike): the share of the shorter
 # wording's word stems the other has, in percent. Lower keeps more steps as reworded: a false "dropped" holds finished
 # work open
 STEP_ALIKE_PERCENT_MIN = 50

@@ -173,7 +173,7 @@ class locked:
     """Hold one company's index lock, so one writer at a time reads, changes and saves the index.
 
     The writers are the app's threads and the hooks' processes. With top, it holds the lock of the company's file in
-    that folder instead: the move's record of steps, oldthreads.steps_root. The index is never written without the
+    that folder instead: the move's record of steps, keptsteps.steps_root. The index is never written without the
     lock, as git never writes a ref or its index without its lockfile: a lock held past
     levers.INDEX_LOCK_WAIT_SECONDS raises TimeoutError, and one that can't be had raises OSError, both before
     anything is read, so the caller's change is refused whole and said, as a full disk's is. A change is never made
@@ -298,7 +298,7 @@ def make_company_lock(company: str, top: str | None = None) -> locked:
     """Return the company's lock, not yet taken, for a writer of several of its files at once.
 
     For the move of an old thread into its log, oldthreads.move_thread, which isn't replace_changed. With top, the lock
-    of the company's file in that folder, for oldthreads._save_entry."""
+    of the company's file in that folder, for keptsteps.save_step_entry."""
     return locked(company, top)
 
 
