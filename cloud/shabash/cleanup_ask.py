@@ -75,7 +75,9 @@ def started_list(items: list[tuple[str, str]]) -> str:
 
 
 def end_ticked(e: Event, home: str, sid: str) -> str | None:
-    """Return the clean-up ask when an edit leaves the checklist all ticked, or None when none is due.
+    """Return the clean-up ask when an edit leaves the task's work finished, or None when none is due.
+
+    Finished is listprogress.is_work_finished, the one rule for it: a step taken off and not yet settled holds it.
 
     It's clean_up's ask, when the chat started something not yet asked about (clean_up_due), so a chat with
     keep_going off, whose Stop never asks, is still told to stop what it started: new lists have no clean-up
@@ -84,7 +86,7 @@ def end_ticked(e: Event, home: str, sid: str) -> str | None:
     On a list from before, with the clean-up step (standards.END_STEP) ticked: the same, said as following that tick,
     since a step can be ticked from memory. Either answer, even none, stands in for the clean-up asked at a Stop.
     """
-    import fixcheck, listindex, listread, standards
+    import fixcheck, listindex, listprogress, listread, standards
 
     real = listindex.find_listed_path(fixcheck.tool_input(e).get("file_path"))
     if not real:
@@ -102,7 +104,7 @@ def end_ticked(e: Event, home: str, sid: str) -> str | None:
             f"{started_list(got)}. Stop each by its process, or say in one line why it stays. Don't mention "
             "this note unless asked."
         )
-    if not items or not all(i.get("done") for i in items):
+    if not listprogress.is_work_finished(c):
         return None
     got = clean_up_due(e, home, sid, task)
     return None if got is None else clean_up(task, got)
@@ -117,7 +119,7 @@ def clean_up(task: str, started: list[tuple[str, str]]) -> Said:
 
     return rulebook.get_always_yes("R-stop-jobs").tell(
         (
-            f"Shabash: every step of {note_text.fence_task_name(task)} is ticked. Before you finish, stop what you started in this chat that may "
+            f"Shabash: every step of the work on {note_text.fence_task_name(task)} is ticked. Before you finish, stop what you started in this chat that may "
             f"still be running: {started_list(started)}. For each, check whether what it started is still up (its port "
             "with `lsof -iTCP -sTCP:LISTEN`, `docker ps`, `ps`) and stop it. Leave anything the person asked you to keep "
             "running. Then say in one line what you stopped, and what you left running and why."

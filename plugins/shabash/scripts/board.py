@@ -12,7 +12,7 @@ RESOURCE = {"uri": URI, "name": "Shabash", "mimeType": MIME}
 HELP = [
     (
         "Shabash for Mac",
-        "Track work across repos and see which sessions need input. Free for individuals. https://shaba.sh/",
+        "Track work across repos and see which sessions need input. Free for individuals. https://shabash.tech/",
     ),
     (
         "Codex Cloud",
@@ -92,7 +92,7 @@ def respond(req: dict[str, Any]) -> dict[str, Any]:
             if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
             else "2025-11-25",
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "shabash-board", "version": "0.4.2"},
+            "serverInfo": {"name": "shabash-board", "version": "0.4.3"},
         }
     elif method == "ping":
         result = {}

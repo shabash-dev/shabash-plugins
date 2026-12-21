@@ -651,6 +651,19 @@ def remove_if_there(path: str, failure: str | None = None) -> None:
         log_failure(failure)  # anything else is a failure, said; the caller goes on as it would have
 
 
+def forget_file(path: str) -> None:
+    """Delete a file a button forgets, such as a tracker's issues or crashes waiting to be sent.
+
+    Nothing there is nothing to delete. Any other failure raises in words for the person, so the button never says
+    it's done while the file stays on the Mac."""
+    try:
+        remove_if_there(path)  # nothing written yet: nothing to remove
+    except OSError as e:
+        raise RuntimeProblem(
+            f"Couldn't delete {shorten_home_path(path)}: {e.strerror}. Delete it in Finder, then press the button again."
+        ) from None
+
+
 def parse_iso(text: str) -> datetime.datetime:
     """Read an ISO 8601 time, a trailing Z included, as a datetime.
 

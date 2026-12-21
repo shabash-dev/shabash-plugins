@@ -187,14 +187,18 @@ def replace_below(
     encoding: str | None = None,
     like: os.stat_result | None = None,
     still: Callable[[], bool] = lambda: True,
+    new: bool = False,
 ) -> bool:
     """Replace the file p below the folder top with text all at once, and return whether it was replaced.
 
     A new temp file is written beside it, never through a link, and renamed over p within its folder, so a link or
     hard link at p is replaced, never written through. Its folders are made as os.makedirs would. like: the file it
     replaces, whose permissions it keeps whatever the umask. still: asked once the temp file is written, right before
-    the rename; when it says no, nothing is replaced and False is returned. On any error the temp file is removed,
-    and a failure to remove it is said in errors.log. Raises OSError, and the old file stays."""
+    the rename; when it says no, nothing is replaced and False is returned. new: p must not be there, and the
+    written temp file is linked in at p rather than renamed over it, which raises FileExistsError when anything is
+    there (as open's "x"); once it's linked in, p is written, and a temp that can't be removed after is only said
+    in errors.log. Either way a reader of p sees no file, or the whole text, never part of it. On any error the temp
+    file is removed, and a failure to remove it is said in errors.log. Raises OSError, and the old file stays."""
     d, name = folder_fd_below(top, p, make=True)
     try:
         tmp = f".{name}.{os.urandom(6).hex()}.tmp"  # its own temp (a dot file, which work_sig skips): writers never share one
@@ -207,8 +211,11 @@ def replace_below(
             if not still():
                 os.unlink(tmp, dir_fd=d)
                 return False
-            os.replace(tmp, name, src_dir_fd=d, dst_dir_fd=d)
-            return True
+            if new:
+                os.link(tmp, name, src_dir_fd=d, dst_dir_fd=d, follow_symlinks=False)
+            else:
+                os.replace(tmp, name, src_dir_fd=d, dst_dir_fd=d)
+                return True
         except BaseException:
             try:
                 os.unlink(tmp, dir_fd=d)
@@ -219,6 +226,13 @@ def replace_below(
                     "belowfiles.replace_below"
                 )  # anything else is a failure, said; the same fallback follows
             raise
+        # linked in at p, so the write is done: a temp that can't be taken out after is said, and p is still written,
+        # so a caller never takes a file that's there for one that isn't
+        try:
+            os.unlink(tmp, dir_fd=d)
+        except OSError:
+            base.log_failure("belowfiles.replace_below temp")
+        return True
     finally:
         os.close(d)
 

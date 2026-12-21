@@ -218,13 +218,13 @@ def to_merge(
         n = pr.get("number")
         return (
             agentio.for_caller(chat_lines.SENT_MERGE).format(n=n),
-            f"Shabash: every step is ticked and PR #{n}'s checks pass: merge it (`gh pr merge {n} --merge`).",
+            f"Shabash: every step of the work is ticked and PR #{n}'s checks pass: merge it (`gh pr merge {n} --merge`).",
         )
     if pr and _running(pr):
         n = pr.get("number")
         return (
             agentio.for_caller(chat_lines.SENT_MERGE_WAIT).format(n=n),
-            f"Shabash: every step is ticked and {_wait(n)}.",
+            f"Shabash: every step of the work is ticked and {_wait(n)}.",
         )
     return chats_prs(home, sid, w, lv)
 
@@ -323,11 +323,13 @@ def _finished_prs(home: str, sid: str, w: ChatPlace) -> dict[int, tuple[GhPR, st
 
 
 def _is_finished(home: str, sid: str, tid: str) -> bool:
-    """Whether every step of a task is ticked, and the task isn't parked, closed or put away."""
-    import chatmerge_gate, listread, parks
+    """Whether a task's work is finished, and the task isn't parked, closed or put away.
+
+    Finished is listprogress.is_work_finished, the one rule for it: a step taken off and not settled holds it."""
+    import chatmerge_gate, listprogress, listread, parks
 
     c = listread.by_id(tid)
-    if not c or c["archived"] or not c["items"] or not all(i.get("done") for i in c["items"]):
+    if not c or c["archived"] or not listprogress.is_work_finished(c):
         return False
     return not parks.ended(home, sid, tid) and not chatmerge_gate.is_thread_parked(home, tid)
 

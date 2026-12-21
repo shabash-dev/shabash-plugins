@@ -75,6 +75,9 @@ YOUR_TURN_MINUTES = 12 * 60
 TEAM_SEEN_DAYS = 90
 # Team's board: PRs merged this recently show in its Merged column; open ones show at any age (team_board.team_feed).
 TEAM_FEED_DAYS = 7
+# Heads-up: a teammate's merge you have to act on (a migration, new env) shows this long after it merged
+# (teammate_merges.heads_up).
+HEADS_UP_DAYS = 7
 # A card opened on Team's board lists its newest commits up to this many, then "N more commits on GitHub" (teamgit.read_card).
 TEAM_CARD_COMMITS_AT_MOST = 4
 # Commits this far back are what Checks counts the code no check has seen against (data.json recent_commits).
@@ -161,6 +164,9 @@ CI_WATCH_MOST_MINUTES = 60
 # this often (cloudinbox.take_soon). The list is built when something happens (a look, a hook's line, a change made
 # in the app), no longer every minute, so a cloud session's status shows on the next of those, at most this late after.
 CLOUD_TAKE_SECONDS = 30
+# The most cloud events a take keeps to file when Shabash's hook here doesn't take them (cloudinbox.UNFILED): past it
+# the oldest go. Each event carries its session's whole list, so a session's newest files what its older ones did.
+UNFILED_AT_MOST = 1000
 # Codex cloud tasks read when Shabash opens or Refresh is pressed (codexcloud.py): page size for `codex cloud list`;
 # Shabash follows cursors until the list is exhausted.
 CODEX_CLOUD_TASKS = 20
@@ -175,6 +181,8 @@ REPLY_MIN_CHARS = 80
 # Each reply kept is cut to this many characters, and only the latest this many are kept: the write-up's why line
 # (writeup.py) takes the last one.
 REPLY_CHARS = 1200
+# Each prompt the person typed is cut to this many characters when a scan keeps it (each agent's reader).
+PROMPT_CHARS = 600
 REPLIES_KEPT = 4
 
 # ---------- Joining a new chat to open work (plugin/hooks/session_event.py) ----------
@@ -470,6 +478,14 @@ INDEX_LOCK_WAIT_SECONDS = 2
 # line (base.lock_within). A tidy's lock is waited for as long (tidystate.change_state), where a hook holds it while it
 # hashes the copied files, so its mark is kept rather than dropped too.
 THREAD_LOG_WAIT_SECONDS = 1.0
+# How long one gh call of a PR's receipt (receipt.py) may take before the receipt gives up on the PR.
+RECEIPT_GH_SECONDS = 120
+# How long a PR's receipt (receipt.write_pr) waits for another receipt of the same PR to let go of its lock. The
+# holder runs gh pr view and gh pr edit, each given RECEIPT_GH_SECONDS, and may record a failure (its lock waited for
+# THREAD_LOG_WAIT_SECONDS); the last 30 s cover its own start and work, which take well under a second. So a waiter
+# gives up only when a holder took longer than gh is ever given, and that is recorded as the repo's failure. The
+# receipt runs detached after a push, so nobody waits on it.
+RECEIPT_LOCK_WAIT_SECONDS = 2 * RECEIPT_GH_SECONDS + THREAD_LOG_WAIT_SECONDS + 30.0
 # The next three are a git hook's own deadlines, inside the 5 seconds Claude Code gives a hook
 # (playbook/security-review.md).
 # A merge hook's reading of the checks on GitHub (mergegate): one call to GitHub, and the backstop for every merge in
@@ -485,6 +501,12 @@ HOOK_REMOTE_SECONDS = 2
 # refused with the error said: a hold reads the small file and writes it back, a few milliseconds, so a second is
 # git's own wait for its packed-refs lock and far past any queue of presses.
 RUNS_OPENED_WAIT_SECONDS = 1.0
+# How long a change to one of the small files the hooks and the app share waits for another's hold on its lock before
+# it raises, with nothing written: opened-chats.json (openedchats._changing: the app's issue_token, a prompt hook's
+# claim, a Save chat's ask moving on) and a session's closes waiting in parking/ (parks.close_mark, flush_parks). A
+# hold reads the small file and writes it back, a few milliseconds, so a second is git's own wait for its packed-refs
+# lock and leaves a hook most of the 5 seconds its agent gives it.
+HOOK_FILE_WAIT_SECONDS = 1.0
 # The most bytes a chat's log of what it was told (fixcheck.change) grows to before it's cut to one line of the marks
 # it holds (base.trim_log): each hook reads it whole, and a line holds all the chat's marks of one kind, a few KB at most.
 MARKS_LOG_BYTES_MAX = 64 * 1024
@@ -529,6 +551,10 @@ RETRO_TEAM_COMMITS_AT_MOST = 200
 # The most pages of 100 commits the team's retro reads from GitHub per repo while looking for those: a busy week of
 # merge-commit PRs lists every PR branch's commits too, which the walk passes over (the card says when this cut it).
 RETRO_TEAM_COMMIT_PAGES_AT_MOST = 10
+# The most PRs merged into a repo's default branch the team's retro reads from GitHub (gh pr list --limit, which pages
+# 100 at a time): this repo merged 393 in 14 days, and the prompt holds about 550 lines. One more is asked for: past
+# it, the card says only this many of the repo's merged PRs are in the recap.
+RETRO_TEAM_PRS_AT_MOST = 500
 # The most calls a paged GitHub list is followed for in one read (ghcalls.read_all_pages: pages of 100, every list
 # still going in one call): a PR's commits (GitHub lists at most 250, so three read them all) and a chat branch's merged
 # PRs a side; a list that runs past it is read on next time.

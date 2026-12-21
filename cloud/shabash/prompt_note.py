@@ -196,7 +196,7 @@ class Prompt:
         ):  # where() answers git and data.json failures itself: the parts that need the place say nothing
             agentio.trace("session_event place")
             self.w = None
-        self.lv = work_level.git_level(self.w.folder, self.w.project) if self.w else work_level.git_level(e.get("cwd"))
+        self.lv = work_level.git_level(self.w.folder) if self.w else work_level.git_level(e.get("cwd"))
 
 
 def off_part(n: Prompt) -> str | None:
@@ -339,9 +339,7 @@ def done_part(n: Said) -> rulebook.Said | None:
         return None
     # the repo's level, as finished_note reads it on the default branch, and its git in the Stop hook's words
     # (work_level.git_ask); a folder with no git has none to name
-    ask = (
-        work_level.git_ask(n.lv or work_level.told_level(w.folder, w.project), w) if w and chat_place.in_git(w) else ""
-    )
+    ask = work_level.git_ask(n.lv or work_level.told_level(w.folder), w) if w and chat_place.in_git(w) else ""
     import rulebook
 
     # its git before "it's finished", so the person hears it once the git is done

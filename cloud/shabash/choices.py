@@ -4,8 +4,8 @@ It's the one place for every choice (docs/SETTINGS.md §4.10), so Setup, Setting
 can read the same definition.
 
 Each choice says its key in the file that keeps it, its values in order, its default in a settings file a
-new person's Setup wrote (marked opt_in: settingsfile.new_settings) and in one from before that mark, a team
-repo's default where it differs, the layers that set it today (docs/SETTINGS.md §4.2) and what the cloud
+new person's Setup wrote (marked opt_in: settingsfile.new_settings) and in one from before that mark, the
+layers that set it today (docs/SETTINGS.md §4.2) and what the cloud
 follows of it. Which modules read each choice isn't kept here: no test could keep that list true without
 reading the source, so it would go stale; `git grep` finds them until they read resolve_choices().
 
@@ -40,14 +40,11 @@ if TYPE_CHECKING:
     from kinds import GitLevel
     from records_settings import RepoChoicesRepo
 
-    # where an answer came from: saved by the person, read from the old key a choice replaced, a default (a team
-    # repo's own where it differs), the team's .shabash/rules.json, the repo's choices on this Mac, Claude Code's
-    # permissions capping it, or not followed here (in the cloud, for this agent)
+    # where an answer came from: saved by the person, a default, the team's .shabash/rules.json, the repo's choices
+    # on this Mac, Claude Code's permissions capping it, or not followed here (in the cloud, for this agent)
     Source = Literal[
         "person",
-        "old key",
         "default",
-        "team default",
         "team file",
         "team file unread",
         "repo",
@@ -97,8 +94,6 @@ if TYPE_CHECKING:
         values: tuple[Value, ...]  # its values in order, loosest first; () for a list of commands or a number
         new: Value  # the default in a settings file marked opt_in, or with none yet
         old: Value  # the default in a settings file from before the opt_in mark
-        team: Value  # the default in a team's repo, where it isn't the same as an own repo's; None where it is
-        was: tuple[str, Mapping[bool, str]] | None  # the old key it replaced, and how its saved true and false read
         layers: tuple[Layer, ...]  # who can set it today, strongest first
         cloud: Cloud
 
@@ -114,8 +109,6 @@ def _choice(
     cloud: Cloud = "none",
     home: Home = "settings",
     layer: Layer = "person",
-    team: Value = None,
-    was: tuple[str, Mapping[bool, str]] | None = None,
 ) -> Choice:
     """Build one row of the choices table.
 
@@ -127,8 +120,6 @@ def _choice(
         "values": values,
         "new": new,
         "old": old,
-        "team": team,
-        "was": was,
         "layers": (layer, "default"),
         "cloud": cloud,
     }
@@ -181,39 +172,28 @@ def plain_git(cfg: object) -> bool:
     return isinstance(cfg, dict) and cfg.get("uses_git") in ("no", "unsure")
 
 
-def find_default_value(c: Choice, marked: bool, team: bool | None) -> Value:
+def find_default_value(c: Choice, marked: bool) -> Value:
     """Return the value a choice has when the person saved none.
 
-    In a team's repo (team) its team default where it has one, else the default for a settings file marked opt_in or
-    with none yet (marked), else for one from before the mark.
+    It's the default for a settings file marked opt_in or with none yet (marked), else for one from before the mark.
     """
-    if team and c["team"] is not None:
-        return c["team"]
     return c["new"] if marked else c["old"]
 
 
-def read_saved_value(cfg: object, c: Choice, team: bool | None) -> tuple[Value, Source]:
-    """Give a choice's value for this kind of repo, and where it came from.
+def read_saved_value(cfg: object, c: Choice) -> tuple[Value, Source]:
+    """Give a choice's value, and where it came from.
 
-    From the person's settings (cfg as flags.read_settings reads them), for team (None when not known): its value where one of its values is saved (a switch only as true or false), else the old key's where it
-    replaced one, else its default (default; no file counts as a new one). A hidden switch (flags.HIDDEN_SWITCHES) is
-    on, whatever is saved."""
+    From the person's settings (cfg as flags.read_settings reads them): its value where one of its values is saved (a
+    switch only as true or false), else its default (default; no file counts as a new one). A hidden switch
+    (flags.HIDDEN_SWITCHES) is on, whatever is saved."""
 
     if c["key"] in flags.HIDDEN_SWITCHES:
         return True, "default"
     got = cfg.get(c["key"]) if isinstance(cfg, dict) else None
     if any(type(got) is type(v) and got == v for v in c["values"]):
         return got, "person"
-    was = c["was"]
-    old = cfg.get(was[0]) if was and isinstance(cfg, dict) else None
-    if was and isinstance(old, bool):
-        return was[1][old], "old key"
     marked = not isinstance(cfg, dict) or bool(cfg.get("opt_in"))
-    return find_default_value(c, marked, team), "team default" if team and c["team"] is not None else "default"
-
-
-# where an answer came from when the person saved it: their value, or the old key's it replaced
-SAVED: tuple[Source, ...] = ("person", "old key")
+    return find_default_value(c, marked), "default"
 
 
 def _cfg(cfg: object) -> object:
@@ -228,48 +208,41 @@ def _cfg(cfg: object) -> object:
     return flags.read_settings()
 
 
-def read_choice(key: str, cfg: object = None, team: bool | None = None) -> Value:
-    """Return the value of one choice in the person's settings, for the kind of repo given.
+def read_choice(key: str, cfg: object = None) -> Value:
+    """Return the value of one choice in the person's settings.
 
-    It's read_saved_value's, from cfg as flags.read_settings reads it, else read now. The repo is a team's
-    (team), an own one, or one whose kind isn't known (None).
+    It's read_saved_value's, from cfg as flags.read_settings reads it, else read now.
     """
-    return read_saved_value(_cfg(cfg), CHOICES[key], team)[0]
+    return read_saved_value(_cfg(cfg), CHOICES[key])[0]
 
 
-def is_switch_on(key: str, cfg: object = None, team: bool | None = None) -> bool:
-    """Whether a switch is on in the person's settings for this kind of repo.
+def is_switch_on(key: str, cfg: object = None) -> bool:
+    """Whether a switch is on in the person's settings.
 
     The value is read_choice's.
     """
-    return read_choice(key, cfg, team) is True
+    return read_choice(key, cfg) is True
 
 
 def git_level(
     root: str | None,
     cfg: object = None,
-    team: bool | None = None,
     c: RepoChoicesRepo | None = None,
 ) -> tuple[GitLevel | None, Source]:
     """Return how far the agent takes git in a repo with the git standard on, and what decided it.
 
-    The repo is at root and of the kind team says (gitwho.who_level; c, its choices, as gitwho.who_level takes
-    them). The level is None with the git standard off, and the source is then the git standard's. It's the same
+    The repo is at root (gitwho.who_level; c, its choices, as gitwho.who_level takes them). The level is None with the git standard off, and the source is then the git standard's. It's the same
     in the cloud, which holds by the repo's choices sealed from the Mac (cloudchoices.choices_body).
     """
     cfg = _cfg(cfg)
-    std, src = read_saved_value(cfg, CHOICES["git_standards"], team)
+    std, src = read_saved_value(cfg, CHOICES["git_standards"])
     if std is not True:
         return None, src
 
     return gitwho.who_level(root, c)
 
 
-def told_level(
-    root: str | None,
-    team: bool | None = None,
-    c: RepoChoicesRepo | None = None,
-) -> GitLevel | None:
+def told_level(root: str | None, c: RepoChoicesRepo | None = None) -> GitLevel | None:
     """Say how far Shabash's own words take the agent in git in a repo.
 
     For the repo at root, for a job, a send or a note that says who commits, pushes, opens the PR and merges: git_level with Git reminders on, as they are for everyone while their
@@ -280,7 +253,7 @@ def told_level(
     person's own permissions refuse (trust rule 4)."""
     import blocks, repochoices  # lazy: start-up
 
-    lv = git_level(root, team=team, c=c)[0]
+    lv = git_level(root, c=c)[0]
     if lv is not None:
         return lv
     c = repochoices.get_choices(root) if c is None else c
@@ -344,14 +317,13 @@ def resolve_choices(
     repo's choices sealed from the Mac, cloudchoices.choices_body, and the repo's PR size) and the rest is None,
     said "not here" (cloud_hook.mjs).
 
-    project is the repo's project as data.json holds it, for whether it's a team's (gitwho.team_project); None
-    when none is known, so how a chat's branch ends is known only once the person chose it.
+    project is the repo's project as data.json holds it, for its merges (gitwho.merges_chosen); None when none is
+    known, so how a chat's branch ends is known only once the person chose it.
     """
     import blocks, gates, repochoices  # lazy: start-up
 
     cfg = flags.read_settings()
-    team = kind_of(project)
-    got = {k: read_saved_value(cfg, c, team) for k, c in CHOICES.items()}
+    got = {k: read_saved_value(cfg, c) for k, c in CHOICES.items()}
     src: dict[str, Source] = {k: s for k, (_, s) in got.items()}
 
     def is_on(key: str) -> bool:
@@ -362,7 +334,7 @@ def resolve_choices(
 
     cloud = place == "cloud"
     repo = repochoices.get_choices(root)  # sealed for the cloud too (cloudchoices.choices_body)
-    level, src["git_level"] = git_level(root, cfg, team, repo)
+    level, src["git_level"] = git_level(root, cfg, repo)
     src["git_who"] = "repo" if blocks.who_of(repo) else "default"
     chosen, src["merges"] = read_merge_choices(project)
     rules = gates.repo_rules(root)

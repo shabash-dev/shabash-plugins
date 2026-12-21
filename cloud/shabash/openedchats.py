@@ -26,8 +26,10 @@ or its words.
                                   (_saves_on)
   is_save_chat(session)           whether a chat is one of those, asking or answered: its own words say its git steps
 
-Kept in ~/.shabash/opened-chats.json (an older sort-chats.json is moved there at the first save). Standard library, flags and
-own only: the hooks carry a copy (mac/build.sh).
+Kept in ~/.shabash/opened-chats.json (an older sort-chats.json is moved there at the first save). The app issues tokens
+while every session's prompt hook claims them, so each read, change and write holds the file's lock (_changing): one
+writer's change never undoes another's. Standard library, flags, levers and own only: the hooks carry a copy
+(mac/build.sh).
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ import os, re, time
 
 TYPE_CHECKING = False  # typing is for the type checker only: the hook before every tool step imports this
 if TYPE_CHECKING:
-    from typing import Dict, Optional, Set, Tuple, TypedDict
+    from typing import Dict, Iterator, Optional, Set, Tuple, TypedDict
 
     class OpenedChats(TypedDict):
         """The file of sessions Shabash opened, as read, with the tokens it gave out for them.
@@ -51,7 +53,9 @@ if TYPE_CHECKING:
         saves: Dict[str, object]
 
 
-import base, flags, own
+import contextlib
+
+import base, flags, levers, own
 
 # the one git step a chat's save mark lets through: Save, Restore and init commit, Back up pushes
 STEPS = ("commit", "push")
@@ -91,6 +95,20 @@ def _save(d: OpenedChats) -> None:
         base.remove_if_there(was)  # another hook saved a moment ago
 
 
+@contextlib.contextmanager
+def _changing() -> Iterator[OpenedChats]:
+    """Hold the file's lock while a change is read, made and saved.
+
+    It yields the file as it stands; the caller changes it and saves it (_save) inside the block. The app's
+    issue_token and every session's claim run at once, and a read, change and write outside the lock lost one
+    writer's token or claim to another's write. Past levers.HOOK_FILE_WAIT_SECONDS it raises TimeoutError and
+    nothing is written.
+    """
+    lock = os.path.join(flags.find_data_home(), "opened-chats.json.lock")
+    with own.held(lock, levers.HOOK_FILE_WAIT_SECONDS):
+        yield _load()
+
+
 def _is_chore(token: object) -> bool:
     return isinstance(token, dict) and token.get("chore") is True
 
@@ -117,8 +135,26 @@ def issue_token(
     """
     if saves is not None and saves not in STEPS:
         raise ValueError(f"not a step a save mark allows: {saves!r}")  # a bug in its caller
+    with _changing() as d:
+        token = _issue(d, root, now, chore, saves, tidy, writes, only)
+        _save(d)
+    return token, LINE.format(token)
+
+
+def _issue(
+    d: OpenedChats,
+    root: str,
+    now: Optional[float],
+    chore: bool = False,
+    saves: Optional[str] = None,
+    tidy: Optional[str] = None,
+    writes: Optional[str] = None,
+    only: Optional[str] = None,
+) -> str:
+    """Add a new token to the opened sessions' record and return it, unsaved.
+
+    It's issue_token's change to d, which drops the tokens past KEEP_S; the caller saves d under the lock."""
     t = now if now is not None else time.time()
-    d = _load()
     claimed = set(map(str, d["sessions"].values()))
     d["tokens"] = {
         k: v
@@ -142,8 +178,7 @@ def issue_token(
         **({"writes": writes} if writes else {}),
         **({"only": only} if only else {}),
     }
-    _save(d)
-    return token, LINE.format(token)
+    return token
 
 
 def claim_session(session: object, prompt: object) -> bool:
@@ -155,12 +190,12 @@ def claim_session(session: object, prompt: object) -> bool:
     m = TOKEN.search(prompt) if sid and isinstance(prompt, str) else None
     if not sid or not m:
         return False
-    d = _load()
     token = m.group(1)
-    if token not in d["tokens"] or any(v == token for v in d["sessions"].values()):
-        return False
-    d["sessions"][sid] = token
-    _save(d)
+    with _changing() as d:
+        if token not in d["tokens"] or any(v == token for v in d["sessions"].values()):
+            return False
+        d["sessions"][sid] = token
+        _save(d)
     return True
 
 
@@ -203,26 +238,26 @@ def _saves_on(kind: str, session: str, prompt: object) -> None:
 
     if kind == "UserPromptSubmit" and isinstance(prompt, str) and asks.own_entry(prompt):
         return
-    d = _load()
-    was = d["saves"].get(session)
-    if kind == "Stop":
-        now: Optional[str] = {"asked": "waiting", "waiting": "waiting"}.get(str(was))
-    else:
-        text = prompt if isinstance(prompt, str) else ""
-        m = TOKEN.search(text)
-        v = d["tokens"].get(m.group(1)) if m else None
-        if m:
-            ours = _step_of(v) is not None and d["sessions"].get(session) == m.group(1)
-            now = "asked" if ours else None
+    with _changing() as d:
+        was = d["saves"].get(session)
+        if kind == "Stop":
+            now: Optional[str] = {"asked": "waiting", "waiting": "waiting"}.get(str(was))
         else:
-            now = {"asked": "asked", "waiting": "answered"}.get(str(was))
-    if now == was:
-        return
-    if now:
-        d["saves"][session] = now
-    else:
-        d["saves"].pop(session, None)
-    _save(d)
+            text = prompt if isinstance(prompt, str) else ""
+            m = TOKEN.search(text)
+            v = d["tokens"].get(m.group(1)) if m else None
+            if m:
+                ours = _step_of(v) is not None and d["sessions"].get(session) == m.group(1)
+                now = "asked" if ours else None
+            else:
+                now = {"asked": "asked", "waiting": "answered"}.get(str(was))
+        if now == was:
+            return
+        if now:
+            d["saves"][session] = now
+        else:
+            d["saves"].pop(session, None)
+        _save(d)
 
 
 def _step_of(token: object) -> Optional[str]:
@@ -367,12 +402,11 @@ def adopt_session(session: str, root: str) -> None:
 
     A chore chat reopened is still that chore.
     """
-    if chore_chat(session):
-        return
-    token, _ = issue_token(root)
-    d = _load()
-    d["sessions"][session] = token
-    _save(d)
+    with _changing() as d:
+        if _is_chore(d["tokens"].get(str(d["sessions"].get(session)))):
+            return
+        d["sessions"][session] = _issue(d, root, None)
+        _save(d)
 
 
 def is_ours(session: object) -> bool:

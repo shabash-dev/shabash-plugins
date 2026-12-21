@@ -265,20 +265,9 @@ def _served(ids: str) -> list[str]:
 
 PICKED = re.compile(r"^[-*]?\s*Picked:\s*(\S.*)$")  # the plan's Design part: the way chosen, and why
 TURNED_DOWN = re.compile(r"^[-*]?\s*Turned down:\s*(\S.*)$")  # and the ways weighed and not chosen
-COST = re.compile(r"^[-*]?\s*Cost:\s*(\S.*)$")  # what each loop, lookup or call it adds costs
-REUSES = re.compile(r"^[-*]?\s*Reuses:\s*(\S.*)$")  # the helpers and parts it builds on, by name
 
 
 WHY_NOT = " — "  # a Turned down line's way, then why not (standards.CHOICE_LINES)
-
-
-def has_focus(plan: PlanRead) -> bool:
-    """Whether the plan has a Review Focus part with a line under it.
-
-    The part names the failures most likely to bite a person that no test covers yet, each given a test. It's one of
-    the plan's notes, read by its heading as `## Design` is; a heading with nothing under it is left out of the
-    notes, so it isn't one."""
-    return any(REVIEW_FOCUS.match(n["title"]) for n in plan["notes"])
 
 
 def design_choice(design: list[str] | None) -> DesignChoice:

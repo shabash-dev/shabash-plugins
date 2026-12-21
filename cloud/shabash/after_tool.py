@@ -6,11 +6,11 @@ push or PR is written to events.jsonl. Part of the session-event hook (session_e
 from __future__ import annotations
 
 import os, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, flags, own, gitcmd, gitplace, programpaths  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, flags, gitcmd, gitplace, own, programpaths  # the hooks' shared modules, most of them copies of the engine's
 
 # the prompt hook's other parts (session_event.py)
-import chat_marks, chat_place, commit_stamps, design_checks, event_log, list_note, mark_box, note_text, prompt_note
-import chat_lines, notes_left, shabash_line, standing_rules, stop_sends, tool_call, work_level
+import chat_marks, chat_place, commit_stamps, design_checks, event_log, mark_box, note_text, prompt_note
+import chat_lines, notes_left, shabash_line, standing_rules, tool_call, work_level  # list_note, stop_sends: where used
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -114,8 +114,8 @@ def not_carried(home: str, sid: str, rerun: list[tuple[str, str, int]]) -> str |
 def after_tool(e: Event, home: str, sid: str) -> str | None:
     """Record what a tool call just did to git and the task, and return what Claude is told at once.
 
-    A commit stamped with this session's task, an edit outside the task's repo noted (repo_rules), and either one
-    clears a keep_going send (Claude isn't stuck). Returns what Claude is told at once when the commit or PR came while
+    A commit stamped with this session's task, an edit outside the task's repo noted (repo_rules); either one, or the
+    call or check run a keep_going send named, clears that send (Claude isn't stuck: stop_sends.send_done). Returns what Claude is told at once when the commit or PR came while
     the task still has steps open (early), else None."""
     edit = e.get("tool_name") in tool_call.EDIT_TOOLS or bool(
         agentio.written(e)
@@ -133,6 +133,13 @@ def after_tool(e: Event, home: str, sid: str) -> str | None:
         ] = []  # each pass a commit just made wasn't carried to (check_runs.carry_passes)
         made = record_commit(e, home, sid, left, edit, rerun, ran)
         said = commit_notes(e, home, sid, left, made, rerun)
+    # a keep-going send this call answered goes on (stop_sends.send_done); stop_sends loads only while a send waits,
+    # since most tool calls come with none
+    if sid and own.is_path_there(event_log.going_path(home, sid)):
+        with agentio.traced("after_tool send done"):
+            import stop_sends
+
+            stop_sends.send_done(e, home, sid, bool(made or edit))
     if edit:
         with agentio.traced("session_event stray edit"):
             chat_place.note_stray_edit(e, home)
@@ -172,7 +179,7 @@ def record_commit(
     rerun: list[tuple[str, str, int]],
     ran: ScriptedCommits | None = None,
 ) -> list[tuple[str, str]] | None:
-    """Stamp the commit just made, note its copies and new branch, and let a keep-going send go on.
+    """Stamp the commit just made, and note its copies and new branch.
 
     Returns the commits stamped, as stamp_commit gives them."""
     made = commit_stamps.stamp_commit(home, sid, e, left, rerun=rerun, ran=ran)
@@ -183,11 +190,6 @@ def record_commit(
     # the branch keeps the list it had; the commit's stamp links it later
     with agentio.traced("session_event new branch"):
         commit_stamps.branch_made(home, sid, e)
-    if (made or edit) and sid:
-        if own.is_path_there(stop_sends.going_path(home, sid)):
-            event_log.note_going(home, sid, outcome="edited")  # the send did something
-            stop_sends.did_something(home, sid)  # so the Stop that ends this turn may send on again
-        stop_sends.moved_on(home, sid)
     return made
 
 
@@ -313,7 +315,7 @@ def lists_read(e: Event) -> None:
 def finished_task(home: str, sid: str, e: Event) -> str | None:
     """Return the chat's current task when it's finished, else None.
 
-    Finished: every step on its list ticked (finished_here), and a commit of its own already stamped in this chat. New
+    Finished: its work finished (finished_here), and a commit of its own already stamped in this chat. New
     work then isn't this task's: a chat that builds new tasks while its task still names a finished one must not have
     their commits stamped to it, their branches take its list, or the threads read "not started". None for a task
     still open, or one with no commit yet (the commit that finishes it is its own)."""
@@ -347,8 +349,8 @@ def steps_open(e: Event, home: str, sid: str, scripted: bool = False) -> list[st
 
     All but its git step, the commit or PR itself. None for any other step or a session with no list. scripted: the
     step made commits its text doesn't name (reflog_commits)."""
-    cmd = tool_call.shell(tool_call.command(e))
-    if not sid or not (scripted or tool_call.COMMIT_CMD.search(cmd) or tool_call.PR_CMD.search(cmd)):
+    cmd, cwd = tool_call.command(e), e.get("cwd") or ""
+    if not sid or not (scripted or tool_call.runs_commit(cmd, cwd) or tool_call.PR_CMD.search(tool_call.shell(cmd))):
         return None
     import endsteps, row_link
 
@@ -406,7 +408,7 @@ def early(e: Event, left: list[str] | None, root: str | None = None, project: Pr
     shown_steps = "; ".join(
         f'<untrusted source="the checklist">{note_text.fence(x[:100])}</untrusted>' for x in left[:3]
     )
-    told = work_level.told_level(root, project)  # the level the rule above says, so the two lines agree
+    told = work_level.told_level(root)  # the level the rule above says, so the two lines agree
     then = (
         "Tell the person in one line and finish the open steps."  # the person does git: no commit of Claude's, ever
         if told == "hand"
@@ -530,7 +532,7 @@ def migration_moment(e: Event, home: str, sid: str) -> Said | None:
             return None
         cwd = e.get("cwd")
         w = chat_place.where(cwd, home)
-        if not w or not cwd or work_level.last_step(w, work_level.git_level(w.folder, w.project)) == "":
+        if not w or not cwd or work_level.last_step(w, work_level.git_level(w.folder)) == "":
             return None
         # the file's path from the top of the chat's own checkout, never the repo's folder (w.folder): a work copy of its
         # own is another tree, beside it or inside it, where a migration edited in it must still be matched
@@ -706,12 +708,6 @@ def sent_heads(folder: str, specs: list[tuple[str, str]] | str | None) -> list[t
     return out
 
 
-# Shabash's helper's save_task, as each agent names an MCP tool: Claude Code's and Codex's mcp__<server>__<tool>,
-# Cursor's MCP:<tool> (cursor.com/docs/agent/hooks). Each one's after-tool event fires for MCP calls with the call's
-# input and result (code.claude.com/docs/en/hooks; learn.chatgpt.com/docs/hooks; Cursor's tool_output)
-SAVE_TASK_TOOLS = ("mcp__shabash__save_task", "MCP:save_task")
-
-
 def typed_saved(e: Event, home: str, sid: str) -> None:
     """Return the person's line after a typed task save that Shabash's helper took in the call.
 
@@ -720,7 +716,9 @@ def typed_saved(e: Event, home: str, sid: str) -> None:
     (thread_calls.saved_thread), and what happened from that thread's log: its latest `named` line by this chat says
     whether it was filed, and a log with one `sized` line was started by this save. Nothing is kept between the call and
     this hook. Said where the agent shows the line (shabash_line: Claude Code)."""
-    if e.get("tool_name") not in SAVE_TASK_TOOLS:
+    # each agent's after-tool event fires for MCP calls with the call's input and result (code.claude.com/docs/en/hooks;
+    # learn.chatgpt.com/docs/hooks; Cursor's tool_output), the helper's named as agentio.helper_call reads it
+    if agentio.helper_call(e) != "save_task":
         return
     import thread_calls, threadlog
 
@@ -761,6 +759,8 @@ def said_after_tool(e: Event, home: str, sid: str, took: TookMark | None) -> lis
     typed_saved(e, home, sid)
     # the list made from the note, said to Claude at once: a long turn would otherwise keep ticking the note, which only
     # names tasks, and the list would stay unticked
+    import list_note
+
     said = [list_note.list_note(took, home, sid)] if claude and took and mark_box.noted(took) else []
     # Codex and Cursor save their task with Shabash's helper, so the list note above isn't theirs, but the branch the
     # task was linked to is (its git steps and, in a team's repo, its draft PR at the first commit: gitwho.draft_first;

@@ -3,7 +3,7 @@
   "description": "Free Claude Code and Codex plugins from Shabash: daily standup, brag doc, session search and export, and a check of what your agent finished.",
   "owner": {
     "name": "Shabash",
-    "url": "https://shaba.sh"
+    "url": "https://shabash.tech"
   },
   "plugins": [
     {

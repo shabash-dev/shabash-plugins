@@ -11,7 +11,7 @@ from base import maybe_text, ensure_text
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    import threadlog
+    import subprocess, threadlog
     from commit_asks import Asks, Changed
     from records_carried import ListFile
     from session_types import Event, ChatPlace, ScriptedCommits
@@ -131,11 +131,15 @@ class Made:
             if unsure and len(self.full) < len(self.got):
                 self.cwd, self.readable = "", False  # made in a repo nothing names
 
-    def git(self, *a: str) -> str:
-        """Return what git prints for these arguments, run where the commits are."""
+    def run_git(self, *a: str) -> subprocess.CompletedProcess[str]:
+        """Run git with these arguments where the commits are, and give its whole result."""
         return programruns.run_captured(
             [programpaths.require_program("git"), "-C", self.at, *a], "chat-tracking", timeout=3
-        ).stdout.strip()
+        )
+
+    def git(self, *a: str) -> str:
+        """Return what git prints for these arguments, run where the commits are."""
+        return self.run_git(*a).stdout.strip()
 
     def read_last_commit(self) -> None:
         """Take the commit git just made here when the command printed none, if it's under two minutes old.
@@ -152,9 +156,12 @@ class Made:
     def read_full_shas(self) -> None:
         """Read each printed commit's whole sha from git where it ran.
 
-        A short sha can match another commit later."""
-        shas = self.git("rev-parse", "--verify", "-q", *[f"{h}^{{commit}}" for h, _, _ in self.got]).splitlines()
-        if len(shas) == len(self.got):
+        A short sha can match another commit later. Without --verify, which takes one name and gives nothing for two,
+        rev-parse prints one line for each; any it can't name makes it fail, and then none is taken."""
+        names = [f"{h}^{{commit}}" for h, _, _ in self.got]
+        r = self.run_git("rev-parse", *names)
+        shas = r.stdout.split()
+        if r.returncode == 0 and len(shas) == len(self.got):
             self.full = {h: x for (h, _, _), x in zip(self.got, shas)}
 
     def sha(self, h: str) -> str:
@@ -179,7 +186,7 @@ def stamp_commit(
     commit wasn't carried to it is added to it (log_commits). ran: the folder and commits HEAD's reflog gained during a
     step whose text runs no git commit (reflog_commits.made), stamped as git made them."""
     cmd = tool_call.command(e)
-    said = tool_call.COMMIT_CMD.search(tool_call.shell(cmd))
+    said = tool_call.runs_commit(cmd, e.get("cwd") or "")
     if not sid or not (said or ran and ran[1]):
         return None
     made = Made(home, sid, e, cmd, None if said else ran)
@@ -240,7 +247,7 @@ def unseen_commit(home: str, sid: str, e: Event) -> str | None:
     seen when the step went to the background (it hadn't happened when the hook ran), its folder is gone (a worktree
     removed in the same command) or only the shell knew its folder (`cd "$W"`). The agent then claims it for its step,
     by its ID or the PR that carries it (claims); what the agent is told stays in its transcript."""
-    if not sid or not tool_call.COMMIT_CMD.search(tool_call.shell(tool_call.command(e))):
+    if not sid or not tool_call.runs_commit(tool_call.command(e), e.get("cwd") or ""):
         return None
     if not chat_marks.session_tasks(home, sid):
         return None
@@ -896,18 +903,39 @@ def _own_commits(w: ChatPlace, merges: bool = True) -> list[str] | None:
     return r.stdout.split() if r.returncode == 0 else None
 
 
+class Stamps:
+    """The commits' stamps, read once when first asked and kept for one decision.
+
+    They're those in the home's commit-marks.jsonl. A link decision (branch_to_task) asks about the branch's commits
+    several times, and the file is read once for it. Made for each decision, never kept longer: each commit stamped
+    since is read by the next one's."""
+
+    def __init__(self, home: str) -> None:
+        self.home = home
+        # each stamp with the sha it was read with, by its first 7 characters
+        self._by7: dict[str, list[tuple[str, dict[str, object]]]] | None = None
+
+    def of(self, shas: list[str]) -> dict[str, list[dict[str, object]]]:
+        """Return each of these commits' stamps, matched by full sha.
+
+        {sha: its stamps in commit-marks.jsonl}."""
+        if self._by7 is None:
+            self._by7 = {}
+            for m in chat_marks.jsonl(os.path.join(self.home, "commit-marks.jsonl")):
+                if isinstance(sha := m.get("sha"), str) and len(sha) >= 7:
+                    self._by7.setdefault(sha[:7], []).append((sha, m))
+        by7 = self._by7
+        return {c: [m for sha, m in by7.get(c[:7], []) if c.startswith(sha)] for c in shas}
+
+
 def stamps_of(home: str, shas: list[str]) -> dict[str, list[dict[str, object]]]:
     """Return each of these commits' stamps, matched by full sha.
 
-    {sha: its stamps in commit-marks.jsonl}."""
-    by7: dict[str, list[tuple[str, dict[str, object]]]] = {}  # each stamp with the sha it was read with
-    for m in chat_marks.jsonl(os.path.join(home, "commit-marks.jsonl")):
-        if isinstance(sha := m.get("sha"), str) and len(sha) >= 7:
-            by7.setdefault(sha[:7], []).append((sha, m))
-    return {c: [m for sha, m in by7.get(c[:7], []) if c.startswith(sha)] for c in shas}
+    {sha: its stamps in commit-marks.jsonl}, read now."""
+    return Stamps(home).of(shas)
 
 
-def others_work(home: str, w: ChatPlace, tid: str) -> bool:
+def others_work(stamps: Stamps, w: ChatPlace, tid: str) -> bool:
     """Whether the branch's own commits show it's another thread's work.
 
     One is stamped for another thread, or carried here (CARRIED_OPS), and none is stamped as this thread's own; own
@@ -919,7 +947,7 @@ def others_work(home: str, w: ChatPlace, tid: str) -> bool:
     if not ahead:
         return False
     other = False
-    for ms in stamps_of(home, ahead).values():
+    for ms in stamps.of(ahead).values():
         for m in ms:
             if not m.get("carried") and chat_marks.thread_of(m.get("id")) == tid:
                 return False  # a commit of this thread's own: the branch is its
@@ -927,7 +955,7 @@ def others_work(home: str, w: ChatPlace, tid: str) -> bool:
     return other
 
 
-def two_threads(home: str, w: ChatPlace) -> list[str]:
+def two_threads(stamps: Stamps, w: ChatPlace) -> list[str]:
     """Return the threads whose own work the branch's commits are, when there is more than one.
 
     Commits stamped with two threads' IDs, merges of the default branch and carried commits (a cherry-pick, a rebase)
@@ -938,7 +966,7 @@ def two_threads(home: str, w: ChatPlace) -> list[str]:
     # own too, and they were stamped on it. A stamp with no branch counts
     ids = {
         str(chat_marks.thread_of(m.get("id")))
-        for ms in stamps_of(home, ahead or []).values()
+        for ms in stamps.of(ahead or []).values()
         for m in ms
         if not m.get("carried") and chat_marks.thread_of(m.get("id")) and m.get("branch") in (None, w.branch)
     }
@@ -977,42 +1005,43 @@ def branch_to_task(
     mine = chat_marks.thread_list(p["key"], tid)
     if not tid or not mine or mine["seeded"]:
         return
+    stamps = Stamps(home)  # read once for this decision, when it first needs them
     if shas and all(h in carried_shas for h in shas):
-        if others_work(home, w, tid):
+        if others_work(stamps, w, tid):
             listindex.unregister_branch(p["key"], branch, mine["path"])
         return
     have = listread.find_list(p["key"], branch=branch)
-    if not fresh and two_threads(home, w):  # two threads' work on one branch: linked to neither, asked on its row
+    if not fresh and two_threads(stamps, w):  # two threads' work on one branch: linked to neither, asked on its row
         if have and not have["seeded"]:
             listindex.unregister_branch(p["key"], branch, have["path"])
         return
     was = listindex.thread_of_branch(p["key"], branch) if have and not have["seeded"] and not fresh else None
     # linked to another thread's list only because a chat was on the branch under that task, and no commit on it is
     # that thread's: its commits say whose it is
-    stale = bool(was and was != tid and have and have["path"] != mine["path"] and others_work(home, w, was))
+    stale = bool(was and was != tid and have and have["path"] != mine["path"] and others_work(stamps, w, was))
     if have and not have["seeded"] and not fresh and not stale:
         return
     if shas and all(h in carried_shas or merge_commit(_root, h) for h in shas):
         return
-    if fresh and others_work(home, w, tid):
+    if fresh and others_work(stamps, w, tid):
         return  # made at another thread's commit: its commits say whose it is, not the chat that made it
-    link_branch(home, w, branch, tid, mine, have, fresh, stale)
+    link_branch(stamps, w, branch, tid, mine, have, fresh, stale)
 
 
 def link_branch(
-    home: str, w: ChatPlace, branch: str, tid: str, mine: ListFile, have: ListFile | None, fresh: bool, stale: bool
+    stamps: Stamps, w: ChatPlace, branch: str, tid: str, mine: ListFile, have: ListFile | None, fresh: bool, stale: bool
 ) -> None:
     """Link the branch to the thread's list, unless the thread holds another branch already.
 
     A thread is linked to at most one branch, so for one that holds another the commit's stamp stands and the branch
     stays unlinked; a branch git just made under a deleted one's name drops the link left under that name. A commit's
     branch, never one just made, takes the link of the thread's branch name that was never made (takes_unmade). have:
-    the list the branch is linked to now; stale: that link is dropped first. branch: w's own."""
+    the list the branch is linked to now; stale: that link is dropped first. branch: w's own. stamps: the home's."""
     import listindex
 
     p = w.project
     # a commit only, never a branch just made: the commit is what shows where the thread's work lands
-    unmade = None if fresh else takes_unmade(home, w, tid, mine)
+    unmade = None if fresh else takes_unmade(stamps, w, tid, mine)
     if unmade:  # its one branch name was never made: this branch, its first commit's, is its branch now
         listindex.unregister_branch(p["key"], unmade, mine["path"])
     if holds_branch(p["key"], tid, branch):
@@ -1024,7 +1053,7 @@ def link_branch(
     listindex.register_list(p["key"], mine["path"], branch=branch)
 
 
-def takes_unmade(home: str, w: ChatPlace, tid: str | None, mine: ListFile | None) -> str | None:
+def takes_unmade(stamps: Stamps, w: ChatPlace, tid: str | None, mine: ListFile | None) -> str | None:
     """Return the thread's never-made branch name that a commit here takes the link from, or None.
 
     The name is chat_branch.never_made's, given when the linker (link_branch) will link this branch: it isn't the
@@ -1038,9 +1067,9 @@ def takes_unmade(home: str, w: ChatPlace, tid: str | None, mine: ListFile | None
         return None
     if branch == default_branch.default_of(p) or listindex.is_chat_branch(p["key"], branch):
         return None
-    if listread.find_list(p["key"], branch=branch) or two_threads(home, w):
+    if listread.find_list(p["key"], branch=branch) or two_threads(stamps, w):
         return None
-    return chat_branch.never_made(home, root, p["key"], tid, branch)
+    return chat_branch.never_made(stamps.home, root, p["key"], tid, branch)
 
 
 def holds_branch(key: str, tid: str | None, but: str | None = None) -> bool:

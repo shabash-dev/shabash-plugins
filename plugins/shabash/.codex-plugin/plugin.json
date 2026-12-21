@@ -1,12 +1,12 @@
 {
   "name": "shabash",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Write your daily standup and brag doc from your Claude Code and Codex sessions. Find, resume and export old sessions, stop Claude Code deleting them after 30 days, and check what your agent finished.",
   "author": {
     "name": "Shabash",
-    "url": "https://shaba.sh"
+    "url": "https://shabash.tech"
   },
-  "homepage": "https://shaba.sh/?utm_source=codex_plugin&utm_medium=plugin&utm_campaign=shabash_plugin",
+  "homepage": "https://shabash.tech/?utm_source=codex_plugin&utm_medium=plugin&utm_campaign=shabash_plugin",
   "repository": "https://github.com/shabash-dev/shabash-plugins",
   "license": "SEE LICENSE IN LICENSE",
   "keywords": [
@@ -49,9 +49,9 @@
         "longDescription": "Write your daily standup and brag doc from your Claude Code and Codex sessions. Find, resume and export old sessions, stop Claude Code deleting them after 30 days, and check what your agent finished.",
         "developerName": "Shabash",
         "category": "Productivity",
-        "websiteURL": "https://shaba.sh",
-        "privacyPolicyURL": "https://shaba.sh/privacy/#free-plugins-for-claude-code",
-        "termsOfServiceURL": "https://shaba.sh/terms/",
+        "websiteURL": "https://shabash.tech",
+        "privacyPolicyURL": "https://shabash.tech/privacy/#free-plugins-for-claude-code",
+        "termsOfServiceURL": "https://shabash.tech/terms/",
         "defaultPrompt": "Write my standup from my sessions",
         "logo": "./.claude-plugin/icon.png",
         "composerIcon": "./.claude-plugin/icon.png",

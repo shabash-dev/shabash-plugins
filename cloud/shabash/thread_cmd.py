@@ -125,6 +125,14 @@ def build_mark(name: str) -> str:
     return ROW_MARK if name in ("thread", "shabash") else MARK.format(name)
 
 
+def carries_mark(text: str) -> bool:
+    """Whether a command file's text carries one of Shabash's command marks, which makes it Shabash's own.
+
+    The marks are build_mark's, for /thread and each of NAMES, whatever name the file was installed under (/test or
+    /thread-test): the same test is_our_command makes for one name."""
+    return any(build_mark(n) in text for n in ("thread", *NAMES))
+
+
 def list_command_names(agent: str, name: str) -> tuple[str, ...]:
     """List the names one of Shabash's commands can be installed under in this agent, in the order tried.
 

@@ -237,13 +237,29 @@ LOG = ".jsonl"
 def marks(home: str, kind: str, sid: str) -> list[str]:
     """List the keys a note of this kind already went out for in this session.
 
-    They're the marks once() makes.
+    They're the marks once() makes. Read again only when the log or the older file changed, or another session's were
+    read since: a prompt's note asks for the same session's marks about ten times.
     """
-    try:
-        p = os.path.join(home, kind, sid)
-        return _replayed(p, _log(p))[0]
-    except OSError:  # nothing of this kind said in this session yet: the usual case
-        return []
+    global _MARKS_OF
+    p = os.path.join(home, kind, sid)
+    key = (own.file_state(p + LOG), own.file_state(p))
+    if _MARKS_OF != sid:  # another session's: keep one session's kinds only, as the helper asks about many
+        _MARKS.clear()
+        _MARKS_OF = sid
+    hit = _MARKS.get(p)
+    if not hit or hit[0] != key:
+        try:
+            hit = _MARKS[p] = (key, _replayed(p, _log(p))[0])
+        except OSError:  # nothing of this kind said in this session yet: the usual case
+            return []
+    return list(hit[1])
+
+
+# the last session's marks of each kind by their path, with the stats of the log and the older file they were read
+# from: a change appends to the log (or a cut replaces it), so its size or file changes and the marks are read again.
+# One session's only (_MARKS_OF), so the helper, which lives for days, keeps no more than its kinds
+_MARKS: dict[str, tuple[tuple[tuple[int, int, int] | None, ...], list[str]]] = {}
+_MARKS_OF: str | None = None  # the session _MARKS holds
 
 
 def once(home: str, kind: str, sid: str, key: str) -> bool:

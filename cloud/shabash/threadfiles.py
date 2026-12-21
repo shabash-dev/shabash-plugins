@@ -28,7 +28,7 @@ import base, checklist_text, kinds, listindex, listread, listwrite, standards, t
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
-    from typing import Iterable, Optional
+    from typing import Iterable, Mapping, Optional
 
     from records_carried import ListStep
 
@@ -172,8 +172,9 @@ def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
 
     The plan's text, the thread's design doc: the standards read, then a fix's `## Cause`, or a change's
     `## Design` (its approach, each way picked and turned down, its cost and what it reuses) and `## Review Focus`
-    from its risks (each `- Risk:` its words, and under it `Check:` the check that covers it: threaddocs.read_risks). No
-    build steps: the commits say what was built, and the list what each step is checked by.
+    from its risks (each `- Risk:` its words, and under it `Check:` the check that covers it: threaddocs.read_risks),
+    then `## Steps`: what each step changes and how it's tested (_steps). No build steps to tick: the commits say what
+    was built, and the list what each step is checked by.
     No line starts with the agent's words: each has its label first, so none reads as a line of
     another kind (a `Test passed:`, a heading, a fence). A plan the person approved says so first, with how the
     message taken as their yes starts.
@@ -183,7 +184,10 @@ def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
     read = [f"Approved by you: “{words}”" if words else "Approved by you", ""] if yes else []
     read += ["Standards read: " + _each(plan["standards"]), ""] if plan.get("standards") else []
     if record["work"] == "fix":
-        return "\n".join([*read, "## Cause", f"Cause: {base.make_plain_line(plan.get('cause'))}"]) + "\n"
+        return (
+            "\n".join([*read, "## Cause", f"Cause: {base.make_plain_line(plan.get('cause'))}", *_steps(record, plan)])
+            + "\n"
+        )
     design = [
         *([f"Approach: {base.make_plain_line(plan['approach'])}"] if plan.get("approach") else []),
         *(
@@ -204,7 +208,33 @@ def _plan(record: threadrecord.Record, plan: threadlog.Event) -> str:
             focus.append(f"- Risk: {base.make_plain_line(k['text'])}")
             focus += [f"  Check: {base.make_plain_line(texts[k['check']])}"] if k.get("check") in texts else []
     focus = focus or ([f"None: {base.make_plain_line(plan['no_risks'])}"] if plan.get("no_risks") else [])
-    return "\n".join([*read, "## Design", *design, "", "## Review Focus", *focus]) + "\n"
+    return "\n".join([*read, "## Design", *design, "", "## Review Focus", *focus, *_steps(record, plan)]) + "\n"
+
+
+# each step's lines under Steps, by its field in the plan (threadlog.STEP_CODE): never a box, nor a `Test:` line a
+# reader would take for a check (checklist_text.TEST_LINE needs `Test` then a colon, a space or a bracket)
+STEP_LINES = dict(zip(threadlog.STEP_CODE, ("Files", "Names", "Tests")))
+
+
+def _steps(record: threadrecord.Record, plan: threadlog.Event) -> list[str]:
+    """Return the plan's Steps part: what each step changes and its tests, after a blank line.
+
+    Each step it names is its spec id and words (`S1. Export offers CSV`), then a labelled line for each of its
+    files, names and tests, in backticks, so a reviewer reads what each step changes and how it's tested before the
+    code. A step whose plan gave none of them is left out, and a plan saved before they were asked has no part: its
+    file reads as it did."""
+    said = plan.get("asks", {})
+    out: list[str] = []
+    for ask in record["asks"]:
+        part: Mapping[str, object] = said.get(ask["id"], {})
+        # a backtick of the agent's own would close the line's mark early
+        lines = [
+            f"{label}: {_each((str(w).replace('`', '') for w in got), '`')}"
+            for k, label in STEP_LINES.items()
+            if isinstance(got := part.get(k), list) and got
+        ]
+        out += [f"{threadview.spec_id(ask['id'])}. {base.make_plain_line(ask['text'])}", *lines, ""] if lines else []
+    return ["", "## Steps", *out[:-1]] if out else []
 
 
 def render_files(record: threadrecord.Record) -> tuple[str, Optional[str], Optional[str]]:

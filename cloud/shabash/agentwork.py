@@ -33,7 +33,6 @@ import agentio, base, own, programpaths, programruns
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from records_thread import Project
     from session_types import Event
     from typing import Iterable, Mapping, TypedDict
 
@@ -101,13 +100,13 @@ def on_own(start: Mapping[str, object]) -> bool:
     return start["on"] == "own" if "on" in start else _own_folder(start.get("folder"), start.get("agent"))
 
 
-def _commits(root: str, project: Project | None = None) -> bool:
+def _commits(root: str) -> bool:
     """Whether the person's settings, as they are now, have a chat's agents commit in this repo.
 
     Not with Git reminders off, nor where the person does git themselves (whogate.py)."""
     import work_level
 
-    return work_level.git_level(root, project) not in (None, "hand")
+    return work_level.git_level(root) not in (None, "hand")
 
 
 def started(e: Event, home: str) -> str | None:
@@ -122,7 +121,7 @@ def started(e: Event, home: str) -> str | None:
     tasks = chat_marks.session_tasks(home, sid) if sid and agent and folder else []
     tid = tasks[-1][1] if tasks else None
     w = chat_place.place_or_copy(str(folder), None, home) if tid else None  # tid: only for a folder
-    if not w or not _commits(w.folder, w.project):
+    if not w or not _commits(w.folder):
         return None
     code, head = _git(str(folder), "rev-parse", "HEAD")  # the agent's own checkout's HEAD, never the repo folder's
     own_folder = _own_folder(folder, agent)

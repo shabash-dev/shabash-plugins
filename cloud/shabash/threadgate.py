@@ -256,7 +256,7 @@ def _off_thread(home: str, d: str | None, chat: str) -> tuple[Said, str] | None:
     if not c or c.get("archived"):
         return None
     here = len(mine) == 1 and chat_branch.branch_here(w.folder, mine[0])
-    if not here and commit_stamps.takes_unmade(home, w, chat, c):
+    if not here and commit_stamps.takes_unmade(commit_stamps.Stamps(home), w, chat, c):
         # the thread's branch was named and never made, and the linker will make this branch the thread's once the
         # commit lands (commit_stamps.takes_unmade, the one test both use): the commit goes. Nothing is written here,
         # before git runs, so a commit that fails or doesn't run links nothing
@@ -293,7 +293,7 @@ def on_default(home: str, d: str | None, chat: str) -> tuple[str, list[str]] | N
     import chat_place, work_level
 
     w = chat_place.where(d, home) if d else None
-    return _on_default(w, chat) if w and work_level.git_level(w.folder, w.project) else None
+    return _on_default(w, chat) if w and work_level.git_level(w.folder) else None
 
 
 def _on_default(w: ChatPlace, chat: str) -> tuple[str, list[str]] | None:

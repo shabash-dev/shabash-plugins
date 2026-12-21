@@ -77,16 +77,26 @@ def close_mark(home: str, sid: str, said: TookMark, w: ChatPlace | None) -> Took
         "company": w.project["key"],
         "parked": "close",
     }
-    # every close asked this turn is kept, each thread once: one file holding one close would lose all but the last
-    recs: list[Mapping[str, object]] = [r for r in pending_closes(home, sid) if r.get("id") != rec["id"]]
-    recs.append(rec)
     d = os.path.join(home, PARKING)
     os.makedirs(d, exist_ok=True)
-    tmp = os.path.join(d, f".{sid}.tmp")
-    with open(tmp, "w") as fh:
-        json.dump(recs, fh)
-    os.replace(tmp, os.path.join(d, sid + ".json"))
+    # one read, change and write under the folder's lock: two closes asked by parallel tool calls in one turn run
+    # this in two hooks at once, and each kept only its own close when both read before either wrote
+    with _held(home):
+        # every close asked this turn is kept, each thread once: one file holding one close would lose all but the last
+        recs: list[Mapping[str, object]] = [r for r in pending_closes(home, sid) if r.get("id") != rec["id"]]
+        recs.append(rec)
+        own.write_json(os.path.join(d, sid + ".json"), recs)  # its own temp file: two writers never share one
     return rec
+
+
+def _held(home: str) -> own.held:
+    """Return the parking folder's lock, held while a session's closes are read and changed or handed over.
+
+    It sits beside the folder (parking.lock), so the folder holds only closes waiting, and one that can't be written
+    to still lets a stuck close be said."""
+    import levers
+
+    return own.held(os.path.join(home, PARKING + ".lock"), levers.HOOK_FILE_WAIT_SECONDS)
 
 
 def pending_closes(home: str, sid: str) -> list[dict[str, object]]:
@@ -141,19 +151,21 @@ def flush_parks(home: str, sid: str) -> None:
     """
     import datetime, time
 
-    # a close as close_mark writes it, its thread and company named by text: one of another shape is no close
-    recs = [r for r in pending_closes(home, sid) if r.get("id") and r.get("company") and _named(r)]
-    base.remove_if_there(os.path.join(home, PARKING, sid + ".json"), "parks.flush_parks")  # none asked: the usual case
+    p = os.path.join(home, PARKING, sid + ".json")
+    if not own.is_path_there(p):
+        return  # none asked: the usual case, and no lock taken. A close kept after this look waits for the next turn end
+    # the read and the remove under the lock close_mark holds: a close kept between them was removed unhanded
+    with _held(home):
+        # a close as close_mark writes it, its thread and company named by text: one of another shape is no close
+        recs = [r for r in pending_closes(home, sid) if r.get("id") and r.get("company") and _named(r)]
+        base.remove_if_there(p, "parks.flush_parks")
     if not recs:
         return
     now = datetime.datetime.now().astimezone()
     changes = [c for r in recs for c in close_changes(r, now)]
     d = os.path.join(home, CHAT_DECISIONS)
     os.makedirs(d, exist_ok=True)
-    tmp = os.path.join(d, f".{sid}.tmp")
-    with open(tmp, "w") as fh:
-        json.dump({"changes": changes}, fh)
-    os.replace(tmp, os.path.join(d, f"{sid}-{time.time_ns()}.json"))
+    own.write_json(os.path.join(d, f"{sid}-{time.time_ns()}.json"), {"changes": changes})  # its own temp file
 
 
 def _named(r: Mapping[str, object]) -> bool:

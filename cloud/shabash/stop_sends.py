@@ -16,9 +16,15 @@ import chat_marks, chat_place, cleanup_ask, design_checks, event_log, fix_ask, m
 import person_switch, turns, work_level
 from session_types import StopDecision, WorkLeft  # keep going's answer and what it reads (chat_place loads it first)
 
+# what a send asked for, kept in its going mark (mark_sent) and matched by ID at each tool call (send_done):
+# {"tool": a helper call, "ask": its ask's ID, or none for save_plan, "claim": true where the call must name a commit or
+# PR; or "check": a check's ID, with "ask"; and "thread"
+# and "n", the thread's ID and its log's last line number at the send}. {} when only an edit or commit answers it.
+Expects = dict[str, object]
+
 TYPE_CHECKING = False  # never true when it runs: the imports below are for the type checker alone
 if TYPE_CHECKING:
-    from typing import Callable
+    from typing import Callable, Mapping
     from records_carried import ListFile, ListStep
     from records_files import TurnFacts
     from session_types import Now  # this chat's current task
@@ -41,14 +47,6 @@ if TYPE_CHECKING:
 # no setting and no permission: it's the Stop hook's answer, read by Claude like the note on a prompt.
 # Every send goes as one status (status_note): the chat's goal, what's done, the send's words as Next,
 # what waits on the person, and the work it filed in a turn a send started, parked for the person unless all bugs.
-
-
-def going_path(home: str, sid: str) -> str:
-    """Return the path of the mark kept from a send until the agent next edits or commits.
-
-    Still there at the next Stop, it means the send did nothing.
-    """
-    return os.path.join(home, "going", sid)
 
 
 def moved_path(home: str, sid: str) -> str:
@@ -204,19 +202,110 @@ def run_scope(home: str, sid: str, said: str, steps: list[str]) -> list[str]:
         return []
 
 
-def mark_sent(home: str, sid: str) -> None:
+def mark_sent(home: str, sid: str, expects: Expects | None = None) -> None:
     """Mark that this session was sent on, so its next turn's end can tell whether the send did anything.
 
-    The mark is going_path's. The turn the send starts is keep going's own, carried on again once it edits or
-    commits (did_something), and ended if it changed nothing.
+    The mark is going_path's, holding what the send asked for (expects, as JSON: {} for a send that only an edit or
+    a commit answers). The turn the send starts is keep going's own, carried on again once it edits, commits or
+    makes the call or check run the send named (send_done), and ended if it did none of these.
     """
-    os.makedirs(os.path.dirname(going_path(home, sid)), exist_ok=True)
-    open(going_path(home, sid), "w").close()
+    os.makedirs(os.path.dirname(event_log.going_path(home, sid)), exist_ok=True)
+    with open(event_log.going_path(home, sid), "w") as fh:
+        json.dump(expects or {}, fh)
 
 
 def moved_on(home: str, sid: str) -> None:
-    """Claude edited a file or committed since Shabash sent it on: the send did something."""
-    base.remove_if_there(going_path(home, sid), "stop_sends.moved_on")  # nothing sent: the usual case
+    """Take the going mark away: the send did something, or none is waiting to be judged."""
+    base.remove_if_there(event_log.going_path(home, sid), "stop_sends.moved_on")  # nothing sent: the usual case
+
+
+def _expected(home: str, sid: str) -> Expects:
+    """Return what the send waiting on this session asked for, as its going mark kept it.
+
+    {} for a mark that names nothing (an edit or commit answers it) or doesn't read as an object."""
+    try:
+        with own.open_text(event_log.going_path(home, sid)) as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+# the line each helper call the sends name writes in the thread's log when it's taken (thread_calls.save); a refused
+# call writes none
+LINE_OF_CALL = {"start_ask": "started", "add_decision": "decision", "save_plan": "plan"}
+
+
+def _ask_id(v: object) -> str | None:
+    """Return an ask's ID as the record gives it, from an ID as a call or its line names it.
+
+    R3 for R3, or for an old S3; None for anything else."""
+    import threadlog
+
+    n = threadlog.parse_number(v, "S") or threadlog.parse_number(v, "R")
+    return None if n is None else f"R{n}"
+
+
+def _landed(home: str, tid: str, after: int, fits: Callable[[Mapping[str, object]], bool]) -> bool:
+    """Whether a line that fits landed in the thread's log past line number after."""
+    import threadlog
+
+    return any(x["n"] > after and fits(x) for x in threadlog.read_events(home, tid))
+
+
+def _did_as_asked(e: Event, home: str, sid: str, want: Expects) -> bool:
+    """Whether this tool call did what the send asked for, matched by the IDs the send kept.
+
+    A call of the helper's tool the send named, on the ask it named (or, for save_plan, on the thread it named, the
+    chat's current one), whose own line (LINE_OF_CALL, on that ask) landed in that thread's log after the send, so a
+    refused call, which writes none, never counts; for a claim (the "Commit it" send's add_decision), a line naming a
+    commit or PR. Or a shell step marked as a run of the check the send named, whose result check_runs kept in the log
+    after the send (after_tool.check_ran runs first). Anything else, an unrelated step or a call on another ask, is
+    not."""
+    tid, after = want.get("thread"), want.get("n")
+    if not (isinstance(tid, str) and isinstance(after, int)):
+        return False
+    call, check = want.get("tool"), want.get("check")
+    if isinstance(call, str) and agentio.helper_call(e) == call:
+        if "ask" in want:
+            if _ask_id(agentio.tool_input(e).get("ask")) != want["ask"]:
+                return False
+        else:
+            now = chat_marks.current_task(home, sid)
+            if not now or now.thread_id != tid:
+                return False
+
+        def wrote(x: Mapping[str, object]) -> bool:
+            """Whether x is a line this call writes: its kind, on the ask the send named, a claim's commit or PR."""
+            if x.get("kind") != LINE_OF_CALL.get(call) or ("ask" in want and _ask_id(x.get("ask")) != want["ask"]):
+                return False
+            return not want.get("claim") or bool(x.get("commit") or x.get("pr"))
+
+        return _landed(home, tid, after, wrote)
+    if isinstance(check, str) and e.get("tool_name") == "Bash":
+        import check_runs, tool_call
+
+        if check_runs.find_marked_check(tool_call.command(e)) != check:
+            return False
+        return _landed(home, tid, after, lambda x: x.get("kind") == "result" and x.get("check") == check)
+    return False
+
+
+def send_done(e: Event, home: str, sid: str, moved: bool) -> None:
+    """Judge whether this tool call answered the send waiting on the session, and clear its mark if it did.
+
+    It's after_tool's, at a tool call while a send's going mark is there (and step_failed's, for a failed step), which
+    they check before loading this module. moved: the call edited a file or made a commit, which answers any send.
+    Otherwise it answers only a send that named this call (_did_as_asked, by the ask, thread and check IDs the send
+    kept in its mark). Once answered, going.jsonl says so, the turn's end may send on again (did_something) and the
+    mark goes (moved_on)."""
+    if not moved:
+        want = _expected(home, sid)
+        if not want or not _did_as_asked(e, home, sid, want):
+            return
+    event_log.note_going(home, sid, outcome="edited" if moved else "did as asked")
+    did_something(home, sid)  # so the Stop that ends this turn may send on again
+    moved_on(home, sid)
 
 
 def waiting_cleanup(e: Event, home: str, sid: str, task: str) -> StopDecision | None:
@@ -299,16 +388,16 @@ def later_day(step: ListStep) -> bool:
     return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)) and day > datetime.date.today().isoformat()
 
 
-def sent_by(home: str, sid: str, which: str) -> None:
+def sent_by(home: str, sid: str, which: str, expects: Expects | None = None) -> None:
     """Record which sender sent this session on, and mark the send so the next turn's end can judge it.
 
     A Stop sender's name is which, in going.jsonl. The mark is its going mark (mark_sent), so once that turn
     ends keep going knows whether the send did something (did_something) and carries on only if it did.
 
     Every sender leaves it: without it a note's turn (a doc ask, notes_left, merge_agents) ended the run with steps
-    still open.
+    still open. expects: what the send asked for (mark_sent), {} when an edit or commit answers it.
     """
-    mark_sent(home, sid)
+    mark_sent(home, sid, expects)
     event_log.note_going(home, sid, sent=which)
 
 
@@ -429,7 +518,7 @@ def next_step(name: str, step: str) -> str:
 PLAN_BOX = "Save the thread's plan with save_plan: its parts replace the old plan's boxes."
 
 
-def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None) -> str | None:
+def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None) -> tuple[str, Expects] | None:
     """Return the line that sends the agent on to a recorded task's next ask, or None when it has none.
 
     It's for a recorded thread's list (threadfiles.thread_of): its first ask with a failed check, else its first
@@ -439,30 +528,35 @@ def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None)
     Never Shabash's own step on a moved list, nor one waiting for a day still to come (later_day: the list's step with
     its `until`). lv: how far the person lets the agent take git in the repo (told_level), company: the repo's key,
     whose index names the thread's branch. None for a list with no record, or none of its asks to send the agent on
-    to.
+    to. With the line, what it asks for (next_move's, with the thread's ID and its log's last line number), kept in
+    the send's mark so the call or check run that answers it counts (send_done).
     """
     import listindex, threadfiles, threadlog, threadrecord
 
     tid = threadfiles.thread_of(home, c["path"]) if c else None
-    record = threadrecord.fold_events(threadlog.read_events(home, tid)) if tid else None
+    events = threadlog.read_events(home, tid) if tid else []
+    record = threadrecord.fold_events(events) if tid else None
     later = {i.get("id") for i in (c["items"] if c else []) if later_day(i)}
     asks = record["asks"] if record else []
     open_ = [a for a in asks if a["state"] not in ("done", "closed") and not a["own"] and a["id"] not in later]
     # an ask whose check failed first, whichever it is: fix_ask leaves a recorded thread's failed checks to this line
     failed = {x["ask"] for x in record["checks"] if x["state"] == "failed"} if record else set()
     a = next((a for a in open_ if a["id"] in failed), open_[0] if open_ else None)
-    if not (record and a):
+    if not (record and a and tid):
         return None
     held = listindex.branches_of_thread(company, tid) if company else []
-    move = next_move(record, a, lv, held[0] if len(held) == 1 else None)
-    return f"Shabash: Next: {a['id']}, {note_text.fence(a['text'])}." + (f" {move}" if move else "")
+    move, wants = next_move(record, a, lv, held[0] if len(held) == 1 else None)
+    expects: Expects = {**wants, "thread": tid, "n": events[-1]["n"] if events else 0} if wants else {}
+    return f"Shabash: Next: {a['id']}, {note_text.fence(a['text'])}." + (f" {move}" if move else ""), expects
 
 
 # after an ask with no commit on record is sent to be committed: what to call when it's committed or merged already
 CLAIM = " Already committed? Call add_decision with `ask` {ask} and `commit` its ID, or `pr` its PR's link."
 
 
-def next_move(record: threadrecord.Record, a: threadrecord.Ask, lv: str | None, branch: str | None) -> str:
+def next_move(
+    record: threadrecord.Record, a: threadrecord.Ask, lv: str | None, branch: str | None
+) -> tuple[str, Expects]:
     """Say in one short line what an ask needs next, or nothing when it waits only on people's checks.
 
     It's read for ask a of a recorded thread, from its state in the record alone: an answer for a question's ask
@@ -471,27 +565,33 @@ def next_move(record: threadrecord.Record, a: threadrecord.Ask, lv: str | None, 
     words for an old thread read), then a run of the agent's own check not run since its last commit.
 
     An ask waiting only on the person's or a teammate's checks needs nothing of the agent's: "".
+
+    With the line, the call or check run it asks for, by the ask's and check's IDs (send_done matches the agent's
+    next call to it): {} where only an edit or a commit answers it, or nothing is asked.
     """
     import threadrecord
 
+    ask = a["id"]
     if record["work"] == "question" or a["type"] == "Research":
-        return "Answer it with add_decision (result Answered)."
+        return "Answer it with add_decision (result Answered).", {"tool": "add_decision", "ask": ask}
     if threadrecord.is_unplanned(record, a):
-        return "Call save_plan."
+        return "Call save_plan.", {"tool": "save_plan"}
     if not (a["started"] or a["made"]):
-        return "Call start_ask."
-    mine = [x for x in record["checks"] if x["ask"] == a["id"] and x["state"] != "closed"]
+        return "Call start_ask.", {"tool": "start_ask", "ask": ask}
+    mine = [x for x in record["checks"] if x["ask"] == ask and x["state"] != "closed"]
     failed = next((x["id"] for x in mine if x["state"] == "failed"), None)
     if failed:
-        return f"{failed} failed: fix it and run it again."
+        return f"{failed} failed: fix it and run it again.", {"check": failed, "ask": ask}
     if not (a["made"] or record["ignored"]):
         on = f" on `{branch}`" if branch else " on its branch"
-        # merged or not, the record has no commit of it: work a hook missed is claimed, never made again
-        return ("Ask the person to commit it." if lv == "hand" else f"Commit it{on}.") + CLAIM.format(ask=a["id"])
+        # merged or not, the record has no commit of it: work a hook missed is claimed, never made again; the commit
+        # answers the send as any commit does, the claim as the add_decision call it names
+        line = ("Ask the person to commit it." if lv == "hand" else f"Commit it{on}.") + CLAIM.format(ask=ask)
+        return line, {"tool": "add_decision", "ask": ask, "claim": True}
     import check_runs
 
-    run = check_runs.to_run(record, a["id"])
-    return check_runs.RUN.format(check=run[0]) if run else ""
+    run = check_runs.to_run(record, ask)
+    return (check_runs.RUN.format(check=run[0]), {"check": run[0], "ask": ask}) if run else ("", {})
 
 
 def _ends(why: str) -> StopDecision:
@@ -549,14 +649,14 @@ def _last_send(e: Event, home: str, sid: str) -> tuple[bool, bool]:
     """Return whether the send that started this turn changed nothing, and whether the agent moved on.
 
     moved is read at every Stop, so one kept from an earlier turn never counts for this one. In a turn the person
-    started, a mark left by a send whose turn never reached a Stop (stopped with Esc, a send the cap's count failed
-    after, a cloud Stop) is no send of this turn's, so it's taken. idle: the turn a send started has ended with its
+    started, a mark left by a send whose turn never reached a Stop (stopped with Esc, a cloud Stop) is no send of this
+    turn's, so it's taken. idle: the turn a send started has ended with its
     mark still there (after_tool takes it at an edit or commit), so there's no second send for it and the row says
     it's stuck on what's left; going.jsonl says the send did nothing however the turn ends."""
     moved = _took_moved(home, sid)
     if not e.get("stop_hook_active"):
         moved_on(home, sid)
-    idle = bool(e.get("stop_hook_active")) and own.is_path_there(going_path(home, sid))
+    idle = bool(e.get("stop_hook_active")) and own.is_path_there(event_log.going_path(home, sid))
     if idle:
         event_log.note_going(home, sid, outcome="nothing")
     return idle, moved
@@ -576,7 +676,7 @@ def work_left(e: Event, home: str, sid: str, cur: Now | None, over: bool) -> Wor
     mine = run_scope(home, sid, turns.person_said(e, home, sid), mine)  # only the steps open as the run began
     filed = _to_start(home, sid) if cur and (over or (c and not open_steps)) else []
     w = cur["where"] if cur else None  # where(), read once by current
-    lv = work_level.told_level(w.folder, w.project) if w else None
+    lv = work_level.told_level(w.folder) if w else None
     fix = fix_ask.to_fix(e, home, w, lv, cur.get("thread")) if cur and not over else []
     back = left_open(home, sid)  # the thread this chat moved on from, left with steps open and no hand-off
     return WorkLeft(cur, over, c, open_steps, mine, [n for n, _ in filed], [t for _, t in filed], w, lv, fix, back)
@@ -664,9 +764,14 @@ def _send_next(e: Event, home: str, sid: str, go_on: bool, left: WorkLeft) -> St
     git's steps are named only where there's a repo with work in it (chat_place.has_changes): never a commit, push or
     PR asked of a folder with no repo, or of one where nothing changed."""
     back, fix, mine, later, w, lv = left.back, left.fix, left.mine, left.later, left.w, left.lv
-    sent_by(home, sid, "handoff" if back else "fix" if fix else "step" if mine else "filed")
     cwd = e.get("cwd")  # the chat's own folder, where() gave w for (current)
     git_words = chat_place.has_changes(w, cwd) if w and cwd else False
+    typed = None
+    if mine and not (back or fix):
+        typed = _typed_next(e, home, left.c, lv if git_words else None, w.project["key"] if w else None, mine[0])
+    sent_by(
+        home, sid, "handoff" if back else "fix" if fix else "step" if mine else "filed", typed[1] if typed else None
+    )
     ask = (YOU_ASK if git_words else YOU_ASK.rstrip()) + (work_level.git_ask(lv, w) if git_words and w else "")
     name = left.task
     if back:
@@ -688,8 +793,7 @@ def _send_next(e: Event, home: str, sid: str, go_on: bool, left: WorkLeft) -> St
         )
     if mine:
         shabash_line.say(agentio.for_caller(chat_lines.SENT_NEXT) + mine[0])
-        typed = _typed_next(e, home, left.c, lv if git_words else None, w.project["key"] if w else None, mine[0])
-        return StopDecision("send", _yes(go_on, typed) if typed else _yes(go_on, next_step(name, mine[0])) + ask)
+        return StopDecision("send", _yes(go_on, typed[0]) if typed else _yes(go_on, next_step(name, mine[0])) + ask)
     shabash_line.say(agentio.for_caller(chat_lines.SENT_LATER).format(task=later[0]))
     return StopDecision(
         "send",
@@ -716,8 +820,10 @@ def _to_start(home: str, sid: str) -> list[tuple[str, str]]:
     return [x for x in chat_marks.waiting_here(home, sid) if x[1] not in held]
 
 
-def _typed_next(e: Event, home: str, c: ListFile | None, lv: str | None, company: str | None, step: str) -> str | None:
-    """Return the next ask in words that name the helper's calls, or None to send the plain step instead.
+def _typed_next(
+    e: Event, home: str, c: ListFile | None, lv: str | None, company: str | None, step: str
+) -> tuple[str, Expects] | None:
+    """Return the next ask in the helper's words with what it asks for, or None to send the step.
 
     The ask goes by its state in the record. An agent without the helper is sent the step (next_step), unless
     the list is a recorded one.
@@ -733,7 +839,7 @@ def _typed_next(e: Event, home: str, c: ListFile | None, lv: str | None, company
         return None
     typed = next_ask(home, c, lv, company)
     if not typed and c and c.get("recorded"):
-        typed = f"Shabash: Next: {note_text.fence(step)}. {PLAN_BOX}"
+        typed = f"Shabash: Next: {note_text.fence(step)}. {PLAN_BOX}", {}
     return typed
 
 
@@ -768,7 +874,7 @@ def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str |
     if n >= levers.STOP_SENDS_IN_A_ROW_MAX:
         # the cap ends the run: a last send that did nothing is logged as such and its mark goes, so the person's next
         # turn never reads it as stuck
-        if e.get("stop_hook_active") and own.is_path_there(going_path(home, sid)):
+        if e.get("stop_hook_active") and own.is_path_there(event_log.going_path(home, sid)):
             event_log.note_going(home, sid, outcome="nothing")
         moved_on(home, sid)
         _took_moved(home, sid)
@@ -791,7 +897,13 @@ def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str |
     if count_send(home, sid, said, n, target):
         turns.send_started(e, home, sid)  # the turn it starts is Shabash's, until the person types (status_note.parked)
         return _as_status(e, home, sid, go)
-    shabash_line.forget()  # a send the run couldn't count never went: nor does its line
+    # a send the run couldn't count never went: its sent line in going.jsonl is closed as not sent, and its chat line,
+    # its mark and the row's working go, and the row says why
+    event_log.note_going(home, sid, outcome="not sent")
+    shabash_line.forget()
+    rec.pop("going", None)
+    rec["not_sent"] = "couldn't count the send"
+    moved_on(home, sid)
     return None
 
 

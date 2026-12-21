@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from session_types import Event
 
 import json, os, re, shlex, sqlite3
-from typing import Callable, List, Literal, Optional
+from typing import Callable, Iterator, List, Literal, Optional
 
 import agent_goose, agent_opencode, agentio, agents, base, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
 import cmdwords, mergegate, repotop, tool_call  # a checkout's top and its choices, a command's words and folders
@@ -591,20 +591,42 @@ def commit_of(cmd: str, cwd: str) -> Optional[tuple[str, List[str]]]:
     (the folder cmd's `git commit` runs in, that command's words), or None when it runs none. Read part by part, so
     a quoted word that only names a commit (a grep, an echo, a message) isn't one, and `bash -c '…'` or `eval '…'` is
     read inside. The folder: its `git -C <dir>`, else after its cds; cwd when a cd went to a variable. The words are
-    keygate's, to read the commit's own flags from the same parse."""
-    for w, d in _parts(cmd, cwd, every=True):
+    keygate's, to read the commit's own flags from the same parse. This is the holds' reading (keygate, held): a
+    commit after a loop's or an if's own words, by git's path, or in a `$(…)` isn't one here, since reading them would
+    widen both refusals (docs/architecture/gate.md, finding 2); runs_commit reads them for stamping."""
+    return next(_commits(cmd, cwd, whole=False), None)
+
+
+def runs_commit(cmd: str, cwd: str) -> bool:
+    """Tell whether a command runs git commit anywhere in it, as the shell runs it.
+
+    For stamping a commit with its task and the after-hook's notes: commit_of's reading, and also a part after a loop's
+    or an if's own words (`do`, `then`, `{`, `!`; cmdwords.led), git named by its path (`/usr/bin/git commit`), and
+    each `$(…)` or backquoted command (cmdwords.runs). Only text that names a commit without running it (a grep's
+    pattern, an echo, a message) isn't one."""
+    return next(_commits(cmd, cwd, whole=True), None) is not None
+
+
+def _commits(cmd: str, cwd: str, whole: bool) -> Iterator[tuple[str, List[str]]]:
+    """Give each commit a command runs, with the folder it runs in and its words.
+
+    whole: read it as the shell runs it (runs_commit); else as the holds read it (commit_of)."""
+    for part, d in _parts(cmd, cwd, every=True):
+        w = cmdwords.led(part) if whole else part
+        if not w:
+            continue
         name = os.path.basename(w[0])
         inner = cmdwords.shell_c(w)
         if inner is None and name == "eval":
             inner = " ".join(w[1:])
         if inner is not None:
-            got = commit_of(inner, d or cwd)
-            if got is not None:
-                return got
-        elif name == "git" and gitcmd.COMMIT_CMD.match(shlex.join(w)):
+            yield from _commits(inner, d or cwd, whole)
+        elif name == "git" and gitcmd.COMMIT_CMD.match(shlex.join(["git", *w[1:]] if whole else w)):
             step = gitcmd.git_args(w, d or cwd)
-            return (step[1], w) if step else (d or cwd, w)
-    return None
+            yield (step[1], w) if step else (d or cwd, w)
+    if whole:
+        for _, _, inside in cmdwords.runs(cmdwords.without_heredocs(cmd)):
+            yield from _commits(inside, cwd, whole)
 
 
 def _guarded(w: List[str]) -> bool:

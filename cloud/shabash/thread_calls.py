@@ -134,7 +134,7 @@ def facts(
 def _repo_roots(
     home: str, sid: str, args: Mapping[str, object]
 ) -> tuple[StartFound | None, ChatPlace | None, dict[str, str]]:
-    """Find the top of each repo the call's folders name, with the chat's folder of repos and its own repo.
+    """Find the top of each repo the call's folders and files name, its folder of repos and its own repo.
 
     Answers (the folder of repos the chat started in, or None; the chat's repo when it didn't; each repo's top by the
     name a folder starts with, "" for the chat's own repo)."""
@@ -144,7 +144,10 @@ def _repo_roots(
     cwd = chat_place.kept_folder(home, sid)
     start = chat_place.start_of(cwd, home)
     parts = [ensure_object(part) for part in ensure_object(args.get("asks")).values()]
-    folders = [f for part in parts for f in ensure_list(part.get("folders")) if isinstance(f, str)]
+    # the folders and files the asks name, each looked for in the repo it starts with (threadrecord._plan_ask)
+    folders = [
+        f for part in parts for k in ("folders", "files") for f in ensure_list(part.get(k)) if isinstance(f, str)
+    ]
     roots: dict[str, str] = {}  # each repo's top, by the name a folder starts with ("": the chat's own repo)
     here = None if start else chat_place.where(cwd, home)  # the chat's repo, for the file names it tracks
     for name in {f.partition("/")[0] if start else "" for f in folders}:

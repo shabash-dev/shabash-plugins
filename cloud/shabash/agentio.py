@@ -199,6 +199,21 @@ def tool_input(e: Event) -> dict[str, object]:
     return given if isinstance(given, dict) else {}
 
 
+def helper_call(e: Event) -> str | None:
+    """Return the name of the Shabash helper's tool this step called, or None for any other step.
+
+    Such as save_task or start_ask, by its name as the hooks get it once normalize has run: mcp__shabash__<tool>
+    (Claude Code's and Codex's mcp__<server>__<tool>, Cursor's MCP:shabash:<tool>), or mcp__<tool> (Cursor's
+    MCP:<tool>, which names no server: cursor.com/docs/agent/hooks). Another server's tool of the same name is not
+    the helper's."""
+    t = str(e.get("tool_name") or "")
+    for head in ("mcp__shabash__", "mcp__"):
+        name = t[len(head) :] if t.startswith(head) else ""
+        if name and "__" not in name:
+            return name
+    return None
+
+
 OUTSIDE: list[bool] = []  # not empty from an event's arrival (normalize) until whose_chat.ours says it's Shabash's
 
 
@@ -575,7 +590,7 @@ def written(e: Event) -> list[str]:
     save_checklist tool, by path). [] for any other step.
     """
     tool, inp = str(e.get("tool_name") or ""), tool_input(e)
-    if tool.startswith("mcp__") and tool.endswith("save_checklist"):
+    if helper_call(e) == "save_checklist":
         tool = "Write"
     elif tool not in EDITS:
         return []

@@ -43,18 +43,17 @@ def list_end(
     return tail["before"], tail["told"], never
 
 
-def git_level(root: str | None, project: Project | None = None) -> str | None:
+def git_level(root: str | None) -> str | None:
     """Return how far Claude takes work in this repo, or None when the git standard is switched off.
 
     As choices.git_level gives it: its who-does-git value and what Claude Code's permissions allow. With None the
-    notes say nothing about git.
-    project: the repo's project where the caller has its place, else it's looked up (team_at)."""
+    notes say nothing about git."""
     with agentio.traced("session_event git level"):  # the notes then say nothing about git
         import choices
 
         import repotop
 
-        return choices.git_level(root, team=team_at(root, project), c=repotop.choices(root or ""))[0]
+        return choices.git_level(root, c=repotop.choices(root or ""))[0]
     return None
 
 
@@ -68,14 +67,14 @@ def who_level(root: str | None) -> str:
     return gitwho.who_level(root, repotop.choices(root or ""))[0]
 
 
-def told_level(root: str | None, project: Project | None = None) -> GitLevel | None:
+def told_level(root: str | None) -> GitLevel | None:
     """Return how far a send's or note's words take Claude in git in this repo.
 
     As choices.told_level gives it: git_level, and with Git reminders off the level of the who-does-git they added for
     the repo, or None without it."""
     import choices, repotop
 
-    return choices.told_level(root, team_at(root, project), repotop.choices(root or ""))
+    return choices.told_level(root, repotop.choices(root or ""))
 
 
 # the person's own git, at the levels where they move finished work on (local): Shabash runs no command that

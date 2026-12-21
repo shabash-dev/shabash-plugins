@@ -86,7 +86,7 @@ PROFILE: dict[str, object] = dict(
     app_opens_work=False,
     procs=("claude", "claude.exe"),
     # its own settings only (not the repo's), no MCP servers it didn't ask for, and the default permission mode
-    # whatever the person's own defaultMode is: runs.HEADLESS says why
+    # whatever the person's own defaultMode is: the comment on runs.build_command says why
     headless=("claude", "-p", "--setting-sources", "user", "--strict-mcp-config", "--permission-mode", "default"),
     own_switch=False,
     says_waiting=True,

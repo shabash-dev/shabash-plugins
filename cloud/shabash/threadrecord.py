@@ -1320,7 +1320,7 @@ TAKES: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "save_plan": {
         "": tuple(_PLAN.split()),
-        "asks": ("folders", *threadlog.STEP_PLAN),
+        "asks": ("folders", *threadlog.STEP_CODE, *threadlog.STEP_PLAN),
         "checks": ("id", "ask", "text", "whose", "way", "run"),
         "decisions": ("id", "picked", "why"),
         "turned_down": ("way", "why"),
@@ -1335,8 +1335,21 @@ TAKES: dict[str, dict[str, tuple[str, ...]]] = {
 # (the checklist is the product spec, the plan the design doc)
 _TO_SPEC = "say it in save_task's problem, success, non_goals, before or after"
 IN_PLACE = {"todo": "use asks", **dict.fromkeys(("cases", "before", "after", "where", "not_when"), _TO_SPEC)}
-# what a plan says of each ask it must cover, by the thread's kind; a Research ask's part, when given, is as a fix's
-ASK_NEEDS = {"fix": ("folders",), "change": ("folders",)}
+# what a plan says of each ask it must cover, by the thread's kind; a Research ask's part, when given, only its
+# folders, as before: it's answered, so it changes no file and has no test. Each other ask names what it changes and
+# how it's tested (threadlog.STEP_CODE), as an issue form's required fields do (GitHub's issue forms,
+# `validations: required: true`), so a reviewer reads the files, names and tests before the code
+ASK_NEEDS = {
+    "fix": ("folders", *threadlog.STEP_CODE),
+    "change": ("folders", *threadlog.STEP_CODE),
+    "research": ("folders",),
+}
+# what a refusal for an ask's missing files, names or tests shows once, after the asks: one ask whole
+STEP_EXAMPLE = (
+    "each ask names its folders, the files it changes, the functions or names it touches and the tests that check it, "
+    'e.g. "R1": {"folders": ["web/export"], "files": ["web/export/csv.py"], "names": ["write_rows"], '
+    '"tests": ["tests/test_export.py::test_csv"]}'
+)
 PLAN_TEXTS, PLAN_LISTS = ("cause", "approach", "cost", "no_risks", "decides"), ("reuses", "standards", "docs")
 # a fix always turns on one question (the case that breaks, and the rest); a change only when it decides something as
 # it runs, so it gives decides then, never a branch made up for a rename or a copy edit
@@ -1684,24 +1697,28 @@ def _task(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
     out += _task_fields(args) + _breaks(args)
 
 
-def _plan_ask(rid: str, said: object, needs: tuple[str, ...], facts: Facts, out: list[str]) -> None:
-    """Check one ask of a plan, adding what it lacks to the refusals.
+def _plan_ask(rid: str, said: object, needs: tuple[str, ...], facts: Facts, out: list[str]) -> bool:
+    """Check one ask of a plan, adding what it lacks to the refusals; return whether it lacks its code.
 
-    Each part its thread's kind needs, and each it gives, readable; its folders plain paths (_plain) that lie in the
-    repo.
+    Each part its thread's kind needs, and each it gives, readable, the missing ones said in one line (`R1 has no
+    files, names or tests`); its folders and files plain paths (_plain) that lie in the repo. A file may be one the
+    ask adds, so it's never looked for.
     """
     part: Mapping[str, object] = said if isinstance(said, dict) else {}
     out += _extra("save_plan", "asks", rid, part)
-    if not _words(part.get("folders")) and ("folders" in needs or _given(part.get("folders"))):
-        out.append(f"{rid} has no folders")
-    for f in _words(part.get("folders")):
+    lacks = tuple(
+        f for f in ("folders", *threadlog.STEP_CODE) if not _words(part.get(f)) and (f in needs or _given(part.get(f)))
+    )
+    out += [f"{rid} has no {_one_of(lacks)}"] if lacks else []
+    for kind, f in [(k[:-1], f) for k in ("folders", "files") for f in _words(part.get(k))]:
         if not _plain(f):
-            out.append(f"{rid}'s folder {f} isn't a relative path with no .., *, ?, [ or leading -")
+            out.append(f"{rid}'s {kind} {f} isn't a relative path with no .., *, ?, [ or leading -")
         elif facts["repos"] and f.split("/")[0] not in facts["repos"]:
-            out.append(f"{rid}'s folder {f} needs its repo first: {facts['repos'][0]}/{f}")
+            out.append(f"{rid}'s {kind} {f} needs its repo first: {facts['repos'][0]}/{f}")
         elif not facts["in_repo"](f):
-            out.append(f"{rid}'s folder {f} isn't inside the repo")
+            out.append(f"{rid}'s {kind} {f} isn't inside the repo")
     out += _step_plan(rid, part, facts)
+    return any(f in threadlog.STEP_CODE for f in lacks)  # only they are new, and shown by STEP_EXAMPLE
 
 
 def _step_plan(rid: str, part: Mapping[str, object], facts: Facts) -> list[str]:
@@ -1856,9 +1873,11 @@ def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
     """Add what keeps a plan from being saved.
 
     A question's thread. An ask the plan must cover (not closed, not Research) left out, without the parts its kind
-    needs (ASK_NEEDS), or with no check that no decision closed, counting the saved checks the call leaves out, which
-    stay; in a thread of only files git ignores, with none of those the agent's. A folder that isn't a plain path
-    (_plain) inside the repo, or, in a chat started in a folder of repos, doesn't start with one of the thread's repos.
+    needs (ASK_NEEDS: its folders, and the files, names and tests it changes and is checked by, with one example after
+    the asks), or with no check that no decision closed, counting the saved checks the call leaves out, which
+    stay; in a thread of only files git ignores, with none of those the agent's. A folder or file that isn't a plain
+    path (_plain) inside the repo, or, in a chat started in a folder of repos, doesn't start with one of the thread's
+    repos.
     A new check with no text, ask or whose, whose words hold kinds.PROBLEM, or that says what a saved one does (the
     same ask, whose and words: sent again without its ID it would be a second check); a saved one moved to another
     ask or another's to run. A check's text past levers.CHECK_WORDS_MAX words or holding code (a saved check sent by
@@ -1888,11 +1907,12 @@ def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
     notes: list[str] = []  # what its checks lack, said after its asks
     checks = _named("save_plan", args, "checks", "C", record["ids"]["C"], notes)
     held, checked = _plan_checks(checks, record, facts, notes)
+    lacking = False  # an ask lacks one of the parts its kind needs: the example is said once, after the asks
     for a in record["asks"]:
         rid, research = a["id"], a["type"] == "Research"  # a Research ask is answered: no part, no check
         must = a["state"] != "closed" and not research
         if rid in parts:
-            _plan_ask(rid, parts[rid], ASK_NEEDS["fix" if research else work], facts, out)
+            lacking = _plan_ask(rid, parts[rid], ASK_NEEDS["research" if research else work], facts, out) or lacking
         elif must:
             out.append(f"{rid} is left out of asks")
         if must and not held.get(rid):
@@ -1901,6 +1921,7 @@ def _plan(args: Mapping[str, object], record: Record, facts: Facts, out: list[st
             out.append(
                 f"{rid} needs a check whose is agent: its files are ignored by git, so no commit can show it done"
             )
+    out += [STEP_EXAMPLE] if lacking else []
     out += [CHECK_EXAMPLE] if any(x.endswith(" has no check") for x in out) else []
     out += notes
     own: list[str] = []  # the plan's own parts it lacks, a missing standards told where they're named

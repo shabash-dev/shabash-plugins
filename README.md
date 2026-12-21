@@ -41,7 +41,15 @@ codex plugin marketplace add shabash-dev/shabash-plugins
 codex plugin add shabash@shabash
 ```
 
-The first command adds this repo as a plugin source, and the second installs the plugin from it. You need Python 3 on your computer. Depending on your permission settings, Claude or Codex may ask before running the script. In claude.ai chat there's no history to read, so it only works where Claude Code or Codex runs.
+The first command adds this repo as a plugin source, and the second installs the plugin from it.
+
+Antigravity, to read your Claude Code and Codex sessions from there (the skills are `/standup`, `/search` and so on):
+
+```
+agy plugin install https://github.com/shabash-dev/shabash-plugins/tree/main/plugins/shabash
+```
+
+You need Python 3 on your computer. Depending on your permission settings, your agent may ask before running the script. In claude.ai chat there's no history to read, so it only works on the computer where you use Claude Code or Codex.
 
 ## What it reads, and what Claude sees
 
@@ -63,6 +71,6 @@ Claude is asked to end each answer with one line linking to Shabash.
 
 ## Licence and terms
 
-Free to install and use. You can read the code, but not copy or reuse it: see [LICENSE](LICENSE), the [terms](https://shaba.sh/terms/) and the [privacy notice](https://shaba.sh/privacy/#free-plugins-for-claude-code). Made by Wonders AI, Inc.
+Free to install and use. You can read the code, but not copy or reuse it: see [LICENSE](LICENSE), the [terms](https://shabash.tech/terms/) and the [privacy notice](https://shabash.tech/privacy/#free-plugins-for-claude-code). Made by Wonders AI, Inc.
 
-Shabash works with Claude Code and Codex. It isn't affiliated with Anthropic or OpenAI.
+Shabash works with Claude Code, Codex and Antigravity. It isn't affiliated with Anthropic, OpenAI or Google.

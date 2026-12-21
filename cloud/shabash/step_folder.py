@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 
-import agentio, check_runs, flags, own
+import agentio, flags, own  # check_runs loads for a shell step only: most steps aren't one
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every step, so typing isn't loaded
 if TYPE_CHECKING:
@@ -23,6 +23,8 @@ def _path(home: str, sid: str, e: Event) -> str | None:
     """Return where a shell step's start folder is kept, or None for any other step and one with no ID."""
     if e.get("tool_name") != "Bash" or not e.get("tool_use_id"):
         return None
+    import check_runs
+
     p = check_runs.start_path(home, sid, e.get("tool_use_id"))
     return p and p + "-folder"
 

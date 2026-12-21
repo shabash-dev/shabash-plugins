@@ -1,0 +1,49 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "shabash",
+  "displayName": "Shabash Standup & Session Search",
+  "description": "Free daily standup and brag doc from your Claude Code and Codex sessions. Search, resume and export old sessions, and check what your agent finished.",
+  "version": "0.4.3",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Write my standup from my sessions",
+    "Find my old session about",
+    "Write my brag doc for this month"
+  ],
+  "author": {
+    "name": "Shabash",
+    "url": "https://shabash.tech"
+  },
+  "homepage": "https://shabash.tech/plugins/?utm_source=antigravity_plugin&utm_medium=plugin&utm_campaign=shabash_plugin",
+  "repository": "https://github.com/shabash-dev/shabash-plugins",
+  "license": "Proprietary",
+  "keywords": [
+    "standup",
+    "daily standup",
+    "daily update",
+    "brag doc",
+    "brag document",
+    "self review",
+    "performance review",
+    "weekly summary",
+    "session history",
+    "search sessions",
+    "find old session",
+    "resume session",
+    "export chat",
+    "save conversation",
+    "markdown",
+    "chat history disappeared",
+    "what was i working on",
+    "claude code",
+    "codex",
+    "claude code history",
+    "claude code standup",
+    "resume claude code session",
+    "export claude code chat",
+    "claude code sessions deleted",
+    "what did my agent do",
+    "git",
+    "pull requests"
+  ]
+}

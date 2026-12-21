@@ -408,12 +408,26 @@ _RISK: dict[str, object] = {"id": "K", "text": str, "check?": "C", "then?": str}
 # an ask's own plan in a `plan` line (_PLAN's asks): the product parts it changes, how, in one line, the way picked
 # and the one turned down
 STEP_PLAN = ("parts", "how", "picked", "turned_down")
+# what each ask of a plan changes and how it's tested: the files it changes, the functions or names it
+# touches, and the tests that check it, each a list of the code's own words. save_plan asks for them on every new
+# plan; a plan saved before they were asked has none, and is read as it was
+STEP_CODE = ("files", "names", "tests")
 _PLAN: dict[str, object] = {
     # each ask's folders, which place its commits (commit_asks); a plan saved before the checklist became the spec also has before, after,
     # where and not_when, read and never used since the checklist became the product spec. Each ask's own plan, which
     # its step opens to on the Work tab (threadview.step_plan): the product parts it changes, how, the way picked and
-    # the one turned down, each left out by a plan saved before they were asked
-    "asks": {"R": {"folders": STRS, "parts?": STRS, "how?": str, "picked?": str, "turned_down?": str}},
+    # the one turned down, each left out by a plan saved before they were asked; and what it changes and how it's
+    # tested (STEP_CODE), written under Steps in its plan file, left out by a plan saved before those were asked
+    "asks": {
+        "R": {
+            "folders": STRS,
+            **{f"{k}?": STRS for k in STEP_CODE},
+            "parts?": STRS,
+            "how?": str,
+            "picked?": str,
+            "turned_down?": str,
+        }
+    },
     # an agent's check says how it's run (way) and what (run): a plan from before they were asked has neither
     # plain: its words were read for code as it was saved, on an ask's line too; absent on an older line
     "checks": [

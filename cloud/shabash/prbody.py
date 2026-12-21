@@ -9,9 +9,6 @@ with its own block (receipt.claude_says_left).
   find_pr_guide(root, why)
                           the one the repo has, {"path", "kind"} ("format" or "template"), or None
   write_pr_prompt(found)  what Claude is asked for the description, for /pr
-  read_template_text(root, found, why)
-                          the template's own words, for Done's draft, which has no Claude to fill it: /pr fills it
-                          later
 
 Standard library and reads only: the hooks carry a copy (mac/build.sh).
 """
@@ -33,7 +30,6 @@ TEMPLATES = (  # GitHub's own places for a PR template, the first found wins (Gi
     "docs/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE/default.md",
 )
-TEXT_MAX = 20_000  # a template is a page; anything bigger isn't one
 
 BEFORE = "## Before you merge"
 NOTHING_LEFT = "Nothing. Merging this finishes the work."
@@ -109,18 +105,3 @@ def write_pr_prompt(found: PrGuide | None, written: str | None = None, reviewed:
         + "  No file-by-file tour, and don't repeat the diff. If the checklist changes after the PR is open, update the "
         "description to match."
     )
-
-
-def read_template_text(root: str, found: PrGuide | None, why: str) -> str | None:
-    """Return the words of a repo's pull request template, or None when it has none to use.
-
-    They're for Done's draft (a template only: a format is words on how to write, for Claude). None too when the
-    template is a link or empty.
-    """
-    if not found or found["kind"] != "template":
-        return None
-    at = reads.at(os.path.join(root, found["path"]), why)
-    if at.islink():
-        return None  # never through a link
-    with at.open_text(encoding="utf-8", errors="replace") as fh:
-        return fh.read(TEXT_MAX).strip() or None

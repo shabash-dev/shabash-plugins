@@ -11,6 +11,7 @@ from __future__ import annotations
 import os, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import agentio, chatfolders, flags, levers, own, reads, threadid, gitplace, programpaths, programruns  # the hooks' shared modules, most of them copies of the engine's
 import chat_marks, default_branch, lastbuild, tool_call, whose_chat  # the session-event hook's other parts (session_event.py)
+from base import make_thread_key  # build.py's, for a project's slug
 from session_types import ChatPlace as ChatPlace  # where()'s answer, named here where most callers read it
 
 TYPE_CHECKING = False  # never true when it runs; mypy reads it as True
@@ -122,12 +123,28 @@ def has_changes(w: ChatPlace, cwd: str) -> bool:
     return g("rev-list", "--count", "HEAD", "--not", "--remotes") not in ("", "0")
 
 
+# this run's answers, by folder: one step asks where() of the same folder from several holds and stamps, and nothing in
+# a hook run moves a branch. Only answers are kept: a git that didn't answer in time is asked again
+_PLACES: dict[str, tuple[str | None, str | None]] = {}
+
+
 def _root_branch(cwd: str) -> tuple[str | None, str | None] | None:
     """Return the repo a folder is in and its branch, or None when git can't say now.
 
     The repo is the one a ticked repo's folder is in, even from a worktree, or None outside every repo; the
-    branch is None when detached. Git can't say when it's too slow, or missing.
+    branch is None when detached. Git can't say when it's too slow, or missing. Read once per run of the hook
+    (forget_starts lets it go).
     """
+    if cwd not in _PLACES:
+        got = _read_root_branch(cwd)
+        if got is None:
+            return None
+        _PLACES[cwd] = got
+    return _PLACES[cwd]
+
+
+def _read_root_branch(cwd: str) -> tuple[str | None, str | None] | None:
+    """Read the repo a folder is in and its branch from git's files or git, or None when git can't say now."""
     import subprocess
 
     def g(*a: str) -> subprocess.CompletedProcess[str]:
@@ -352,11 +369,13 @@ _STARTS: dict[tuple[str, str], StartFound | None] = {}  # this run's answers: a 
 
 
 def forget_starts() -> None:
-    """Forget the kept answers about session starts and default branches, so the next ask reads afresh.
+    """Forget the kept session starts, places and default branches, so the next ask reads afresh.
 
-    They're start_of's and default_branch's, let go for a program that lives longer than one hook run (Shabash's helper).
+    They're start_of's, _root_branch's and default_branch's, let go for a program that lives longer than one hook run
+    (Shabash's helper).
     """
     _STARTS.clear()
+    _PLACES.clear()
     default_branch.forget_live()
 
 
@@ -446,7 +465,7 @@ def _ticked_place(r: PlaceRepo, branch: str | None) -> ChatPlace:
         "sessions": [],
         "commit_days": [],
         "key": r["name"],
-        "slug": _slug(r["name"]),
+        "slug": make_thread_key(r["name"]),
         "paths": [r["path"]],
         "threads": [],
         "git": {"github": r.get("github"), "default": r.get("default")},
@@ -573,16 +592,12 @@ def known_place(place: PlaceFn | None, cwd: str | None, home: str) -> ChatPlace 
     return place() if place else where(cwd, home)
 
 
-def _slug(s: str | None) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")  # build.py's, for a project's slug
-
-
 def project_slug(p: Project) -> str:
     """Return the slug a project's new task IDs start with.
 
     It's build.py's for the project (data.json's "slug"), else one made from its key.
     """
-    return str(p.get("slug") or _slug(p["key"]))
+    return str(p.get("slug") or make_thread_key(p["key"]))
 
 
 def list_place(

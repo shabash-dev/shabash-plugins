@@ -64,6 +64,7 @@ BOX = os.path.join(HOME, "checklists", "_now")
 LISTS = os.path.join(HOME, "checklists")
 VERSION = "2"
 import kinds  # AGENTS: the agents an entry can name
+import threadlog  # STEP_CODE: the files, names and tests each ask of a plan names
 
 AGENT = sys.argv[sys.argv.index("--agent") + 1] if "--agent" in sys.argv[:-1] else "codex"
 if AGENT not in kinds.AGENTS:
@@ -167,6 +168,9 @@ PLAN_EXAMPLE = {
     "asks": {
         "R1": {
             "folders": ["web/export"],
+            "files": ["web/export/csv.py", "web/export/menu.js"],
+            "names": ["write_rows", "ExportMenu"],
+            "tests": ["tests/test_export.py::test_csv"],
             "parts": ["Export menu", "CSV file"],
             "how": "Write each row as the query returns it",
             "picked": "stream the rows",
@@ -213,12 +217,13 @@ def plan_description() -> str:
         f"Save the plan of this chat's thread, whole each time{needs if first else ''}. Research before you design: "
         "list the questions the code can't settle (a library or API you don't know, a standard the work must follow, a "
         "problem others have solved) and search the web for each, preferring official docs and engineers' own "
-        "write-ups; a small, clear change needs none. A fix: its cause, and each ask's folders and a check. A change: "
-        "every field, and each ask's parts and how, with picked and turned_down where you weighed two ways. The plan "
-        "is the design doc: the approach, the ways weighed and the risks, with no build steps, as "
-        "the commits name the files and tests; what the work is for is the task's problem, success and non_goals, "
-        "on save_task. Shabash writes the thread's list and plan from what you save: each ask is a step (R1 is step "
-        "S1), and each check names the ask it checks, with its way and run, and goes under that step. Example: "
+        "write-ups; a small, clear change needs none. Each ask of a fix or a change names its folders, the files it "
+        "changes, the functions or names it touches and the tests that check it. A fix: its cause, and each ask's "
+        "check. A change: every field, and each ask's parts and how, with picked and turned_down where you weighed two "
+        "ways. The plan is the design doc: the approach, the ways weighed and the risks, and under each step its "
+        "files, names and tests, so a reviewer reads them before the code; what the work is for is the task's "
+        "problem, success and non_goals, on save_task. Shabash writes the thread's list and plan from what you save: "
+        "each ask is a step (R1 is step S1), and each check names the ask it checks, with its way and run, and goes under that step. Example: "
         + json.dumps(PLAN_EXAMPLE)
     )
 
@@ -419,12 +424,18 @@ TOOLS += [
         },
         asks={
             "type": "object",
-            "description": "By ask ID: the folders it changes, from the repo's top, and its own plan, which its step "
-            "opens to on the thread's Work tab",
+            "description": "By ask ID: the folders, files, names and tests it changes and is checked by, from the "
+            "repo's top, and its own plan, which its step opens to on the thread's Work tab",
             "additionalProperties": {
                 "type": "object",
+                "required": ["folders", *threadlog.STEP_CODE],
                 "properties": {
                     "folders": _texts("The folders its work is in"),
+                    "files": _texts("Each file it changes or adds, from the repo's top (web/export/csv.py)"),
+                    "names": _texts("Each function, class or other name in the code it adds or changes (write_rows)"),
+                    "tests": _texts(
+                        "Each test that checks it, by its ID (tests/test_export.py::test_csv), or the command that does"
+                    ),
                     "parts": _texts(
                         f"The parts of the product it changes, as the person calls them (Work tab, Export menu), "
                         f"{levers.PICTURE_WORDS_MAX} words at most each"
@@ -872,9 +883,10 @@ def save_checklist(a: Mapping[str, object]) -> str:
         raise ValueError(before_tool.THREAD_FILES_REFUSED)
     if loose := loose_checks(path, text):
         raise ValueError(loose)
-    belowfiles.replace_below(
-        LISTS, path, text if text.endswith("\n") else text + "\n"
-    )  # all at once, as before; makes its folder
+    # all at once, as before; makes its folder. Under the list's lock, so a press's tick in the app never reads the
+    # list before this save and writes it back after (listindex.lock_list)
+    with listindex.lock_list(path):
+        belowfiles.replace_below(LISTS, path, text if text.endswith("\n") else text + "\n")
     return "Saved the checklist."
 
 

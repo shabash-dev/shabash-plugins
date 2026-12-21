@@ -27,8 +27,8 @@ way. Every look and read is recorded as git's (reads.py), under the caller's why
 
 from __future__ import annotations
 
-import os, re
-from typing import Callable, NamedTuple
+import functools, os, re, types
+from typing import Callable, Mapping, NamedTuple
 import reads
 
 _HEAD_REF = "ref: refs/heads/"
@@ -153,11 +153,41 @@ def _sha(common: str, ref: str, why: str | None) -> str | None:
             return None
         text = (_text(common, ref, why) or "").strip()
         return text if _SHA.fullmatch(text) else None
-    for line in (_text(common, "packed-refs", why) or "").splitlines():
-        sha, _, name = line.partition(" ")
-        if name == ref and _SHA.fullmatch(sha):
-            return sha
-    return None
+    got = packed_refs(_text(common, "packed-refs", why) or "").lines.get(ref)
+    return got[0].partition(" ")[0] if got else None  # the first line naming it
+
+
+class PackedRefs(NamedTuple):
+    """packed-refs read as git reads it, split at each newline as git splits it.
+
+    Its lines are as gitrepository-layout(5) gives them."""
+
+    lines: Mapping[str, tuple[str, ...]]  # each ref's lines: each line naming it, and the peeled line after each
+    other: tuple[str, ...]  # every line naming no ref: the header, and any line git wouldn't read as one
+
+
+@functools.lru_cache(maxsize=4)
+def packed_refs(text: str) -> PackedRefs:
+    """Read packed-refs' lines once per content.
+
+    A hook asks it about each branch, and it can be hundreds of KB, so the last few contents are kept. A ref's line is
+    a commit spelled whole, a space and its name; a peeled line (^ and a commit) goes with the ref line before it. Every
+    caller shares it, so the map is read-only.
+    """
+    lines: dict[str, list[str]] = {}
+    other: list[str] = []
+    name = None  # type: str | None
+    for line in text.removesuffix("\n").split("\n") if text else ():
+        sha, space, ref = line.partition(" ")
+        if space and _SHA.fullmatch(sha):
+            name = ref
+            lines.setdefault(name, []).append(line)
+        elif name is not None and line[:1] == "^" and _SHA.fullmatch(line[1:]):
+            lines[name].append(line)
+        else:
+            name = None
+            other.append(line)
+    return PackedRefs(types.MappingProxyType({k: tuple(v) for k, v in lines.items()}), tuple(other))
 
 
 def _repo(folder: str | None, why: str | None) -> tuple[str, str, str] | None:
@@ -284,10 +314,19 @@ def _plain(top: str, gitdir: str, common: str, why: str | None) -> bool:
             if f == "config":
                 return False
             continue
-        settings = _settings(text)
-        if settings is None or not _reads_as_files(settings):
+        if not _reads_plainly(text):
             return False
     return True
+
+
+@functools.lru_cache(maxsize=8)
+def _reads_plainly(text: str) -> bool:
+    """Whether a config file's settings read as git would and leave its files plain.
+
+    Worked out once per content.
+    """
+    settings = _settings(text)
+    return settings is not None and _reads_as_files(settings)
 
 
 def remote_url(folder: str | None, remote: str, why: str | None) -> str | None:
@@ -302,23 +341,26 @@ def remote_url(folder: str | None, remote: str, why: str | None) -> str | None:
         return None
     _, gitdir, common = dirs
     section = f'remote "{remote}"'
-    worktree = _settings(_text(gitdir, "config.worktree", why) or "", lower=False) or []
+    worktree = _settings(_text(gitdir, "config.worktree", why) or "", lower=False) or ()
     if any(s == section for s, _, _ in worktree):
         return None  # this checkout's own settings name the remote: git reads both files, so git is asked
-    settings = _settings(_text(common, "config", why) or "", lower=False) or []
+    settings = _settings(_text(common, "config", why) or "", lower=False) or ()
     urls = [v for s, k, v in settings if s == section and k == "url"]
     if len(urls) != 1 or not urls[0] or any(c in urls[0] for c in '"#;'):
         return None
     return urls[0]
 
 
-def _settings(text: str, lower: bool = True) -> list[tuple[str, str, str]] | None:
+@functools.lru_cache(maxsize=8)
+def _settings(text: str, lower: bool = True) -> tuple[tuple[str, str, str], ...] | None:
     """List the settings in a git config file, or None when a line can't be read as git would.
 
     Each is (section, key, value), sections and keys lowercased (`[remote "origin"]` is `remote "origin"`),
-    values too unless lower is False.
+    values too unless lower is False. Read once per content (a long config takes milliseconds, asked on each
+    lookup), so it's a tuple: every caller shares it.
     """
-    out, section = [], ""
+    out: list[tuple[str, str, str]] = []
+    section = ""
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line[0] in "#;":
@@ -335,10 +377,10 @@ def _settings(text: str, lower: bool = True) -> list[tuple[str, str, str]] | Non
         key, eq, value = line.partition("=")
         value = value.strip() if eq else ""
         out.append((section, key.strip().lower(), value.lower() if lower else value))
-    return out
+    return tuple(out)
 
 
-def _reads_as_files(settings: list[tuple[str, str, str]]) -> bool:
+def _reads_as_files(settings: tuple[tuple[str, str, str], ...]) -> bool:
     """Whether nothing in these settings moves the work tree or changes how git reads the repo's files."""
     for section, key, value in settings:
         if section.startswith(("include", "includeif")):
@@ -394,8 +436,7 @@ def _ref(common: str, ref: str, why: str | None) -> bool | None:
             return None
         text = _text(common, ref, why)
         return True if text is not None and _SHA.fullmatch(text.strip()) else None
-    packed = _text(common, "packed-refs", why) or ""
-    return any(line.split(" ", 1)[1:] == [ref] for line in packed.splitlines() if _SHA.match(line))
+    return ref in packed_refs(_text(common, "packed-refs", why) or "").lines
 
 
 def find_git_dirs(path: str | None, why: str | None) -> tuple[str, str] | None:
@@ -502,10 +543,14 @@ def remote_head(common: str, remote: str, why: str | None) -> str | None:
 
 
 def _text(d: str, f: str, why: str | None) -> str | None:
-    """A small file of git's, as text, or None when it isn't there or doesn't read."""
+    """One of git's files, whole, as text, or None when it isn't there or doesn't read.
+
+    Whole, as git reads it: a repo with many branches has a config and packed-refs of hundreds of KB, and a setting
+    or ref past a cut would be judged absent.
+    """
     try:
         with reads.at(d, why).open_text(f) as fh:
-            text: str = fh.read(65536)
+            text: str = fh.read()
     except (OSError, UnicodeDecodeError):
         return None
     return text

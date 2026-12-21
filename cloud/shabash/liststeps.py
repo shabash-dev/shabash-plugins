@@ -19,14 +19,17 @@ def mark_test(p: str, text: str, result: str | None, problem: str = "", by: str 
     from the page, "Claude" from a chat. The doc's checks are looked at only with design checks on. Nothing else in
     the file changes, and the file is written. Returns the list as read again, or None when the list can't be read,
     result isn't a check's result, or no file has such a line. Raises OSError when the write fails."""
-    c = listread.read_file(p)
-    if not c or result not in TEST_RESULTS + (None,):
+    if result not in TEST_RESULTS + (None,):
         return None
-    for where, now in [(p, c["text"]), *threaddocs.doc_files(p)]:
-        got = listchecks.mark_check(now, text, result, problem, by, where == p)
-        if got is not None:
-            listindex.write_file(where, got)
-            return listread.read_file(p)
+    with listindex.lock_list(p):  # read inside the lock: another press's or a hook's change is kept
+        c = listread.read_file(p)
+        if not c:
+            return None
+        for where, now in [(p, c["text"]), *threaddocs.doc_files(p)]:
+            got = listchecks.mark_check(now, text, result, problem, by, where == p)
+            if got is not None:
+                listindex.write_file(where, got)
+                return listread.read_file(p)
     return None
 
 
@@ -36,28 +39,29 @@ def follow_up_to_steps(p: str, text: str) -> ListFile | None:
     It's taken from under Follow-up, its heading too once it holds nothing: the person's Add to steps. The list is
     written twice, once without the follow-up, then with the step added (add_step). With no list, or text that isn't
     one of its follow-ups, the list comes back unchanged. Raises OSError when a write fails."""
-    c = listread.read_file(p)
-    if not c or text not in c.get("follow_up", []):
-        return c
-    out: list[str] = []
-    below = taken = False
-    for line in c["text"].splitlines():
-        below = below or bool(FOLLOW.match(line))  # every line after Follow-up, as parse reads them
-        if below and not taken and follow_text(line) == text:
-            taken = True
-            continue
-        out.append(line)
-    # a Follow-up heading goes too once nothing after it is a follow-up (parse reads every line after it) and nothing
-    # else is under it before the next heading
-    i = next((j for j, x in enumerate(out) if FOLLOW.match(x)), None)
-    if i is not None:
-        rest = out[i + 1 :]
-        end = next((j for j, x in enumerate(rest) if x.startswith("#")), len(rest))
-        if not any(x.strip() for x in rest[:end]) and not any(follow_text(x) for x in rest):
-            del out[i : i + 1 + end]
-            while out and not out[-1].strip():
-                out.pop()
-    listindex.write_file(c["path"], "\n".join(out) + "\n")
+    with listindex.lock_list(p):  # its own read, change and write; add_step then takes the lock for its own
+        c = listread.read_file(p)
+        if not c or text not in c.get("follow_up", []):
+            return c
+        out: list[str] = []
+        below = taken = False
+        for line in c["text"].splitlines():
+            below = below or bool(FOLLOW.match(line))  # every line after Follow-up, as parse reads them
+            if below and not taken and follow_text(line) == text:
+                taken = True
+                continue
+            out.append(line)
+        # a Follow-up heading goes too once nothing after it is a follow-up (parse reads every line after it) and nothing
+        # else is under it before the next heading
+        i = next((j for j, x in enumerate(out) if FOLLOW.match(x)), None)
+        if i is not None:
+            rest = out[i + 1 :]
+            end = next((j for j, x in enumerate(rest) if x.startswith("#")), len(rest))
+            if not any(x.strip() for x in rest[:end]) and not any(follow_text(x) for x in rest):
+                del out[i : i + 1 + end]
+                while out and not out[-1].strip():
+                    out.pop()
+        listindex.write_file(c["path"], "\n".join(out) + "\n")
     return add_step(p, text)
 
 
@@ -92,55 +96,58 @@ def add_step(p: str, text: object) -> ListFile | None:
     With no git step it goes before In review or Follow-up, else last. The text is plain, cut to 160 characters on a
     word. Nothing is written when there's no list or text, or the list already has the step, unless that's a ticked
     step of the person's being asked again. Raises OSError when the write fails."""
-    c = listread.read_file(p)
-    text = base.make_plain_line(text)
-    if len(text) > 160:
-        text = text[:159].rsplit(" ", 1)[0].rstrip(",;:") + "…"  # on a whole word, never mid-word ("…check the j")
-    if (
-        not c
-        or not text
-        or any(_same_step(i["text"], text) and not (i["done"] and text.lower().startswith("you:")) for i in c["items"])
-    ):
-        return c
-    k = endsteps.git_step(c)
-    # just above the git step, and above the production check and the clean-up step right before it, which stay
-    # next to the commit
+    with listindex.lock_list(p):  # read inside the lock: another press's or a hook's change is kept
+        c = listread.read_file(p)
+        text = base.make_plain_line(text)
+        if len(text) > 160:
+            text = text[:159].rsplit(" ", 1)[0].rstrip(",;:") + "…"  # on a whole word, never mid-word ("…check the j")
+        if (
+            not c
+            or not text
+            or any(
+                _same_step(i["text"], text) and not (i["done"] and text.lower().startswith("you:")) for i in c["items"]
+            )
+        ):
+            return c
+        k = endsteps.git_step(c)
+        # just above the git step, and above the production check and the clean-up step right before it, which stay
+        # next to the commit
 
-    while (
-        k is not None
-        and k > 0
-        and (
-            base.make_plain_line(c["items"][k - 1]["text"])
-            in (endsteps.CHECKED, endsteps.CHECKED_PR, endsteps.CHECKED_SELF)
-            or standards.is_end(base.make_plain_line(c["items"][k - 1]["text"]))
-        )
-    ):
-        k -= 1
-    if k is None and c["items"] and standards.is_end(base.make_plain_line(c["items"][-1]["text"])):
-        k = len(c["items"]) - 1  # a list with no git step: above the clean-up step, which stays last
-    at = k if k is not None else len(c["items"])  # the index the new step takes
-    out, n, done, below = [], -1, False, False
-    lines = c["text"].splitlines()
-    for line in lines:
-        below = below or bool(FOLLOW.match(line)) or bool(REVIEW.match(line))  # In review's steps aren't the work
-        m = ITEM.match(line)
-        if m and not below and m.group(1) != ">":
-            n += 1
-            if n == at and not done:
-                out.append(item_line(text))
+        while (
+            k is not None
+            and k > 0
+            and (
+                base.make_plain_line(c["items"][k - 1]["text"])
+                in (endsteps.CHECKED, endsteps.CHECKED_PR, endsteps.CHECKED_SELF)
+                or standards.is_end(base.make_plain_line(c["items"][k - 1]["text"]))
+            )
+        ):
+            k -= 1
+        if k is None and c["items"] and standards.is_end(base.make_plain_line(c["items"][-1]["text"])):
+            k = len(c["items"]) - 1  # a list with no git step: above the clean-up step, which stays last
+        at = k if k is not None else len(c["items"])  # the index the new step takes
+        out, n, done, below = [], -1, False, False
+        lines = c["text"].splitlines()
+        for line in lines:
+            below = below or bool(FOLLOW.match(line)) or bool(REVIEW.match(line))  # In review's steps aren't the work
+            m = ITEM.match(line)
+            if m and not below and m.group(1) != ">":
+                n += 1
+                if n == at and not done:
+                    out.append(item_line(text))
+                    done = True
+            elif below and not done:
+                while out and not out[-1].strip():
+                    out.pop()  # after the last step, before the blank line and Follow-up
+                out += [item_line(text), ""]
                 done = True
-        elif below and not done:
+            out.append(line)
+        if not done:
             while out and not out[-1].strip():
-                out.pop()  # after the last step, before the blank line and Follow-up
-            out += [item_line(text), ""]
-            done = True
-        out.append(line)
-    if not done:
-        while out and not out[-1].strip():
-            out.pop()
-        out.append(item_line(text))
-    listindex.write_file(c["path"], "\n".join(out) + "\n")
-    return listread.read_file(c["path"])
+                out.pop()
+            out.append(item_line(text))
+        listindex.write_file(c["path"], "\n".join(out) + "\n")
+        return listread.read_file(c["path"])
 
 
 def tick_file(p: str, index: int, done: bool) -> ListFile | None:
@@ -148,20 +155,21 @@ def tick_file(p: str, index: int, done: bool) -> ListFile | None:
 
     Steps marked as started on their own are skipped in the count. Nothing else in the file changes. With no list or
     a place past its steps, the list comes back unchanged. Raises OSError when the write fails."""
-    c = listread.read_file(p)
-    if not c or not 0 <= index < len(c["items"]):
-        return c
-    out, k, below = [], -1, False
-    for line in c["text"].splitlines():
-        below = below or bool(FOLLOW.match(line))
-        m = ITEM.match(line)
-        if m and not below and m.group(1) != ">":
-            k += 1
-            if k == index:
-                line = line.replace(f"[{m.group(1)}]", "[x]" if done else "[ ]", 1)
-        out.append(line)
-    listindex.write_file(c["path"], "\n".join(out) + "\n")
-    return listread.read_file(c["path"])
+    with listindex.lock_list(p):  # read inside the lock: a second tick at once is kept, never written over
+        c = listread.read_file(p)
+        if not c or not 0 <= index < len(c["items"]):
+            return c
+        out, k, below = [], -1, False
+        for line in c["text"].splitlines():
+            below = below or bool(FOLLOW.match(line))
+            m = ITEM.match(line)
+            if m and not below and m.group(1) != ">":
+                k += 1
+                if k == index:
+                    line = line.replace(f"[{m.group(1)}]", "[x]" if done else "[ ]", 1)
+            out.append(line)
+        listindex.write_file(c["path"], "\n".join(out) + "\n")
+        return listread.read_file(c["path"])
 
 
 def start_follow_up(c: ListFile | None, text: str, branch: str) -> None:
@@ -171,11 +179,13 @@ def start_follow_up(c: ListFile | None, text: str, branch: str) -> None:
     is written. Raises OSError when the write fails."""
     if not c:
         return
-    lines, below = c["text"].splitlines(), False
-    for i, l in enumerate(lines):
-        below = below or bool(FOLLOW.match(l))
-        body = re.sub(r"^\s*[-*]\s+(\[[ xX]\]\s+)?", "", l).strip()
-        if below and l.strip().startswith(("-", "*")) and body == text.strip():
-            lines[i] = f"- [>] {body} → `{branch}`"
-            listindex.write_file(c["path"], "\n".join(lines) + "\n")
-            return
+    with listindex.lock_list(c["path"]):  # the list as it is now, inside the lock, not as c was read before it
+        now = listread.read_file(c["path"]) or c
+        lines, below = now["text"].splitlines(), False
+        for i, l in enumerate(lines):
+            below = below or bool(FOLLOW.match(l))
+            body = re.sub(r"^\s*[-*]\s+(\[[ xX]\]\s+)?", "", l).strip()
+            if below and l.strip().startswith(("-", "*")) and body == text.strip():
+                lines[i] = f"- [>] {body} → `{branch}`"
+                listindex.write_file(c["path"], "\n".join(lines) + "\n")
+                return

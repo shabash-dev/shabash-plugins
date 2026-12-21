@@ -39,12 +39,13 @@ import kinds  # the closed sets, the events filed among them (agents loads it al
 import levers  # the product's counts and windows (a copy of the engine's, like flags)
 import own  # the data folder's files
 import shabash_line  # the line the person sees when Shabash steps in
+import base
 from base import ensure_text
 
 # the hook's parts, one concern each: this file is its main() and the events it answers alone. A module is compiled
 # once and kept between runs; the file a hook starts as is compiled on every run
-import after_tool, chat_branch, chat_place, cleanup_ask, compact_note, day_start, event_log, mark_box, parks, prompt_note
-import standing_rules, step_folder, stop_sends, turns
+import after_tool, chat_branch, chat_place, cleanup_ask, day_start, event_log, mark_box, prompt_note, standing_rules
+import step_folder, turns  # compact_note, parks and stop_sends load for the events that use them: most are tool steps
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
 
@@ -98,8 +99,18 @@ ANSWERED_ALONE: dict[str, Callable[[Event], None]] = {
     "SubagentStart": lambda e: agent_started(e),
     kinds.SUBAGENT_STOP: lambda e: agent_stopped(e),
     kinds.TOOL_FAILED: lambda e: step_failed(e),
-    kinds.PRE_COMPACT: lambda e: compact_note.answer(e),
+    kinds.PRE_COMPACT: lambda e: _compacting(e),
 }
+
+
+def _compacting(e: Event) -> None:
+    """Answer Claude Code about to compact the session with what its summary keeps.
+
+    The words are compact_note's.
+    """
+    import compact_note
+
+    compact_note.answer(e)
 
 
 def step_failed(e: Event) -> None:
@@ -107,7 +118,8 @@ def step_failed(e: Event) -> None:
 
     The event is Claude Code's PostToolUseFailure or Cursor's postToolUseFailure. When the agent marked the
     step as a run of one of its thread's checks, that check's failed result is kept (after_tool.check_ran),
-    and a commit a script made before it failed is stamped (after_tool.scripted_commits).
+    and a commit a script made before it failed is stamped (after_tool.scripted_commits). A run of the check a
+    keep-going send named answers that send, failed or not (stop_sends.send_done).
 
     Nothing else is read or kept of it, and the agent is told nothing.
     """
@@ -116,6 +128,11 @@ def step_failed(e: Event) -> None:
     e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid)
     step_folder.give_back(e, home, sid)
     after_tool.check_ran(e, home, sid, tell=False)
+    if sid and own.is_path_there(event_log.going_path(home, sid)):  # a send waits: stop_sends loads only then
+        with agentio.traced("step failed send done"):  # a failed run of the check a send named is still that run
+            import stop_sends
+
+            stop_sends.send_done(e, home, sid, False)
     ran = after_tool.scripted_commits(e, home, sid)  # read once, so nothing of the step is left
     if ran and ran[1]:
         import commit_stamps
@@ -266,7 +283,11 @@ def main() -> None:
     if kind not in kinds.FILED_EVENTS:
         return
     # whether Shabash sent this prompt: a chat it opened, by its session ID
-    ours = openedchats.on_event(kind, agentio.session_id(e), e.get("prompt"))
+    try:
+        ours = openedchats.on_event(kind, agentio.session_id(e), e.get("prompt"))
+    except TimeoutError:  # opened-chats.json's lock held past its wait: said, and the event is still logged
+        base.log_failure("session_event: opened-chats.json's lock")
+        ours = False  # no token claimed by this prompt, so it's taken as the person's, as one with no mark is
     if no_thread(e, kind, ours):
         return
     home = flags.find_data_home()
@@ -346,6 +367,8 @@ def _answer_turn(e: Event, kind: str, home: str, sid: str, rec: dict[str, object
     up; Cursor's prompt hook can't carry notes, so Cursor gets them when a chat starts (start_note), and a thread
     command's, and a block turned on or off since, with its first tool step (keep_command). The person's decisions are
     handed over after the turn's last word is logged, so the decision is never older than the row."""
+    import parks
+
     cleanup_ask.note_jobs(e, home, sid, rec)
     go = _stop(e, home, sid, rec) if kind == kinds.STOP else None
     p = agentio.profile(e)
@@ -395,6 +418,8 @@ def _stop(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | None:
     turn was already carried on (Cursor's read from its loop_count), keeping the checks it says it did, then
     what Stop sends.
     """
+    import stop_sends
+
     standing_rules.rewound(e, home, sid)
     e["stop_hook_active"] = agentio.carried_on(e, home)
     _keep_checks(e, home, sid)
@@ -472,7 +497,9 @@ def _prune_chat_records(home: str) -> None:
     """Take out each chat's records once they're past their keep window: once a chat, at its start.
 
     The record the app sorts by (turns.SAID) is kept as long as its thread is listed, so a chat left open and quiet
-    keeps it."""
+    keeps it. Keep going's run records go by the same window: a run's count and scope (sends/: sends_path,
+    scope_path) and its turn's marks (going/: event_log.going_path, moved_path, turns.sent_turn_path), each rewritten
+    at every send, so a chat inside the window keeps them as they are."""
     import chat_tools, status_note
 
     for kind in (
@@ -482,6 +509,8 @@ def _prune_chat_records(home: str) -> None:
         "migrationtold",
         chat_tools.KIND,
         status_note.GOAL,
+        "sends",  # stop_sends.sends_path, scope_path
+        "going",  # event_log.going_path, stop_sends.moved_path, turns.sent_turn_path
     ):
         standing_rules.prune(os.path.join(home, kind), levers.CHAT_RECORDS_KEPT_DAYS)
     standing_rules.prune(os.path.join(home, turns.SAID), levers.THREAD_QUIET_DAYS)

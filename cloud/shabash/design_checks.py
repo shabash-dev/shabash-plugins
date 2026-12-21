@@ -59,17 +59,18 @@ ASK_WORDS = ("answered", "not doing", "covered elsewhere")
 def _open_list(company: str, tid: str) -> bool:
     """Tell whether the thread has a list that's still open.
 
-    Open means not put away, and some step not ticked (or none written)."""
-    import listread
+    Open means not put away and its work not finished (listprogress.is_work_finished, the rule its row and
+    chat_marks.finished_here use)."""
+    import listprogress, listread
 
     c = listread.find_list(company, thread=tid)
-    return c is not None and not c.get("archived") and not (c["total"] and c["done"] >= c["total"])
+    return c is not None and not c.get("archived") and not listprogress.is_work_finished(c)
 
 
 def _ask_left(to: str) -> str | None:
     """Say why an ask file's line doesn't say the ask was done, or None when it does.
 
-    The line ends `→ <what did it>`: one of ASK_WORDS, or the ID of a thread Shabash has whose list is all ticked or
+    The line ends `→ <what did it>`: one of ASK_WORDS, or the ID of a thread Shabash has whose work is finished or
     put away (chat_marks.finished_here), by its ID."""
     import listread
 

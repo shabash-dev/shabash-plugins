@@ -338,20 +338,37 @@ def record(e: Event, kind: str) -> dict[str, object]:
     return rec
 
 
+def going_path(home: str, sid: str) -> str:
+    """Return the path of the mark kept from a keep-going send until the tool call that answers it.
+
+    Still there at the next Stop, it means the send did nothing (stop_sends.send_done clears it). Here, beside
+    going.jsonl's writer, so that the hook after each tool call can tell whether a send waits without loading
+    stop_sends."""
+    return os.path.join(home, "going", sid)
+
+
 def note_going(home: str, sid: str, **k: str) -> None:
     """Log one send at a turn's end and what it was for, or what the turn after it did.
 
-    It's one line in ~/.shabash/going.jsonl.
+    It's one line in ~/.shabash/going.jsonl, cut back as it's written to about its newest base.TRIM_TO bytes, as the
+    event log is (base.append_lines): its readers want the recent counts, and uncut it grows at every Stop for good.
 
     Counts only, never what was said: the count that shows whether sends on do something.
     """
     import datetime
 
+    line = {"at": datetime.datetime.now().isoformat(timespec="seconds"), "sid": sid, **k}
     try:
-        with open(os.path.join(home, "going.jsonl"), "a") as fh:
-            fh.write(json.dumps({"at": datetime.datetime.now().isoformat(timespec="seconds"), "sid": sid, **k}) + "\n")
+        base.append_lines(os.path.join(home, "going.jsonl"), [line], _nothing_older)
     except OSError:
         agentio.trace("session_event going log")
+
+
+def _nothing_older(_dropped: bytes, _kept: bytes) -> bytes:
+    """Keep none of the lines a cut of the send log drops.
+
+    Each is a count, read only as part of the recent ones."""
+    return b""
 
 
 def log(home: str, rec: Mapping[str, object]) -> None:

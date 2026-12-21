@@ -532,7 +532,10 @@ def finished_note(
     away: str,
     lv: str | None = None,
 ) -> str:
-    """The note for a task whose every step is ticked, said from the default branch.
+    """The note for a task whose work is finished, said from the default branch.
+
+    Finished is listprogress.is_work_finished: every step of the work ticked, with no step taken off unsettled and no open box of its doc; Shabash's own
+    ending steps can still be open, so the note says the work's steps are ticked, not the list's.
 
     It says what's true of the list and its git, never "finished" (Shabash's own answer also waits for the chat's
     background work and for the chat to be at rest: settle.py), and that new work here is a new task: its one commit
@@ -548,7 +551,7 @@ def finished_note(
     )
     here = chat_place.ChatPlace(p, root, branch, True)  # said from the default branch
     return (
-        f"Shabash: every step of {note_text.fence_task_name(name)} is ticked"
+        f"Shabash: every step of the work on {note_text.fence_task_name(name)} is ticked"
         + finished_git(home, c, here, tid, away, lv)
         + new
     )
@@ -568,7 +571,7 @@ def finished_git(home: str, c: ListFile, here: ChatPlace, tid: str | None, away:
         return f", {IGNORED_DONE}"
     import gitwho
 
-    who = lv or work_level.told_level(root, p)  # whose the push and the PR are
+    who = lv or work_level.told_level(root)  # whose the push and the PR are
     elsewhere = task_branch(p, c, root, branch) if away else None
     if (
         who is None

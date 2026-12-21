@@ -153,11 +153,21 @@ def gave(home: str, sid: str, said: str) -> None:
     """
     import fixcheck
 
-    for key, full, gone in _GIVING:
-        if full in said and (key or gone):
-            new = [key] if key else [_with_hash(k, OFF) for k in gone]
-            fixcheck.change(home, GIVEN, sid, lambda was: [k for k in was if k not in gone] + new)
+    steps = [
+        (gone, [key] if key else [_with_hash(k, OFF) for k in gone])
+        for key, full, gone in _GIVING
+        if full in said and (key or gone)
+    ]
     _GIVING.clear()
+    if not steps:
+        return
+
+    def made(was: list[str]) -> list[str]:  # each rule's change in turn, written as one line of the log
+        for gone, new in steps:
+            was = [k for k in was if k not in gone] + new
+        return was
+
+    fixcheck.change(home, GIVEN, sid, made)
 
 
 # what's said after a merge, in full once a chat (gitwho.AFTER_MERGE, about 1,300 characters), and after that this line in its

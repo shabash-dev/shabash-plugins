@@ -36,9 +36,23 @@ def makes_git(e: Event) -> bool:
     It did with a git commit, a command that makes a branch, or EnterWorktree.
     """
     cmd = command(e)
-    return bool(COMMIT_CMD.search(shell(cmd)) or new_branch_dir(cmd, e.get("cwd") or "")) or (
+    return bool(runs_commit(cmd, e.get("cwd") or "") or new_branch_dir(cmd, e.get("cwd") or "")) or (
         e.get("tool_name") == "EnterWorktree"
     )
+
+
+def runs_commit(cmd: str, cwd: str) -> bool:
+    """Whether a shell command runs git commit, read word by word.
+
+    Text that only names one (a grep's pattern, an echo, a loop that echoes it) doesn't; one in a loop's body, by git's
+    path or in a `$(…)` does (commitchecks.runs_commit). The pattern is only a quick first look: commitchecks reads the
+    words, and loads only when the text has git commit in it.
+    """
+    if not COMMIT_CMD.search(shell(cmd)):
+        return False
+    import commitchecks  # imports this module: loaded here, and only for a step that names a commit
+
+    return commitchecks.runs_commit(cmd, cwd)
 
 
 # a commit, stamped as it's made with the task the session has marked: which row it belongs to, from the agent's own

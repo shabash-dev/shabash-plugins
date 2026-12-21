@@ -61,6 +61,29 @@ def run_captured(
     return done
 
 
+def failed_run(
+    argv: Sequence[str], why: str | None, timeout: float, *, input: str | None = None, cwd: str | None = None
+) -> str | None:
+    """Run a program to its end and say why it failed, or None when it worked.
+
+    For a step whose only answer is whether it happened (open, pbcopy, osascript): its exit code is read, never
+    assumed. The words are the last line it wrote (its errors first), else that it exited with its code; a program that
+    couldn't start or didn't answer in time says that. input: text for its stdin (pbcopy's)."""
+    import subprocess  # lazy: start-up
+
+    name = os.path.basename(argv[0])
+    try:
+        r = run_process(argv, why, cwd=cwd, capture_output=True, text=True, input=input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"{name} didn't answer in {timeout:g} seconds"
+    except OSError as e:
+        return f"{name} couldn't start: {e.strerror or e}"
+    if r.returncode == 0:
+        return None
+    said = (r.stderr or r.stdout or "").strip().splitlines()
+    return said[-1].strip()[-300:] if said else f"{name} exited {r.returncode}"
+
+
 if TYPE_CHECKING:  # the two ways it's called, for the type checker: text in and out, or bytes
 
     @overload
@@ -106,13 +129,21 @@ def start_process(
 
     What it prints is text, its errors among it, and it has no input (gh's sign-in, ghsignin.py).
 
-    Never through a shell, recorded first as run_process records a run.
+    Never through a shell, recorded first as run_process records a run. It starts in a session of its own, so a kill
+    (childprocesses.kill_process_group: a cancel, the engine's end) ends what it started too, not only the program.
     """
     import subprocess  # lazy: start-up
 
     found, env = _prep(argv, why, cwd, False, find, env)
     return subprocess.Popen(
-        found, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env
+        found,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+        start_new_session=True,
     )
 
 

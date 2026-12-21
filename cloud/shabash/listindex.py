@@ -10,14 +10,14 @@ Standalone, so the hook can use it as is.
 
 from __future__ import annotations
 
-import fcntl, json, os, stat
+import contextlib, errno, fcntl, json, os, stat
 import base, belowfiles, kinds, levers, own, programpaths, programruns
 from checklist_text import make_slug
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
-    from typing import Callable, Container, Mapping
+    from typing import Callable, Container, ContextManager, Mapping
     from typing_extensions import TypeGuard, Unpack
     from records_row import ChatBranch
     from records_carried import ListFile
@@ -62,13 +62,38 @@ def in_folder(company: str, rel: object) -> str | None:
 
 
 def write_file(p: str, text: str, new: bool = False) -> None:
-    """Save a list's text at p as a plain file with one name inside the checklists folder.
+    """Save a list's text at p as a plain file with one name inside the checklists folder, all at once.
 
-    Writes as open(p, "w") would, or "x" when new, making its folders as os.makedirs would. Raises PermissionError
-    for a path that doesn't end in .md, and OSError otherwise, such as when p is a link or outside the folder."""
+    Replaces the file whole (belowfiles.replace_below), or makes it when new, which raises FileExistsError when it's
+    there, as open's "x" does; its folders are made as os.makedirs would. A reader in another process (a hook, the
+    agent's helper) sees the old text or the new, never an empty or part-written list, as it did while the file was
+    truncated and written in place. A read, change and write of a list holds its company's lock (lock_list). Anything
+    at p that isn't a plain file with one name (a link, a hard link, a pipe) is refused and left as it is, as the
+    write in place refused it; one swapped in after that look is replaced by the rename, never written through. The
+    file it replaces keeps its permissions whatever the writer's umask, as the write in place kept them, and one the
+    writer can't write (made read-only) is refused, as the write in place refused it. Raises PermissionError for a
+    path that doesn't end in .md or a file it can't write, and OSError otherwise, such as when p is outside the
+    folder."""
     if not p.endswith(".md"):
         raise PermissionError(f"not a checklist: {p}")
-    belowfiles.write_below(ROOT, p, text, new)
+    there = belowfiles.stat_below(ROOT, p)
+    if there is not None and not (stat.S_ISREG(there.st_mode) and there.st_nlink == 1):
+        raise OSError(f"not a plain file with one name: {p}")
+    if there is not None and not os.access(p, os.W_OK):  # a list made read-only stays as it is, as open(p, "w") left it
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), p)
+    belowfiles.replace_below(ROOT, p, text, like=there, new=new)
+
+
+def lock_list(p: str) -> ContextManager[object]:
+    """Return the lock to hold while a list at p is read, changed and written back, not yet taken.
+
+    It's p's company's lock (locked), the one replace_changed and the index's writers hold, so two presses at once
+    (the app's server answers each on its own thread) and a hook or the agent's save never write over each other's
+    change: each reads the list inside the lock, as the writer before it left it. A p outside the checklists folder
+    has no company and is no list (listread.read_file reads None there, and write_file refuses it), so it holds
+    nothing."""
+    names = belowfiles.names_below(ROOT, p)
+    return locked(names[0]) if names else contextlib.nullcontext()
 
 
 # index.json path -> (its identity, file_identity; what it parsed to; each list file's thread names): find_list() reads it for

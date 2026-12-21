@@ -7,12 +7,24 @@ from __future__ import annotations
 
 import re
 import base, kinds, levers, listindex, listread
-from checklist_text import CARRIES_ON, COMPANY, IGNORED, IGNORED_LINE, OWNER, REPOS, ROUTE, SCOPE, SHORT, repo_list
+from checklist_text import (
+    CARRIES_ON,
+    COMPANY,
+    IGNORED,
+    IGNORED_LINE,
+    OWNER,
+    REPOS,
+    ROUTE,
+    SCOPE,
+    SHORT,
+    repo_list,
+    short_of,
+)
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
-    from typing import Literal
+    from typing import Callable, Literal
 
     from records_carried import ListFile
 
@@ -20,15 +32,19 @@ if TYPE_CHECKING:
 def add_repos(c: ListFile | None, names: object) -> ListFile | None:
     """Add these repos to the list's Repos line after the ones it names, and return the list read again.
 
-    The line is made under the title when it has none. Nothing else in the file changes. With no list, a list put
-    away, or no new names, the list comes back unchanged and nothing is written."""
-    if not c or c.get("archived"):
+    The line is made under the title when it has none, and names at most levers.REPOS_NAMED_MAX repos, as many as a
+    read of it keeps: a name past them would be read as missing and written over by the next add. Nothing else in the
+    file changes. With no list, a list put away, or no new names that fit, the list comes back unchanged and nothing
+    is written."""
+    if not c:
         return c
-    have = list(c.get("repos") or [])
-    new = [n for n in repo_list(names) if n not in have]
-    if not new:
-        return c
-    return header_line(c, REPOS, "Repos: " + ", ".join(have + new))
+
+    def make(now: ListFile) -> str | Literal[False]:
+        have = list(now.get("repos") or [])
+        kept = repo_list(have + repo_list(names))  # the ones a read gives back
+        return "Repos: " + ", ".join(kept) if kept != have else False
+
+    return header_line(c, REPOS, make)
 
 
 def set_follows(c: ListFile | None, tid: object) -> ListFile | None:
@@ -38,9 +54,9 @@ def set_follows(c: ListFile | None, tid: object) -> ListFile | None:
     Nothing else in the file changes. The ID is kept to its allowed characters, at most 120. With no list, a list put
     away, an empty ID or the same one, the list comes back unchanged and nothing is written."""
     tid = re.sub(r"[^A-Za-z0-9/._:-]", "", str(tid or ""))[:120]
-    if not c or c.get("archived") or not tid or c.get("follows") == tid:
+    if not c or not tid:
         return c
-    return header_line(c, CARRIES_ON, "Carries on: " + tid)
+    return header_line(c, CARRIES_ON, lambda now: "Carries on: " + tid if now.get("follows") != tid else False)
 
 
 def set_owner(c: ListFile | None, name: object) -> ListFile | None:
@@ -59,9 +75,10 @@ def set_ignored(c: ListFile | None, ignored: object) -> ListFile | None:
     turned out to change a tracked file. Nothing else in the file changes. Returns the list as read again; with no
     list, a list put away, ignored that isn't True or False, or the line already as asked, the list comes back
     unchanged and nothing is written."""
-    if not c or c.get("archived") or ignored not in (True, False) or bool(c.get("ignored")) is ignored:
+    if not c or ignored not in (True, False):
         return c
-    return header_line(c, IGNORED, IGNORED_LINE if ignored else None)
+    line = IGNORED_LINE if ignored else None
+    return header_line(c, IGNORED, lambda now: line if bool(now.get("ignored")) is not ignored else False)
 
 
 def set_company(c: ListFile | None, name: object) -> ListFile | None:
@@ -80,10 +97,11 @@ def set_short(c: ListFile | None, name: object) -> ListFile | None:
     no list, a list put away, an empty name or the same one, the list comes back unchanged and nothing is written."""
 
     name = base.make_plain_line(name)[: levers.SHORT_NAME_CHARS].strip()
-    have = SHORT.search(c["text"]) if c else None
-    if not c or c.get("archived") or not name or (have and have.group(1) == name):
+    if not c or not name:
         return c
-    return header_line(c, SHORT, "Short: " + name)
+
+    # the Short line as the list holds it inside the lock; "" with none, never the same as a name, which isn't empty
+    return header_line(c, SHORT, lambda now: False if short_of(now["text"]) == name else "Short: " + name)
 
 
 def set_route(c: ListFile | None, route: object, scope: object = "") -> ListFile | None:
@@ -93,27 +111,31 @@ def set_route(c: ListFile | None, route: object, scope: object = "") -> ListFile
     and Scope line updated in place. A list whose Route line names a different route is left as it is, since its
     branch base is fixed: a changed scope starts a follow-up task. With no list, a list put away, or a route that
     isn't a task route, the list comes back unchanged and nothing is written. Raises OSError when the write fails."""
-    if not c or c.get("archived") or not kinds.is_task_route(route):
+    if not c or not kinds.is_task_route(route):
         return c
-    reason = base.make_plain_line(scope)[:240]
-    lines = c["text"].splitlines()
-    at = next((i for i, line in enumerate(lines) if ROUTE.match(line)), None)
-    if at is None:
-        title = next((i for i, line in enumerate(lines) if line.startswith("# ")), -1)
-        lines[title + 1 : title + 1] = [f"Route: {route}"] + ([f"Scope: {reason}"] if reason else [])
-    else:
-        held = ROUTE.match(lines[at])
-        if held and held.group(1).lower() != route:
-            return c  # its branch base is fixed; changed scope starts a follow-up task
-        lines[at] = f"Route: {route}"
-        scope_at = next((i for i, line in enumerate(lines) if SCOPE.match(line)), None)
-        if reason:
-            if scope_at is None:
-                lines.insert(at + 1, f"Scope: {reason}")
-            else:
-                lines[scope_at] = f"Scope: {reason}"
-    listindex.write_file(c["path"], "\n".join(lines) + "\n")
-    return listread.read_file(c["path"])
+    with listindex.lock_list(c["path"]):  # the list as it is now, inside the lock, not as c was read before it
+        now = _now(c)
+        if now.get("archived"):
+            return now
+        reason = base.make_plain_line(scope)[:240]
+        lines = now["text"].splitlines()
+        at = next((i for i, line in enumerate(lines) if ROUTE.match(line)), None)
+        if at is None:
+            title = next((i for i, line in enumerate(lines) if line.startswith("# ")), -1)
+            lines[title + 1 : title + 1] = [f"Route: {route}"] + ([f"Scope: {reason}"] if reason else [])
+        else:
+            held = ROUTE.match(lines[at])
+            if held and held.group(1).lower() != route:
+                return c  # its branch base is fixed; changed scope starts a follow-up task
+            lines[at] = f"Route: {route}"
+            scope_at = next((i for i, line in enumerate(lines) if SCOPE.match(line)), None)
+            if reason:
+                if scope_at is None:
+                    lines.insert(at + 1, f"Scope: {reason}")
+                else:
+                    lines[scope_at] = f"Scope: {reason}"
+        listindex.write_file(c["path"], "\n".join(lines) + "\n")
+        return listread.read_file(c["path"])
 
 
 def _set_name_line(
@@ -127,27 +149,43 @@ def _set_name_line(
     key already holds, the list comes back unchanged and nothing is written.
     """
     name = base.make_plain_line(name)[:60]
-    if not c or c.get("archived") or not name or c.get(key) == name:
+    if not c or not name:
         return c
-    return header_line(c, pattern, f"{label}: " + name)
+    return header_line(c, pattern, lambda now: f"{label}: " + name if now.get(key) != name else False)
 
 
-def header_line(c: ListFile, pattern: re.Pattern[str], line: str | None) -> ListFile | None:
+def header_line(
+    c: ListFile, pattern: re.Pattern[str], make: Callable[[ListFile], str | None | Literal[False]]
+) -> ListFile | None:
     """Put a header line on the list in place of the one pattern finds, else under its title.
 
-    line None removes the one found instead. The line is such as `Repos:` or `Carries on:`; with none found and no
-    title, it goes at the top. With line None and none found, the list comes back unchanged. Nothing else in the file
-    changes. Returns the list as read again. Raises OSError when the write fails."""
-    lines = c["text"].splitlines()
-    at = next((k for k, l in enumerate(lines) if pattern.match(l)), None)
-    if line is None:
-        if at is None:
-            return c
-        del lines[at]
-    elif at is not None:
-        lines[at] = line
-    else:
-        title = next((k for k, l in enumerate(lines) if l.startswith("# ")), -1)
-        lines.insert(title + 1, line)
-    listindex.write_file(c["path"], "\n".join(lines) + "\n")
-    return listread.read_file(c["path"])
+    make is given the list as it is now, read inside the list's lock, so a change another process made since c was
+    read is kept: it returns the line to put, None to remove the one found, or False to leave the list as it is. The
+    line is such as `Repos:` or `Carries on:`; with none found and no title, it goes at the top. A list put away by
+    now, make's False, or None with none found, and the list comes back as it is now with nothing written. Nothing else
+    in the file changes. Returns the list as read again. Raises OSError when the write fails."""
+    with listindex.lock_list(c["path"]):  # the list as it is now, inside the lock, not as c was read before it
+        now = _now(c)
+        line = False if now.get("archived") else make(now)
+        if line is False:
+            return now
+        lines = now["text"].splitlines()
+        at = next((k for k, l in enumerate(lines) if pattern.match(l)), None)
+        if line is None:
+            if at is None:
+                return now
+            del lines[at]
+        elif at is not None:
+            lines[at] = line
+        else:
+            title = next((k for k, l in enumerate(lines) if l.startswith("# ")), -1)
+            lines.insert(title + 1, line)
+        listindex.write_file(c["path"], "\n".join(lines) + "\n")
+        return listread.read_file(c["path"])
+
+
+def _now(c: ListFile) -> ListFile:
+    """Return the list read again inside its lock.
+
+    When the list has gone since, it's c as the caller read it."""
+    return listread.read_file(c["path"]) or c

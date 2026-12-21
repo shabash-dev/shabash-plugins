@@ -10,7 +10,7 @@ import agentio, kinds, levers, nextmove, own  # the hooks' shared modules, most 
 from base import shorten_home_path  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
-import chat_branch, chat_marks, chat_place, default_branch, lastbuild, mark_box, note_text
+import chat_branch, chat_marks, chat_place, default_branch, lastbuild, listprogress, mark_box, note_text
 import standing_rules, work_level
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -65,7 +65,7 @@ def work_context(
     if c:
         head = _list_head(w, c, cwd, home, sid, lv, tid, due, who)
         away = chat_branch.task_branch_note(p, c, root, branch, lv, cwd, sid) if mine else ""
-        if on_main and mine and c["total"] and c["done"] >= c["total"]:
+        if on_main and mine and listprogress.is_work_finished(c):
             return chat_branch.finished_note(home, p, c, root, branch, task, tid, tool, away, lv)
         if on_main:  # work on the default branch (or a folder with no git): the list, kept true, without the PR talk
             return "Shabash: this task's to-do list is " + head + away + " Don't mention this note unless asked."
@@ -161,8 +161,6 @@ def _list_head(
 
     The next step is text from the checklist file (which can start from a PR or a ticket): fenced, never an
     instruction. The line ends without a space: what follows opens with its own."""
-    import listprogress
-
     p, root, _, _ = w
     nxt = listprogress.next_item(c)
     nxt = re.sub(r"<(/?)untrusted", "‹\\1untrusted", nxt[:120], flags=re.I) if nxt else nxt
@@ -246,7 +244,7 @@ def _commitless_note(w: ChatPlace, c: ListFile, ask: _BranchAsk) -> str:
     """Say how to close a task finished on its own branch with nothing committed, or "" while it isn't.
 
     On the default branch finished_note says it instead."""
-    if not (c["total"] and c["done"] >= c["total"]):
+    if not listprogress.is_work_finished(c):
         return ""
     how = chat_branch.commitless(ask.home, c, ask.tid, w, ask.lv)
     if not how:
@@ -416,7 +414,7 @@ def timed_offers(
     """List the repo's open tasks with when each list last changed, most recently changed first.
 
     Answers [(when its list last changed, thread id, name, done, total)], at most n. finished: its finished tasks
-    instead, every step ticked within the last levers.OFFER_FINISHED_DAYS, which a new chat carries on as a new thread
+    instead, finished (listprogress.is_work_finished) within the last levers.OFFER_FINISHED_DAYS, which a new chat carries on as a new thread
     linked back. Read from the to-do lists (written the moment a task is named, so one started a minute ago counts),
     leaving out merged work, finished lists, finished tasks and ones closed since their list last changed and their
     last commit. Which of them a new chat carries on is Claude's call, in the chat (ask_note): matching by shared words
@@ -432,8 +430,7 @@ def timed_offers(
         c = listread.find_list(p["key"], thread=tid)
         if not c:
             continue
-        # finished: every step ticked
-        ended = bool(c["total"]) and c["done"] >= c["total"]
+        ended = listprogress.is_work_finished(c)
         if c.get("archived") or ended != finished:
             continue
         if finished and time.time() - at > levers.OFFER_FINISHED_DAYS * 86400:

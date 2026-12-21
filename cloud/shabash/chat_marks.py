@@ -91,12 +91,17 @@ def session_tasks(home: str, sid: str) -> list[tuple[str, str | None]]:
     (an "asked" mark) isn't one until a later mark names it: the chat is on the task it went back to. A mark with no
     ID (one the hook couldn't place in a project) is its own entry: nothing says which other mark is the same work.
     """
-    out: list[tuple[str, str | None]] = []
-    for m in session_marks(home, sid):
-        if not m.get("asked"):
-            tid = thread_of(m.get("id"))
-            out = [x for x in out if not (tid and x[1] == tid)] + [(m["task"], tid)]
-    return out
+    hit = _memo(home, sid)
+    if hit.tasks is None:
+        # one pass: a thread named again leaves its place and goes last; an entry with no ID keeps its own place
+        out: dict[object, tuple[str, str | None]] = {}
+        for i, m in enumerate(hit.marks):
+            if not m.get("asked"):
+                tid = thread_of(m.get("id"))
+                out.pop(tid or i, None)
+                out[tid or i] = (m["task"], tid)
+        hit.tasks = list(out.values())
+    return list(hit.tasks)
 
 
 def chat_home(home: str, company: str, sid: str) -> str | None:
@@ -204,7 +209,53 @@ def session_marks(home: str, sid: str) -> list[TookMark]:
     The ID is the one it carries, or for a mark from before the hook kept IDs, the one Shabash gave it later
     (marks-ids.json, marks.give_ids), read only then. Each is named as taskbox.earlier_names names it, the engine's
     rule for a mark kept under one of Shabash's own lines.
+
+    Read again only when a file they're made from changed, or another session's were read since (_memo); each caller
+    gets its own copies.
     """
+    return [m.copy() for m in _memo(home, sid).marks]
+
+
+class _Marks:
+    """A session's marks as last read, with what they were read from.
+
+    Its tasks are kept too, once session_tasks asks for them.
+    """
+
+    __slots__ = ("key", "marks", "tasks")
+
+    def __init__(self, key: tuple[object, ...], marks: list[TookMark]) -> None:
+        self.key, self.marks = key, marks
+        self.tasks: list[tuple[str, str | None]] | None = None
+
+
+# the last session's marks as read, by (home, session): a prompt asks for them about ten times, and a mark written
+# meanwhile (keep_mark appends) changes the marks file's size, so it's read again. One session only: the helper
+# (shabash_mcp) lives for days and asks about many, and a hook run asks about one
+_MEMO: tuple[tuple[str, str], _Marks] | None = None
+
+
+def _memo(home: str, sid: str) -> _Marks:
+    """Return a session's marks as kept, read again when their files changed or another session was read.
+
+    Those are the marks file, the IDs Shabash gave old marks (marks-ids.json) and the map of old IDs to new
+    (threadid.old_to_new, the same object until its file changes).
+    """
+    key = (
+        own.file_state(os.path.join(home, "marks", sid + ".jsonl")),
+        own.file_state(os.path.join(home, "marks-ids.json")),
+        threadid.old_to_new(),  # the same object while its file is unchanged: compared by identity first
+    )
+    global _MEMO
+    if _MEMO and _MEMO[0] == (home, sid) and _MEMO[1].key == key:
+        return _MEMO[1]
+    hit = _Marks(key, _read_marks(home, sid))
+    _MEMO = ((home, sid), hit)
+    return hit
+
+
+def _read_marks(home: str, sid: str) -> list[TookMark]:
+    """Read a session's marks from their files."""
     ms = [m for m in jsonl(os.path.join(home, "marks", sid + ".jsonl")) if _is_mark(m)]
     if not all(m.get("id") for m in ms):  # the usual case has them all: nothing more read
         given = threadid.read_given_ids(sid, home)
@@ -255,16 +306,18 @@ def waiting_here(home: str, sid: str) -> list[tuple[str, str]]:
 
 
 def finished_here(mid: str | None) -> bool:
-    """Whether a task's checklist is all ticked or put away.
+    """Whether a task's work is finished, as its row says, or its list is put away.
 
+    Finished by the one rule the row and the merge gate use (listprogress.is_work_finished), so a list with only
+    Shabash's own steps ticked, or with its doc's boxes open, isn't finished here while its row says it isn't ready.
     It's found by the thread's ID wherever the chat is now, so a chat in ~/.shabash/checklists is never offered a task
     another chat finished.
     mid: the task's mark's ID. False for a task with no thread.
     """
-    import listread
+    import listprogress, listread
 
     tid = thread_of(mid)
     c = listread.by_id(tid) if tid else None
     if c is None:
         return False
-    return bool(c.get("archived")) or bool(c.get("total")) and c["done"] >= c["total"]
+    return bool(c.get("archived")) or listprogress.is_work_finished(c)

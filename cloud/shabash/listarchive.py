@@ -40,6 +40,7 @@ def archive_list(company: str, c: ListFile | None, pr: Mapping[str, object] | No
             dst,
             c["text"].rstrip("\n")
             + ("\n\n" + MERGED_LINE.format(number=pr["number"], day=today) + "\n" if pr else "\n"),
+            new=True,  # a name picked as free: another archive given it meanwhile is never replaced
         )  # makes done/
     except OSError:
         return c

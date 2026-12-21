@@ -370,7 +370,8 @@ def guide_rules() -> dict[str, tuple[str, str]]:
     own first page gets for /pr is the reviewer's, not counted). With no team's or person's pages, the usual case,
     Shabash's at once.
     """
-    return RULES if not read_overlay() else parse_rules(rule_pages())
+    mine = read_overlay()  # read once: the pages checked are the ones this read found
+    return RULES if not mine else parse_rules(_checked_pages(mine))
 
 
 def rule_pages(data: str | None = None) -> dict[str, str]:
@@ -382,8 +383,15 @@ def rule_pages(data: str | None = None) -> dict[str, str]:
     (_by_path_only); Shabash's when there's no team's or person's page.
     """
     mine = read_overlay(data)
-    if not mine:
-        return PAGES
+    return _checked_pages(mine) if mine else PAGES
+
+
+def _checked_pages(mine: dict[str, str]) -> dict[str, str]:
+    """Return the pages whose rules are checked, from the person's own pages.
+
+    mine: the pages that replace Shabash's (read_overlay's, not empty). They're the guide's (_pages), less those an
+    own first page gets only because a step names them by path.
+    """
     skip = _by_path_only(mine)
     return {n: text for n, text in _pages(mine).items() if n not in skip}
 
@@ -454,14 +462,13 @@ RESEARCH_LINES = (
     "know), write one line `None: <why>`. When you can't search the web, say so on the line and work from what you "
     "know"
 )
-# what a plan's Design part says it costs and builds on (threaddocs.COST and REUSES read them)
+# what a plan's Design part says it costs and builds on: said in the plan guide, standards/docs.md
 DESIGN_LINES = (
     "a line `Cost: <each loop, lookup or call it adds, and its time at ten times the data>` and a line `Reuses: <the "
     "helpers and parts it builds on, by name, in backticks>`, and for a screen a line `Pattern: <how GitHub, Linear or "
     "macOS show the same thing>`"
 )
-# what a plan's Review Focus part holds (threaddocs.has_focus reads it):
-# said in the plan guide, standards/docs.md, in these words
+# what a plan's Review Focus part holds: said in the plan guide, standards/docs.md, in these words
 FOCUS_LINES = (
     "one line each for the inputs or failures that no test covers yet and that are most likely to break the work for "
     "a person, "

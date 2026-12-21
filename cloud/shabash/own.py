@@ -572,6 +572,21 @@ def read_stat(
     )
 
 
+def file_state(path: str) -> tuple[int, int, int] | None:
+    """Return what says one of Shabash's own files changed, or None when it isn't there.
+
+    It's the file's inode, size and time.
+
+    A memo read again when this differs gives what a fresh read would: an append grows the file, and a file written
+    whole and moved into place is another inode.
+    """
+    try:
+        st = read_stat(path)
+    except OSError:  # not there: its own state, read again once it is
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
 def read_link_stat(path: str, writes_here: bool = False) -> os.stat_result:
     return os.lstat(_mine(path, writes_here))
 

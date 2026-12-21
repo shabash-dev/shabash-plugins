@@ -20,7 +20,7 @@ import own  # Shabash's own files
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
-    from typing import Iterable, Optional, TypedDict
+    from typing import Iterable, Mapping, Optional, TypedDict
 
     from typing_extensions import TypeGuard
 
@@ -90,13 +90,20 @@ def for_chat(issues: list[OpenIssue], repo: str | None, declined: list[str]) -> 
     return [i for i in issues if i["key"] not in declined and (i["repo"] is None or i["repo"] == repo)]
 
 
-def in_branch(branch: str, known: Iterable[str]) -> list[str]:
+def by_lower_key(known: Iterable[str]) -> dict[str, str]:
+    """Return each known issue key as its tracker writes it, by its lowercase.
+
+    What in_branch matches a branch against, built once for a board's every branch rather than per branch."""
+    return {k.lower(): k for k in known}
+
+
+def in_branch(branch: str, by: Mapping[str, str]) -> list[str]:
     """Return the keys of known issues a branch's name holds.
 
-    The keys of known issues a branch's name holds (joe/won-12-fix: WON-12), each as its tracker writes it, in the
-    branch's order, each once: matched by the whole key, any case, so "utf-8" in a name is never an issue unless a
-    tracker has one with that key. A GitHub issue's number alone (123-fix) names no repo, so it's never one."""
-    by = {k.lower(): k for k in known}
+    The keys of known issues (by: by_lower_key's) a branch's name holds (joe/won-12-fix: WON-12), each as its tracker
+    writes it, in the branch's order, each once: matched by the whole key, any case, so "utf-8" in a name is never an
+    issue unless a tracker has one with that key. A GitHub issue's number alone (123-fix) names no repo, so it's never
+    one."""
     return list(dict.fromkeys(by[t.lower()] for t in issuekeys.ANY_ISSUE_KEY.findall(branch or "") if t.lower() in by))
 
 

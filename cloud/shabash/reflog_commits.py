@@ -42,7 +42,7 @@ def _folder(e: Event) -> str | None:
     A step of a session with a task, whose text doesn't run git commit, in a folder ticked for chat tracking, with the
     agent's own ID for it: its end is matched to it by that ID (Codex's hooks give none)."""
     cmd, sid = tool_call.command(e), agentio.session_id(e)
-    if not cmd or not sid or not e.get("tool_use_id") or tool_call.COMMIT_CMD.search(tool_call.shell(cmd)):
+    if not cmd or not sid or not e.get("tool_use_id") or tool_call.runs_commit(cmd, str(e.get("cwd") or "")):
         return None
     if not chat_marks.session_tasks(flags.find_data_home(), sid):
         return None

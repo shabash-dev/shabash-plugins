@@ -10,7 +10,7 @@ import agentio, base, chat_lines, kinds, own, threadid, shabash_line  # the hook
 from base import shorten_home_path  # a path as Shabash shows one: ~ for your home folder
 
 # the prompt hook's other parts (session_event.py)
-import chat_branch, chat_marks, chat_place, commit_stamps, lastbuild, parks, work_level
+import chat_branch, chat_marks, chat_place, commit_stamps, lastbuild, work_level  # parks: for a park or close only
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -281,6 +281,8 @@ def take_note(
     if typed is not None:
         said.pop("todo", None)  # its steps are its record's asks, from which its list is written
     if said.get("park"):  # parked or closed here, never the chat's task now; it takes no record (the helper refuses)
+        import parks
+
         w = chat_place.known_place(place, cwd, home)
         return parks.park_later(home, sid, said, w) if said["park"] == "park" else parks.close_mark(home, sid, said, w)
     if said.get("later"):

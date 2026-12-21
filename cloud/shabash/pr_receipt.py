@@ -39,7 +39,6 @@ def main() -> None:
     )
     if not (opened or re.search(r"\bgit\s+push\b", cmd)):
         return
-    import flags
 
     # the receipt is written with the person's own gh, only once they said yes to GitHub in Setup (no config, or one
     # that doesn't read: no yes)
