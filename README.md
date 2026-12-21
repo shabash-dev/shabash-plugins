@@ -71,6 +71,6 @@ Claude is asked to end each answer with one line linking to Shabash.
 
 ## Licence and terms
 
-Free to install and use. You can read the code, but not copy or reuse it: see [LICENSE](LICENSE), the [terms](https://shabash.tech/terms/) and the [privacy notice](https://shabash.tech/privacy/#free-plugins-for-claude-code). Made by Wonders AI, Inc.
+The Shabash Standup & Session Search plugin is open source under the MIT licence ([its LICENSE](plugins/shabash/LICENSE)). The other plugins here are free to install and use, and you can read their code but not copy or reuse it ([LICENSE](LICENSE)). See also the [terms](https://shabash.tech/terms/) and the [privacy notice](https://shabash.tech/privacy/#free-plugins-for-claude-code). Made by Wonders AI, Inc.
 
 Shabash works with Claude Code, Codex and Antigravity. It isn't affiliated with Anthropic, OpenAI or Google.

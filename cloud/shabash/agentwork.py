@@ -7,7 +7,7 @@ name or a command's words. SubagentStart and SubagentStop both carry the chat's 
 as cwd the agent's own folder, on its own branch made from the chat's commit:
 
 - SubagentStart: the agent is written down with the thread its chat is on now, its folder, branch and starting
-  commit, and whether it works on a branch of its own (`on: own`, its folder Claude Code's for it, agent-<agent_id>)
+  commit, and whether it works on a branch of its own (`on: own`, its folder Claude Code's for it, see _own_folder)
   or one it was given (`on: given`, with the thread that branch is linked to). Its own branch's work is its chat's
   thread's, whatever the chat moves on to; a commit on any other branch counts for the thread that branch is linked
   to: an agent sent to review another thread's PR commits there for that thread.
@@ -27,7 +27,7 @@ Only where the git standard is on (work_level.git_level), for a chat on a thread
 
 from __future__ import annotations
 
-import datetime, json, os
+import datetime, json, os, re
 
 import agentio, base, own, programpaths, programruns
 
@@ -52,6 +52,8 @@ if TYPE_CHECKING:
 
 
 FILE = "agents.jsonl"
+# the worktree Claude Code makes for a workflow's agent, named by the run and a number: wf_c053727c-bd6-14
+WORKFLOW_FOLDER = re.compile(r"wf_[0-9a-f]+-[0-9a-f]+-\d+")
 
 
 def _git(root: str, *a: str) -> tuple[int, str]:
@@ -86,11 +88,16 @@ def records(home: str, sid: str, every: list[dict[str, object]] | None = None) -
     return [m for m in (_every(home) if every is None else every) if m.get("sid") == sid]
 
 
-def _own_folder(folder: object, agent: object) -> bool:
+def _own_folder(folder: object, agent: object, every: Iterable[Mapping[str, object]] = ()) -> bool:
     """Whether the folder is Claude Code's own folder for this agent, on a new branch made for it.
 
-    Named by the agent's ID: agent-<agent_id>, as Claude Code names it."""
-    return os.path.basename(os.path.normpath(str(folder))) == f"agent-{agent}"
+    The Agent tool's is named by the agent's ID, agent-<agent_id>. A workflow's (WORKFLOW_FOLDER) carries no agent's ID,
+    so it's the first agent's that started there, by every's lines: one that agent sends starts there after it."""
+    name = os.path.basename(os.path.normpath(str(folder)))
+    if not WORKFLOW_FOLDER.fullmatch(name):
+        return name == f"agent-{agent}"
+    first = next((m for m in every if m.get("event") == "start" and m.get("folder") == folder), None)
+    return first is None or first.get("agent") == agent
 
 
 def on_own(start: Mapping[str, object]) -> bool:
@@ -124,7 +131,7 @@ def started(e: Event, home: str) -> str | None:
     if not w or not _commits(w.folder):
         return None
     code, head = _git(str(folder), "rev-parse", "HEAD")  # the agent's own checkout's HEAD, never the repo folder's
-    own_folder = _own_folder(folder, agent)
+    own_folder = _own_folder(folder, agent, _every(home))
     # a given branch counts for the thread it's linked to, by the index's link (none: no thread's)
     given = None if own_folder else chat_marks.thread_of(listindex.thread_of_branch(w.project["key"], w.branch))
     _write(
@@ -179,7 +186,7 @@ def finished(e: Event, home: str) -> str | None:
         return None  # not sent from a thread, or the git standard is off there
     folder = str(start["folder"])
     # in a folder shared with its chat, uncommitted changes may be the chat's: never the agent's to commit
-    own_folder = _own_folder(folder, agent)
+    own_folder = on_own(start)
     code, dirty = _git(folder, "status", "--porcelain") if own_folder else (0, "")
     if code == 0 and dirty and not e.get("stop_hook_active") and _commits(str(start["root"])):
         return (

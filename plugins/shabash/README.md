@@ -40,4 +40,4 @@ Each answer ends with one line linking to Shabash.
 
 ## Licence
 
-Free to install and use. You can read the code, but not copy or reuse it: see [LICENSE](LICENSE), the [terms](https://shabash.tech/terms/) and the [privacy notice](https://shabash.tech/privacy/#free-plugins-for-claude-code). Made by Wonders AI, Inc. Not affiliated with Anthropic, OpenAI or Google.
+Open source under the MIT licence ([LICENSE](LICENSE)). The licence covers the code, not the Shabash name or logo. See also the [terms](https://shabash.tech/terms/) and the [privacy notice](https://shabash.tech/privacy/#free-plugins-for-claude-code). Made by Wonders AI, Inc. Not affiliated with Anthropic, OpenAI or Google.
