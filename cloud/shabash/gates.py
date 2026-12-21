@@ -2,8 +2,8 @@
 
 Shared by the dashboard (work.py marks PRs that touch them), the job brief
 (repo_profile.list_sensitive_paths), the PR receipt and the hooks (a migration's check after an edit, the PR
-size budget). It imports only flags.py, levers.py and reads.py from the engine, which the hooks carry beside
-it, so a hook can run it from ~/.shabash/hooks.
+size budget). It imports only flags.py, gitplace.py, levers.py, programpaths.py and programruns.py from the engine,
+which the hooks carry beside it, so a hook can run it from ~/.shabash/hooks.
 
 A team tunes them in the repo's .shabash/rules.json:
   {"protected_paths": {"services/ledger/*": "the ledger"},   more gates
@@ -18,7 +18,7 @@ from __future__ import annotations
 import fnmatch, json, os, re, subprocess
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
-import flags, levers, programpaths, programruns
+import flags, gitplace, levers, programpaths, programruns
 
 if TYPE_CHECKING:
     from typing import Callable, Iterable, Mapping
@@ -573,28 +573,32 @@ def diff_lines(root: str, against: str = "origin/HEAD", head: str | None = None,
     so every failure case answers as before: no merge base is still None, and a criss-cross history (several
     merge bases, which `--merge-base` refuses) still diffs against the one `git merge-base` picks. Each git run
     is recorded (reads.record_run: git in root, never its arguments).
+
+    The branches come from a command Shabash only reads, so git is told they're names: never an option
+    (--end-of-options: a base of `--output=<file>` would empty that file), never a folder of the same name (--).
     """
 
     try:
         tip = [head] if head else []
-        argv = [programpaths.require_program("git"), "-C", root, "diff", "--numstat", "--merge-base", against, *tip]
+        git = [programpaths.require_program("git"), "-C", root]
+        numstat = [*git, "diff", "--numstat", "-z"]
+        argv = [*numstat, "--merge-base", "--end-of-options", against, *tip, "--"]
         r = programruns.run_captured(argv, "git", timeout=8)
         if r.returncode == 0:
             out = r.stdout
         elif not fallback:
             return None  # lines_into tries the next base: one git process, never the pair below
         else:
-            argv = [programpaths.require_program("git"), "-C", root, "merge-base", head or "HEAD", against]
+            argv = [*git, "merge-base", "--end-of-options", head or "HEAD", against]
             base = programruns.run_captured(argv, "git", timeout=3).stdout.strip()
             if not base:
                 return None
-            argv = [programpaths.require_program("git"), "-C", root, "diff", "--numstat", base, *tip]
+            argv = [*numstat, "--end-of-options", base, *tip, "--"]
             out = programruns.run_captured(argv, "git", timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):  # no git, or too slow: size unknown
         return None
     n = 0
-    for line in out.splitlines():
-        a, d, f = (line.split("\t") + ["", "", ""])[:3]
+    for a, d, f in gitplace.split_numstat(out):
         if a.isdigit() and d.isdigit() and not is_size_exempt(f):
             n += int(a) + int(d)
     return n
@@ -623,7 +627,9 @@ def count_inflating_commits(root: str, base: str, head: str | None, default: str
     """
 
     def count(*refs: str) -> int | None:
-        r = programpaths.ask_git(root, "rev-list", "--count", *refs, why="git", timeout=3)  # None: no git, or too slow
+        r = programpaths.ask_git(
+            root, "rev-list", "--count", *refs, "--", why="git", timeout=3
+        )  # None: no git, or too slow
         return int(r.stdout.strip()) if r is not None and r.returncode == 0 and r.stdout.strip().isdigit() else None
 
     for b in ("origin/" + base, *([base] if local else [])):

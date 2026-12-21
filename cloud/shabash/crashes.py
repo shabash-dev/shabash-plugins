@@ -184,9 +184,9 @@ def write_crash(c: Crash) -> bool:
     except OSError:
         base.log_failure("crashes.inbox_size")  # anything else is a failure, said; the same fallback follows
     line = json.dumps({"at": now_utc(), **c}, separators=(",", ":")) + "\n"
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, line.encode())  # one write, so two hooks failing at once don't interleave their lines
+        base.write_end(fd, p, line.encode())  # one write, so two hooks failing at once don't interleave their lines
     finally:
         os.close(fd)
     for fn in _WRITTEN:

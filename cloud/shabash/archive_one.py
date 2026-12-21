@@ -52,7 +52,15 @@ def main(src: str) -> None:
     with open(index + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         size = chats.getsize(src)  # the size the index keeps is the size copied, should the chat grow meanwhile
-        with chats.open_bytes(src) as fi, gzip.open(dst + ".tmp", "wb", compresslevel=6) as fo:
+        with (
+            chats.open_bytes(src) as fi,
+            own.through_temp(
+                dst,
+                0o600,
+                exact_mode=True,  # as private as Claude Code's own transcript
+            ) as out,
+            gzip.open(out, "wb", compresslevel=6) as fo,
+        ):
             left = size
             while left > 0:
                 chunk = fi.read(min(1 << 20, left))
@@ -61,18 +69,12 @@ def main(src: str) -> None:
                 fo.write(chunk)
                 left -= len(chunk)
         size -= left
-        os.chmod(dst + ".tmp", 0o600)  # as private as Claude Code's own transcript
-        os.replace(dst + ".tmp", dst)
         data = {}
         if own.is_path_there(index):
             with own.open_text(index) as fh:
                 data = json.load(fh)
         data[sid] = {"project_dir": project_dir, "size": size, "archived": own.read_file_size(dst)}
-        with own.open_text_to_write(
-            index + ".tmp", "w"
-        ) as out:  # closed, so its bytes are written, before it's renamed
-            json.dump(data, out)
-        os.replace(index + ".tmp", index)
+        own.write_json(index, data)
 
 
 def program_main() -> None:

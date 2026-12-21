@@ -10,13 +10,43 @@ Part of the session-event hook (session_event.py).
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, base, flags, kinds, own, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, base, flags, kinds, levers, own, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
+    from kinds import LoggedEvent
     from session_types import Event
+
+
+def _newest_entries(transcript: str, why: str) -> Iterator[dict[str, object]]:
+    """Give the records at the end of a transcript, newest first, or none when there is no transcript.
+
+    They're the ones in its last 60 KB.
+    """
+    chats = reads.at(os.path.dirname(transcript), why)  # the chat, named on its folder's line
+    try:
+        with chats.open_bytes(transcript) as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 60000))
+            tail = fh.read().decode("utf-8", "ignore").splitlines()
+    except (OSError, TypeError):  # no transcript there: no message to read
+        return
+    for line in reversed(tail):
+        try:
+            d = base.ensure_object(json.loads(line))
+        except ValueError:
+            continue  # a line cut by the 60 KB window, or half-written: skip it
+        if d:
+            yield d
+
+
+def _texts(d: Mapping[str, object]) -> Iterator[str]:
+    """Give the text of each text block in a transcript's message, the last block first."""
+    for block in reversed(base.ensure_list(base.find_value_at(d, "message", "content"))):
+        if isinstance(block, dict) and block.get("type") == "text":
+            yield str(block.get("text") or "")
 
 
 def last_said(transcript: str, why: str) -> str | None:
@@ -25,26 +55,13 @@ def last_said(transcript: str, why: str) -> str | None:
     It reads a Claude Code transcript or a Cursor one ({"role": "assistant", "message": {"content": [...]}}),
     with Cursor's [REDACTED] reasoning stand-ins taken out.
     """
-    chats = reads.at(os.path.dirname(transcript), why)  # the chat, named on its folder's line
-    try:
-        with chats.open_bytes(transcript) as fh:
-            fh.seek(0, 2)
-            fh.seek(max(0, fh.tell() - 60000))
-            tail = fh.read().decode("utf-8", "ignore").splitlines()
-    except (OSError, TypeError):  # no transcript there: no last message to read
-        return None
-    for line in reversed(tail):
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue  # a line cut by the 60 KB window, or half-written: skip it
-        if not isinstance(d, dict) or (d.get("type") or d.get("role")) != "assistant":
+    for d in _newest_entries(transcript, why):
+        if (d.get("type") or d.get("role")) != "assistant":
             continue
-        for block in reversed((d.get("message") or {}).get("content") or []):
-            if isinstance(block, dict) and block.get("type") == "text":
-                t = re.sub(r"(?:(?<!\s)|(?!\s))\s*\[REDACTED\]\s*", " ", block.get("text") or "").strip()
-                if t:
-                    return t
+        for text in _texts(d):
+            t = re.sub(r"(?:(?<!\s)|(?!\s))\s*\[REDACTED\]\s*", " ", text).strip()
+            if t:
+                return t
         if d.get("type") == "assistant":
             return None  # Claude's last message had no words; Cursor's may be a tool step
     return None
@@ -57,27 +74,10 @@ NEEDS = re.compile(r"^[ \t>*_-]*NEEDS YOU:[*_]*[ \t]*(\S.*)$", re.M)
 
 def needs_line(transcript: str, why: str) -> str | None:
     """The last assistant message's 'NEEDS YOU: …' line, if the turn ended with one."""
-    chats = reads.at(os.path.dirname(transcript), why)  # the chat, named on its folder's line
-    try:
-        with chats.open_bytes(transcript) as fh:
-            fh.seek(0, 2)
-            fh.seek(max(0, fh.tell() - 60000))
-            tail = fh.read().decode("utf-8", "ignore").splitlines()
-    except OSError:  # no transcript there: nothing asked
-        return None
-    for line in reversed(tail):
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue  # a line cut by the 60 KB window, or half-written: skip it
-        if d.get("type") != "assistant":
-            continue
-        for block in reversed((d.get("message") or {}).get("content") or []):
-            if isinstance(block, dict) and block.get("type") == "text":
-                m = NEEDS.search(block.get("text") or "")
-                return m.group(1).strip()[:240] if m else None
-        return None
-    return None
+    last = next((d for d in _newest_entries(transcript, why) if d.get("type") == "assistant"), None)
+    text = next(_texts(last), None) if last else None
+    m = NEEDS.search(text) if text else None
+    return m.group(1).strip()[: levers.TURN_NEEDS_CHARS] if m else None
 
 
 def process() -> tuple[str | None, int | None]:
@@ -276,11 +276,12 @@ def _turn_end(e: Event) -> dict[str, str]:
     last = last_message(e)
     m = NEEDS.search(last) if isinstance(last, str) else None
     chat = None if isinstance(last, str) else _chat_file(e)
-    need = m.group(1).strip()[:240] if m else needs_line(*chat) if chat else None
+    need = m.group(1).strip()[: levers.TURN_NEEDS_CHARS] if m else needs_line(*chat) if chat else None
     if need:
         return {"needs": need}
     if isinstance(last, str) and last.strip():  # no question, but a turn that ended: what Claude said last
-        return {"said": re.sub(r"\s+", " ", last.strip().splitlines()[-1] if last.strip().splitlines() else last)[:160]}
+        line = last.strip().splitlines()[-1] if last.strip().splitlines() else last
+        return {"said": re.sub(r"\s+", " ", line)[: levers.TURN_SAID_CHARS]}
     return {}
 
 
@@ -434,3 +435,36 @@ def alive(pid: int, mine: bool = False) -> bool:
     except PermissionError:  # running, as another user
         return not mine
     return True
+
+
+def newest_first(home: str, event: LoggedEvent) -> Iterator[tuple[float, dict[str, object]]]:
+    """Give each line of one kind in the events log with when it was written, the newest first.
+
+    From the log's last 300 KB, in seconds since 1970.
+    """
+    import datetime
+
+    try:
+        with own.open_bytes(os.path.join(home, "events.jsonl")) as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 300_000))
+            lines = fh.read().splitlines()
+    except OSError:  # no events yet: nothing on record
+        return
+    for line in reversed(lines):  # they're in the order written
+        e = _parsed(line) if f'"{event}"'.encode() in line else None
+        at = e.get("at") if e and kinds.logged_event(e) == event else None
+        if not e or not isinstance(at, str):
+            continue
+        try:
+            when = datetime.datetime.fromisoformat(at).timestamp()
+        except ValueError:  # not a time Shabash wrote: the line before says it
+            continue
+        yield when, e
+
+
+def is_any_in(folders: object, root: str) -> bool:
+    """Whether any of these folders is the repo's folder or inside it."""
+    top = os.path.realpath(root)
+    real = [os.path.realpath(f) for f in base.ensure_list(folders) if isinstance(f, str)]
+    return any(f == top or f.startswith(top + os.sep) for f in real)

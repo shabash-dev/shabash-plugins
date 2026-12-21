@@ -60,6 +60,7 @@ if TYPE_CHECKING:
 # every started process Shabash waits on now (waited, run_grouped), so the engine's end stops them all (stop_waited)
 _WAITED: set[subprocess.Popen[str] | subprocess.Popen[bytes]] = set()
 _WAITED_LOCK = _thread.allocate_lock()  # _thread: a builtin module, so a hook's start imports nothing more
+_ENDING = False  # stop_waited has run: a process started from then on is stopped as it's listed
 
 
 def _waiting(p: subprocess.Popen[str] | subprocess.Popen[bytes], on: bool) -> None:
@@ -68,6 +69,14 @@ def _waiting(p: subprocess.Popen[str] | subprocess.Popen[bytes], on: bool) -> No
             _WAITED.add(p)
         else:
             _WAITED.discard(p)
+        late = on and _ENDING
+    if late:
+        kill_process_group(p)
+
+
+def is_ending() -> bool:
+    """Whether this process is ending, so work that would start another program stops instead."""
+    return _ENDING
 
 
 def stop_waited() -> None:
@@ -75,9 +84,12 @@ def stop_waited() -> None:
 
     Each goes with what it started in a session of its own (kill_process_group). For the engine's end
     (server.end_on_term), so a background run or an AI call never outlives the app; each waiter then ends as a killed
-    process makes it end.
+    process makes it end. One that starts after this, by a thread still running while the engine writes what it kept
+    for its end, is killed as it's listed.
     """
+    global _ENDING
     with _WAITED_LOCK:
+        _ENDING = True
         live = list(_WAITED)
     for p in live:
         kill_process_group(p)

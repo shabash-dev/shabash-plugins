@@ -26,13 +26,13 @@ YEAR = re.compile(r"(19|20)\d\d")
 
 _TRACKER_KEY = r"[A-Za-z][A-Za-z0-9]{0,9}-[0-9]{1,7}"  # SHA-31
 _GITHUB_KEY = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}#[0-9]{1,7}"  # owner/repo#12
+# either kind, a GitHub issue's first: acme-2/app#12 starts as a tracker's key does (acme-2)
+_EITHER_KEY = f"(?:{_GITHUB_KEY}|{_TRACKER_KEY})"
 # an open issue's key, a tracker's or a GitHub issue's, matched whole against the keys Shabash read (openissues)
-ANY_ISSUE_KEY = re.compile(f"{_TRACKER_KEY}|{_GITHUB_KEY}")
+ANY_ISSUE_KEY = re.compile(_EITHER_KEY)
 # the lines Shabash's note has the agent write in a PR's description, "Fixes SHA-31 · Part of SHA-33": ANY_ISSUE_KEY,
 # then more after ", "
-FIXES_OR_PART_OF = re.compile(
-    rf"\b(?:Fixes|Part of) ((?:{_TRACKER_KEY}|{_GITHUB_KEY})(?:, (?:{_TRACKER_KEY}|{_GITHUB_KEY}))*)"
-)
+FIXES_OR_PART_OF = re.compile(rf"\b(?:Fixes|Part of) ({_EITHER_KEY}(?:, {_EITHER_KEY})*)")
 
 # a Linear issue id inside a lowercased branch name (hello/sha-3-import-your-data), for linear.match_issues
 LINEAR_ID_IN_BRANCH = re.compile(r"([a-z][a-z0-9]{1,6}-\d{1,6})")

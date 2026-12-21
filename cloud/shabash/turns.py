@@ -59,9 +59,11 @@ def note_said(e: Event, kind: str, home: str, sid: str) -> None:
 
     # unkept: the app goes by the last one kept, or by the chat's latest prompt
     with agentio.traced("session_event said at"):
-        os.makedirs(home, exist_ok=True)
-        # one lock for the whole change, else a "due" another hook writes between the read and the write is lost
-        with own.held(os.path.join(home, SAID + ".lock"), levers.THREAD_LOG_WAIT_SECONDS):
+        os.makedirs(os.path.join(home, SAID), exist_ok=True)
+        # one lock for the whole change, else a "due" another hook writes between the read and the write is lost. The
+        # session's own: a long turn's transcript is read under it, and no other session's hooks wait on that. Hidden,
+        # so the app doesn't read it as a session's record
+        with own.held(os.path.join(home, SAID, f".{sid}.lock"), levers.THREAD_LOG_WAIT_SECONDS):
             _keep_last(e, kind, home, sid)
 
 
@@ -126,8 +128,7 @@ def send_started(e: Event, home: str, sid: str) -> None:
         return
     try:
         os.makedirs(os.path.dirname(sent_turn_path(home, sid)), exist_ok=True)
-        with open(sent_turn_path(home, sid), "w") as fh:
-            fh.write(f"{person_said(e, home, sid)}\t{own_transcript(e) or ''}")
+        own.write_text(sent_turn_path(home, sid), f"{person_said(e, home, sid)}\t{own_transcript(e) or ''}")
     except OSError:  # unkept: work filed in that turn starts as the person's would (status_note.parked)
         agentio.trace("session_event sent turn")
 
@@ -514,8 +515,8 @@ def note_turn(e: Event, kind: str, home: str, sid: str) -> None:
             os.remove(turn_path(home, sid))
             return
         os.makedirs(os.path.dirname(turn_path(home, sid)), exist_ok=True)
-        with open(turn_path(home, sid), "a") as fh:
-            fh.write("\t".join(os.path.realpath(p) for p in agentio.written(e)) + "\n")
+        line = "\t".join(os.path.realpath(p) for p in agentio.written(e)) + "\n"
+        base.append_log_bytes(turn_path(home, sid), line.encode())
     except FileNotFoundError:
         pass  # a prompt with no tool call before it: nothing to start again
     except OSError:
@@ -603,17 +604,6 @@ def typed_path(home: str, sid: str) -> str:
     return turn_path(home, sid) + ".typed"
 
 
-def write_own(p: str, text: str) -> None:
-    """Write text to a file in one move, readable only by the person.
-
-    A Stop never reads half of it, and it can hold the person's words.
-    """
-    fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(text)
-    os.replace(p + ".tmp", p)
-
-
 def _note_prompt(e: Event, home: str, sid: str) -> None:
     """Keep when a Codex or Cursor prompt came, and its words where nothing else will have them.
 
@@ -627,7 +617,7 @@ def _note_prompt(e: Event, home: str, sid: str) -> None:
     p = prompt_path(home, sid)
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        write_own(p, f"{at}\n{said}" if said else at)
+        own.write_text(p, f"{at}\n{said}" if said else at)
     except OSError:
         agentio.trace("session_event prompt")  # unwritten: the ask check keeps the message before
 
@@ -665,9 +655,7 @@ def _keep_typed(home: str, sid: str) -> None:
             at, _, said = fh.read().partition("\n")
         if not said:
             return  # a prompt with no words, or one noted before its words were kept
-        fd = os.open(typed_path(home, sid), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a") as fh:
-            fh.write(json.dumps({"at": at, "text": said}) + "\n")
+        base.append_lines(typed_path(home, sid), [{"at": at, "text": said}])
     except OSError:
         agentio.trace("session_event typed")  # unkept: the ask check names no file for this message
 
@@ -679,8 +667,7 @@ def typed(home: str, sid: str) -> list[tuple[str, str]]:
     was kept, whose check falls back to the time the turn's record keeps.
     """
     try:
-        with own.open_text(typed_path(home, sid)) as fh:
-            lines = fh.read().splitlines()
+        lines = own.read_lines(typed_path(home, sid))
     except OSError:
         return []
     out: list[tuple[str, str]] = []
@@ -712,8 +699,7 @@ def turn_of(e: Event, home: str, sid: str) -> TurnFacts:
             _TURN[key] = turn_facts(t)
         return _TURN[key]
     try:
-        with own.open_text(turn_path(home, sid)) as fh:
-            lines = fh.read().splitlines()
+        lines = own.read_lines(turn_path(home, sid))
     except OSError:
         lines = []  # no tool call since the person's message
     edited = {p for x in lines for p in x.split("\t") if p}

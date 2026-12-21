@@ -12,7 +12,7 @@ history is off in Settings."""
 
 from __future__ import annotations
 
-import json, os, re, sys
+import json, os, sys
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,10 +34,12 @@ def main() -> None:
     given = agentio.tool_input(event).get("command")
     cmd = given if isinstance(given, str) else ""
     # a PR opened (gh or the GitHub MCP tool), or new commits pushed to one: the receipt must vouch for the latest code
-    opened = re.search(r"\bgh\s+pr\s+create\b", cmd) or str(event.get("tool_name") or "").startswith(
-        "mcp__github__create_pull_request"
-    )
-    if not (opened or re.search(r"\bgit\s+push\b", cmd)):
+    opened = str(event.get("tool_name") or "").startswith("mcp__github__create_pull_request")
+    if not (opened or "push" in cmd or "create" in cmd):
+        return  # most steps: the readers of a command's words aren't loaded for them
+    here = event.get("cwd") or os.getcwd()
+    folders = [here] if opened else _command_folders(cmd, here)
+    if not folders:
         return
 
     # the receipt is written with the person's own gh, only once they said yes to GitHub in Setup (no config, or one
@@ -45,41 +47,43 @@ def main() -> None:
     consent = (flags.read_settings() or {}).get("consent")
     if not (isinstance(consent, dict) and consent.get("github") is True):
         return
-    cwd = _command_folder(cmd, event.get("cwd") or os.getcwd())
-    top = _team_repo(cwd) if cwd else None
-    if not top:
-        return
-    bg = agentio.background()
-    run = _receipt_program()
+    tops = dict.fromkeys(top for f in folders if (cwd := _ticked_folder(f, here)) and (top := _team_repo(cwd)))
+    run = _receipt_program() if tops else None
     if not run:
         return
-    # the receipt's run, recorded by its own name in the repo; started as Shabash's own program, which records what it
-    # reads itself
-    reads.record_run(run, "pr-receipt", top)
+    bg = agentio.background()
     chat = flags.own_transcript(event.get("transcript_path"))
-    own.start_detached_process(bg + run + ["--repo", top, "--pr"] + (["--chat", chat] if chat else []))
+    for top in tops:
+        # the receipt's run, recorded by its own name in the repo; started as Shabash's own program, which records what
+        # it reads itself
+        reads.record_run(run, "pr-receipt", top)
+        own.start_detached_process(bg + run + ["--repo", top, "--pr"] + (["--chat", chat] if chat else []))
 
 
-def _command_folder(cmd: str, cwd: str) -> str | None:
-    """Find the ticked folder the command ran in, or None where the person didn't tick it in Setup.
+def _command_folders(cmd: str, cwd: str) -> list[str]:
+    """List the folder of each push and each new PR in a command, or none when it runs neither.
 
-    `cd other && gh pr create` or `git -C other push`: the repo is where the command ran, not the session's folder."""
+    `cd other && gh pr create` or `git -C other push`: the repo is where the command ran, not the session's folder. One
+    in a folder only the shell knew (`cd "$W"`) ran in the session's own, as far as the command's words say."""
+    import gitcmd, tool_call
+
+    ran = tool_call.shell(cmd)
+    sent = [*gitcmd.PUSH_CMD.finditer(ran), *tool_call.PR_CMD.finditer(ran)]
+    return [tool_call.ran_in(ran, m, cwd) or cwd for m in sent]
+
+
+def _ticked_folder(there: str, cwd: str) -> str | None:
+    """Return the folder a push ran in, or None where the person didn't choose it in Setup.
+
+    Nothing in one they didn't choose is read.
+    A folder that isn't there (a relative one, once the step's `cd` has moved the session into it) is the session's own.
+    An unticked one isn't even looked for by name."""
     import flags
 
-    m = re.search(r"(?:^|&&|;)\s*cd\s+(\"[^\"]+\"|'[^']+'|\S+)\s*(?:&&|;)", cmd) or re.search(
-        r"\bgit\s+-C\s+(\"[^\"]+\"|'[^']+'|\S+)", cmd
-    )
-    if m:
-        there = os.path.join(cwd, os.path.expanduser(m.group(1).strip("\"'")))
-        # a shell variable read literally (`cd $W`) or a worktree path joined to itself names no folder here: the
-        # session's own folder is the best guess left, as with no `cd` at all
-        if not flags.is_folder_ticked(there, "pr-receipt"):
-            return None  # a repo the person didn't tick in Setup: not even looked for by name
-        if reads.is_folder(there, "pr-receipt"):
-            cwd = there
-    if not flags.is_folder_ticked(cwd, "pr-receipt"):
-        return None  # a repo the person didn't tick in Setup: nothing in it is read
-    return cwd
+    if not flags.is_folder_ticked(there, "pr-receipt"):
+        return None
+    folder = there if reads.is_folder(there, "pr-receipt") else cwd
+    return folder if flags.is_folder_ticked(folder, "pr-receipt") else None
 
 
 def _team_repo(cwd: str) -> str | None:

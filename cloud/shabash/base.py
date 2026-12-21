@@ -92,6 +92,14 @@ HOOK_LOG = ErrorLog("hook-errors.log", "hook-errors.log.old", 500_000, "hook")
 ERROR_LOGS = (ENGINE_LOG, HOOK_LOG)
 
 
+def is_under(path: str, top: str) -> bool:
+    """Whether a path is a folder or inside it, as the two are spelled: nothing on disk is looked up.
+
+    Give it real paths where a link must not lead outside. flags.is_within also takes two spellings of one folder.
+    """
+    return path == top or path.startswith(top.rstrip(os.sep) + os.sep)
+
+
 def data_home(compiled: bool = COMPILED) -> str:
     """Return the path of Shabash's data folder, as the environment names it right now.
 
@@ -149,14 +157,13 @@ def format_local_time(t: float | None = None) -> str:
 
 
 def append_error(folder: str, where: str, log: ErrorLog = ENGINE_LOG, words: bool = True) -> None:
-    """Append the exception being handled to a log in a folder, and roll the log over when it's too big.
+    """Append the exception being handled to a log in a folder, as one entry.
 
-    The log is errors.log, else the hooks' hook-errors.log. The entry is headed by the time and where it happened,
-    and the log becomes its old file once it's past its cap. This is the one writer of both logs, so every line
-    has one format (failures.log_error, server.py, reads, agentio.trace). A failure that raised nothing (a hook's
-    step GitHub didn't answer in time) is written with Python's "NoneType: None" for its traceback. words False:
-    the error's own words (a path, a command) are left out, and only its type and Shabash's lines stay. Raises
-    OSError when it can't be written: the caller says what that means.
+    The log is errors.log, else the hooks' hook-errors.log (failures.log_error, server.py, reads, agentio.trace). A
+    failure that raised nothing (a hook's step GitHub didn't answer in time) is written with Python's
+    "NoneType: None" for its traceback. words False: the error's own words (a path, a command) are left out, and
+    only its type and Shabash's lines stay. Raises OSError when it can't be written: the caller says what that
+    means.
     """
     import traceback  # lazy: start-up
 
@@ -165,6 +172,17 @@ def append_error(folder: str, where: str, log: ErrorLog = ENGINE_LOG, words: boo
     else:
         kind, _, tb = sys.exc_info()
         said = "".join(traceback.format_tb(tb)) + (kind.__name__ if kind else "NoneType") + "\n"
+    append_entry(folder, where, said, log)
+
+
+def append_entry(folder: str, where: str, said: str, log: ErrorLog) -> None:
+    """Append one entry to a log in a folder, and roll the log over when it's too big.
+
+    The entry is headed by the time and where it happened, then said, which ends in a line break. The log becomes
+    its old file once it's past its cap. This is the one writer of both logs, so every entry has one format: an
+    exception (append_error), or a program a hook left running that failed (detached.run_program). Raises OSError
+    when it can't be written: the caller says what that means.
+    """
     p = os.path.join(folder, log.name)
     with open(p, "a") as fh:
         fh.write(f"--- {format_local_time()} {where}\n{said}")
@@ -438,14 +456,14 @@ def append_log_bytes(path: str, text: bytes, seen: bool = False) -> bytes:
     while True:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
         try:
-            held = _held(path, fd, _write_end(fd, path, text), seen)
+            held = _held(path, fd, write_end(fd, path, text), seen)
         finally:
             os.close(fd)
         if held is not None:
             return held
 
 
-def _write_end(fd: int, path: str, text: bytes) -> int:
+def write_end(fd: int, path: str, text: bytes) -> int:
     """Write lines at the end of an open log in one write, and return where they end.
 
     fd is the open file and path its name. A line cut short before it (by a full disk) leaves text a line of its
@@ -525,7 +543,7 @@ def trim_log(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: 
                 if not os.path.samestat(os.fstat(fd), os.stat(path)):
                     raise InterruptedError(f"{path} was replaced as its cut began")  # by such a build's compaction
                 with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
-                    raw = os.pread(fd, _write_end(fd, path, CUT_MARK), 0)
+                    raw = os.pread(fd, write_end(fd, path, CUT_MARK), 0)
                     out.write(rewrite(b"".join(log_lines(raw))))
                     out.flush()
                     os.fsync(out.fileno())  # its bytes on disk before its name is the log's
@@ -699,15 +717,61 @@ def make_thread_key(s: str | None) -> str:
 
     It's lower case, every run of other characters one hyphen ("Pitch deck v2" -> "pitch-deck-v2"). Marks, the
     sorter (digest) and build.py match tasks by it, so all must make it the same way.
+
+    A name with nothing a key can hold (a repo folder named in Japanese) gives a short hash of the name, since a
+    project's task IDs start with its key and two such names are two keys. Only no name at all gives "". A name that
+    keeps some of its characters keeps the key it always had, since saved IDs start with it: "app-" and a word in
+    Japanese is "app", whatever the word (make_name_key tells those apart).
     """
 
-    return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")
+    key = re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")
+    return key or (hash_name(s) if s else "")
+
+
+def split_words(text: str) -> list[str]:
+    """List a text's words in lower case, in any script.
+
+    A word is a run of letters and digits, its accents and vowel signs kept.
+    """
+    text = text.lower()
+    if text.isascii():
+        return re.findall(r"[a-z0-9]+", text)
+    import unicodedata  # lazy: start-up
+
+    text = unicodedata.normalize("NFC", text)  # a Mac's file names write é as two characters
+    return "".join(c if c.isalnum() or unicodedata.category(c)[0] == "M" else " " for c in text).split()
+
+
+def make_name_key(name: str) -> str:
+    """Turn a name into a key of its own.
+
+    It's the name's slug, with a short hash when the slug can't hold every letter of it.
+
+    A name in plain letters keeps its slug alone ("Unit tests" -> "unit-tests"). One in another script, or with no
+    letter at all, would otherwise share its slug, often an empty one, with other names.
+    """
+    words = " ".join(split_words(name))
+    slug = make_thread_key(words)
+    if slug and words.isascii():
+        return slug
+    return "-".join(x for x in (slug, hash_name(words or name.strip())) if x)
+
+
+def hash_name(name: str) -> str:
+    """Return a name's short hash: what tells its key from another's when their slugs are the same.
+
+    It's the same in any case, and however macOS spells the name's characters.
+    """
+    import hashlib, unicodedata  # lazy: start-up
+
+    whole = unicodedata.normalize("NFC", name.lower())
+    return hashlib.sha256(whole.encode("utf-8", "surrogateescape")).hexdigest()[:8]
 
 
 def std_check_id(check: Mapping[str, object]) -> str:
     """Return the ID the app stores a team standard's check under.
 
-    It's "std:" and the check's own id, or its name as a slug when the team's hand-written .shabash/checks.json
+    It's "std:" and the check's own id, or its name's key (make_name_key) when the team's hand-written .shabash/checks.json
     gave it none (build.py, srv_checks.py and receipt.py read it alike).
     """
     own = check.get("id")
@@ -716,7 +780,7 @@ def std_check_id(check: Mapping[str, object]) -> str:
     name = check.get("name") or ""
     if not isinstance(name, str):  # a name that isn't text raises, as it did: its readers keep only checks with one
         raise TypeError(f"a check's name isn't text: {name!r}")
-    return "std:" + make_thread_key(name)
+    return "std:" + make_name_key(name)
 
 
 def team_check_id(check: Mapping[str, object]) -> str:

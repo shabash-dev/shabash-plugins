@@ -319,7 +319,7 @@ def git_facts(git: str, cwd: str, default: str | None, github: str | None = None
         fetch = [x.split() for x in remotes.splitlines() if x.endswith("(fetch)")]
         slugs = [(x[0], ghrepo.parse_github(x[1])) for x in fetch if len(x) == 3]
         out["remotes"], out["github"] = [(n, slug) for n, slug in slugs if slug], github
-    branch = _git(git, cwd, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = (_git(git, cwd, "rev-parse", "--symbolic-full-name", "HEAD") or "").removeprefix("refs/heads/")
     if branch:
         out["branch"] = branch
     if default:

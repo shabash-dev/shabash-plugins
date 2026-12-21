@@ -58,8 +58,7 @@ def clean_up_due(e: Event, home: str, sid: str, task: str) -> list[tuple[str, st
     if not new:
         return None
     os.makedirs(os.path.dirname(cleanup_path(home, sid)), exist_ok=True)
-    with open(cleanup_path(home, sid), "w") as fh:
-        fh.write("\n".join([task, *named, *(i for i, _ in new)]))
+    own.write_text(cleanup_path(home, sid), "\n".join([task, *named, *(i for i, _ in new)]))
     return new
 
 
@@ -170,9 +169,7 @@ def note_resumed(e: Event, home: str, sid: str) -> None:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     p = _resumed_path(home, sid)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with own.open_text_to_write(p + ".tmp", "w") as fh:
-        fh.write(now)
-    os.replace(p + ".tmp", p)
+    own.write_text(p, now)
 
 
 def note_jobs(e: Event, home: str, sid: str | None, rec: dict[str, object]) -> None:

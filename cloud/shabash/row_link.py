@@ -182,9 +182,9 @@ def git_said(cwd: str | None, w: ChatPlace | None) -> str:
             return None
         return str(r.stdout)
 
-    counts = (
-        (g("rev-list", "--left-right", "--count", f"{ref}...HEAD") or "").split() if default and not on_main else []
-    )
+    # a repo can carry a default branch named "--output=<file>": never read as an option
+    asked = ("rev-list", "--left-right", "--count", "--end-of-options", f"{ref}...HEAD")
+    counts = (g(*asked) or "").split() if default and not on_main else []
     status = g("status", "--porcelain")
     dirty = len([l for l in (status or "").splitlines() if l.strip()])
     said = str(branch) + (f" ↑{counts[1]} ↓{counts[0]} {default}" if len(counts) == 2 else "")

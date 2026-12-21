@@ -315,7 +315,12 @@ def review_start(lines: list[str], follow: int, steps: list[str]) -> tuple[int, 
 # …", "On <day> <month>: …" (D50: waits get a date). Any other wording ("a week of use") names no day, and nothing is read
 # from it
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-_MON = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+# a month's short or whole name, never a word that only starts like one ("Decision", "Marker")
+_MON = (
+    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?"
+    r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+)
+LEAP_DAY_WITHIN = 10  # calendar years in a row that always hold a leap day still to come
 DATED = re.compile(
     r"^(?:(?:around|on|after|from|not before|not until|until|by)\s+)?"
     rf"(?:(\d{{4}})-(\d{{2}})-(\d{{2}})|{_MON}\s+(\d{{1,2}})(?:st|nd|rd|th)?|(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MON})"
@@ -329,28 +334,36 @@ DATED = re.compile(
 AFTER = re.compile(r"(?:(?<!\s)|(?!\s))\s*\(?\bafter:?\s+(\d{4}-\d{2}-\d{2})\)?\s*$", re.I)
 
 
+def _real_day(year: int, month: int, day: int) -> datetime.date | None:
+    """Return the date of a year, month and day, or None when there's no such day.
+
+    There's none for the 31st of a 30-day month."""
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
 def waits_until(text: object, today: datetime.date) -> str | None:
     """Return the day a step waits for, when it says one that hasn't come yet; else None.
 
     The day is YYYY-MM-DD, from a date the step starts with (DATED) or a trailing "(after: YYYY-MM-DD)" (AFTER). A
-    day with no year is the next one on or after today, or one less than a month gone: a wait just past is due, not
-    next year's. A date that can't be is None."""
+    day with no year is the first one from a month ago on: a wait just past is due, not next year's, over New Year
+    too. A date that can't be is None."""
     said = str(text or "").strip()
     m = DATED.match(said)
-    if not m:
-        end = AFTER.search(said)
-        return end.group(1) if end and end.group(1) > today.isoformat() else None
-    iso_y, iso_m, iso_d, mon_a, day_a, day_b, mon_b, year = m.groups()
-    try:
+    end = None if m else AFTER.search(said)
+    if end:
+        day = _real_day(*map(int, end.group(1).split("-")))
+    elif m:
+        iso_y, iso_m, iso_d, mon_a, day_a, day_b, mon_b, year = m.groups()
         if iso_y:
-            day = datetime.date(int(iso_y), int(iso_m), int(iso_d))
+            day = _real_day(int(iso_y), int(iso_m), int(iso_d))
         else:
-            mon = MONTHS.index((mon_a or mon_b).lower()[:3]) + 1
-            d = int(day_a or day_b)
-            y = int(year) if year else today.year
-            day = datetime.date(y, mon, d)
-            if not year and (today - day).days > 31:
-                day = datetime.date(y + 1, mon, d)
-    except ValueError:  # no such day (a 31st of a 30-day month): not a date
+            mon, d = MONTHS.index((mon_a or mon_b).lower()[:3]) + 1, int(day_a or day_b)
+            since = today - datetime.timedelta(days=31)
+            tried = (_real_day(y, mon, d) for y in range(since.year, since.year + LEAP_DAY_WITHIN))
+            day = _real_day(int(year), mon, d) if year else next((x for x in tried if x and x >= since), None)
+    else:
         return None
-    return day.isoformat() if day > today else None
+    return day.isoformat() if day and day > today else None

@@ -203,9 +203,10 @@ def find_list_by_key(company: str, key: str | None) -> ListFile | None:
     return find_list(company, key=key)
 
 
-# each list as read_file last read it, by its folder and path: (every input of that read, _list_inputs; its answer), so
-# a build reads only the lists whose inputs changed, not every list of every company. One answer a list, never handed out itself: each caller gets its own copy
-_LISTS: dict[tuple[str, str], tuple[tuple[object, ...], ListFile]] = {}
+# each list as read_file last read it, by its folder and path: (the files that read took, _list_inputs; what its record
+# took from outside its log, threadrecord.Outside; its answer), so a build reads only the lists whose inputs changed,
+# not every list of every company. One answer a list, never handed out itself: each caller gets its own copy
+_LISTS: dict[tuple[str, str], tuple[tuple[object, ...], threadrecord.Outside, ListFile]] = {}
 _LISTS_MAX = 20_000  # lists kept, as _DOCS
 
 
@@ -218,11 +219,12 @@ def _ident(p: str) -> tuple[int, ...] | None:
 
 
 def _list_inputs(p: str) -> tuple[object, ...]:
-    """Return everything a list's read depends on, so a kept read is used only while none of it changed.
+    """Return every file of its own a list's read depends on.
 
-    The list's identity, its spec and plan by identity (with_doc_tests), the Plan checks switch, and its thread's log
+    A kept read is used only while none of them changed.     The list's identity, its spec and plan by identity (with_doc_tests), the Plan checks switch, and its thread's log
     by identity, since a recorded thread's list is read from it; the log's part is None for a list that isn't one
-    thread's own or has no log."""
+    thread's own or has no log. What a record takes from outside its log, such as its PR's jobs in CI, is
+    threadrecord.Outside's to say."""
 
     log = threadlog.build_log_path(listindex.DATA, _own_thread(p))
     return (_ident(p), *doc_inputs(p), log and _ident(log))
@@ -267,29 +269,31 @@ def read_file(p: str) -> ListFile | None:
 
     None for a file that isn't a list inside the checklists folder. {path, title, text, items, done, total,
     follow_up, seeded, archived, merged_in?, mtime, kind, task}. A recorded thread's list is read from its record
-    (from_record), never from its words; any other from its text. Read again only when one of its inputs changed;
-    kept only when none changed while it was read, such as a hook writing the list or its log meanwhile, so a kept
-    answer is never older than its key. None also when the file can't be read. Each caller gets its own copy. Writes
+    (from_record), never from its words; any other from its text. Read again only when one of its inputs changed,
+    GitHub's last answer about its open PR included; kept only when none changed while it was read, such as a hook
+    writing the list or its log meanwhile, so a kept answer is never older than its key. None also when the file can't be read. Each caller gets its own copy. Writes
     no files; a log that can't be read is said in errors.log."""
     import copy  # lazy: start-up
 
     if not p.endswith(".md") or not belowfiles.names_below(listindex.ROOT, p):
         return None  # not a list inside the checklists folder: nothing at p is looked at, as read_below refuses it
     before, kept = _list_inputs(p), _LISTS.get((listindex.ROOT, p))
-    if kept is not None and kept[0] == before:
-        return copy.deepcopy(kept[1])
-    got = _read_file_now(p)
+    if kept is not None and kept[0] == before and kept[1].holds():
+        return copy.deepcopy(kept[2])
+    outside = threadrecord.Outside(listindex.DATA)
+    got = _read_file_now(p, outside)
     if got is not None and _list_inputs(p) == before:  # kept only when nothing it read changed meanwhile
         if len(_LISTS) >= _LISTS_MAX:
             _LISTS.clear()  # bounded: what's asked next is read again
-        _LISTS[(listindex.ROOT, p)] = (before, copy.deepcopy(got))
+        _LISTS[(listindex.ROOT, p)] = (before, outside, copy.deepcopy(got))
     return got
 
 
-def _read_file_now(p: str) -> ListFile | None:
+def _read_file_now(p: str, outside: threadrecord.Outside) -> ListFile | None:
     """Read the list at p now, from its record or its text; None when it can't be read.
 
-    What read_file keeps. A recorded thread's list is built from its log's record, any other from the file's text."""
+    What read_file keeps. A recorded thread's list is built from its log's record, any other from the file's text.
+    outside: what the record asks beyond its log, for read_file to keep with it."""
     try:
         text, st = belowfiles.read_below(listindex.ROOT, p)
     except OSError:  # gone, unreadable, or not a plain list file inside the folder: no list
@@ -299,7 +303,7 @@ def _read_file_now(p: str) -> ListFile | None:
     if threadlog.is_typed(
         events
     ):  # a recorded (typed or moved) thread's list, from its record (threadrecord.fold_events)
-        return from_record(threadrecord.fold_events(events), p, text, st.st_mtime)
+        return from_record(threadrecord.fold_events(events, outside=outside), p, text, st.st_mtime)
     return _from_text(p, text, st, events)
 
 
@@ -329,7 +333,7 @@ def list_read(
         "dropped": dropped,
         "follow_up": follow,
         "seeded": seeded,
-        "archived": (os.sep + "done" + os.sep) in p,
+        "archived": listindex.is_put_away(p),
         "mtime": mtime,
         "kind": "code",  # every task is code: an older list's "kind: research" line is ignored
         "task": task,
@@ -456,6 +460,7 @@ def from_record(record: threadrecord.Record, p: str, text: str, mtime: float) ->
         review=[{"text": base.make_plain_line(x["text"]), "done": x["done"]} for x in record["review"]],
     )
     out["recorded"] = True
+    out["checks_over"] = [c["id"] for c in record["checks"] if c["state"] in ("passed", "closed")]
     if record["moved"] is not None:
         out["moved"] = True
     out["plan_boxes"] = threadview.plan_boxes(record)
@@ -565,7 +570,7 @@ def _from_text(p: str, text: str, st: os.stat_result, events: Iterable[threadlog
             i["until"] = day
     # a step taken off unticked holds the thread until it's settled on the list (taken_off); never on Shabash's own
     # draft, nobody's work yet, or a list put away in done/, as log_steps keeps neither
-    seeded, archived = SEEDED in text, (os.sep + "done" + os.sep) in p
+    seeded, archived = SEEDED in text, listindex.is_put_away(p)
     gone = [] if seeded or archived else taken_off(text, events)
     task = next((l[len("The task: ") :].strip() for l in text.splitlines() if l.startswith("The task: ")), None)
     out = list_read(p, text, st.st_mtime, title_of(text), items, gone, follow, seeded, task, repo_names(text))

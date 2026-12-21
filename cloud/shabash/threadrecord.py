@@ -32,6 +32,7 @@ import itertools, json, os, re, subprocess
 
 import base  # times read as epoch seconds
 
+import ghrepo  # a renamed repo's name now
 import kinds  # the closed sets a call's words come from
 import levers  # how many asks, and how long each
 import threadlog  # the log's lines, its typed kinds and what an ID is
@@ -47,10 +48,10 @@ if TYPE_CHECKING:
         StepPR,  # a thread's own PR that did an ask's work
     )
 
-    Files = Callable[[str], Optional[Mapping[str, str]]]  # a commit's changed files by its ID (commit_files)
+    Files = Callable[[str], Optional[Mapping[str, str]]]  # a commit's changed files by its ID (Outside.files)
     # an open PR's head, its jobs and their pages (cistate.pr_heads)
     Heads = Callable[[str], Optional[tuple[str, Mapping[str, str], Mapping[str, str]]]]
-    Ancestry = Callable[[str, str], Optional[bool]]  # whether a commit is in another, by their IDs (commit_ancestry)
+    Ancestry = Callable[[str, str], Optional[bool]]  # whether a commit is in another, by their IDs (Outside.ancestry)
 
     class Facts(TypedDict):
         """What checking a call needs and the task's record doesn't hold, each answered by the caller.
@@ -90,7 +91,6 @@ if TYPE_CHECKING:
         made: bool  # its work is on record: a commit or PR that counts for it, newer than that decision (_Lines.worked)
         changed: Optional[Changed]  # the last decision that names it and closes nothing: what it gives changed after
         # it was planned. None for none, and once it's done or closed
-        last_change: Optional[Changed]  # that decision whatever its state: what its plan part keeps once it's done
         needs_commit: bool  # in progress with all but its commit: started, planned, each check that holds it passed
         commits: list[str]  # this thread's commits that name it (`ask` or `touches`, or a decision names it with
         # this ask), in the order first stamped
@@ -308,7 +308,7 @@ def _in_order(ids: Iterable[str]) -> list[str]:
 class _Commits:
     """The commits a task's log names, each with the asks it counts for.
 
-    They're fold_events's, by the sha first stamped (threadlog.commit_of, the rule rebuild_thread keeps them by), and
+    They're fold_events's, by the sha first stamped (threadlog.commit_of), and
     each ask has the place in the log of the line that last changed it.
 
     A rebase's copy (copy_of) is a change to every ask its original names, and so is a commit that left for another
@@ -758,6 +758,7 @@ def fold_events(
     files: Optional[Files] = None,
     heads: Optional[Heads] = None,
     ancestry: Optional[Ancestry] = None,
+    outside: Optional[Outside] = None,
 ) -> Record:
     """Return a thread's Record from its log's lines, read in one pass in the order given.
 
@@ -774,17 +775,16 @@ def fold_events(
 
     files: each commit's changed files by its ID, for a check whose run names a file (run_file): one the thread's own
     commits deleted last is failed, as it can no longer run; one they changed is marked changed. By default read from
-    git in the ticked repos of the projects its commit lines name (commit_files), so every caller's record says the
+    git in the ticked repos of the projects its commit lines name (Outside.files), so every caller's record says the
     same; a test gives its own. heads: an open PR's head and its jobs, by the PR's address, for a CI check (_by_ci); by
     default GitHub's last answers as the app keeps them (cistate.pr_heads), the same way. ancestry: whether one commit
-    is in another, by default git's in the same repos (commit_ancestry).
+    is in another, by default git's in the same repos. outside: what answers all three by default, given by a caller
+    that keeps the record and asks it later whether the answers still hold (Outside.holds).
     """
     log, projects = _read_log(events)
-    import cistate  # lazy: start-up
-
-    files = commit_files(base.data_home(), projects) if files is None else files
-    heads = cistate.pr_heads(base.data_home()) if heads is None else heads
-    ancestry = commit_ancestry(base.data_home(), projects) if ancestry is None else ancestry
+    outside = outside or Outside(base.data_home())
+    outside.projects = frozenset(projects)
+    files, heads, ancestry = files or outside.files, heads or outside.heads, ancestry or outside.ancestry
     kept, by_ask, undecided = log.commits.now(log.asks)
     checks, held = _checks(log, by_ask, kept, files, heads, ancestry)
     asks = [_ask(log, i, [sha for _, sha in by_ask.get(i, [])], held.get(i, [])) for i in _in_order(log.asks)]
@@ -1090,51 +1090,6 @@ def not_reported(check: Check) -> Optional[str]:
 _FILES: dict[str, dict[str, str]] = {}
 
 
-def commit_files(home: str, keys: Iterable[str]) -> Files:
-    """Return a reader of the files a commit changed, by its ID.
-
-    It asks git in each repo of the projects keys that the person ticked (places.json, as the last build wrote it):
-    the one that has the commit answers.
-
-    None when none does, and nothing is read for no project.
-    """
-    keys = frozenset(keys)
-
-    where: list[list[str]] = []  # read once, at the first commit asked
-    unread: set[str] = set()  # commits no folder answered: one fold asks for each commit once per check, git once
-
-    def read(sha: str) -> Optional[Mapping[str, str]]:
-        if sha in _FILES:
-            return _FILES[sha]
-        if sha in unread:
-            return None
-        if not where:
-            where.append(_folders(home, keys))
-        for folder in where[0]:
-            argv = [
-                programpaths.require_program("git"),
-                "-C",
-                folder,
-                "diff-tree",
-                "--no-commit-id",
-                "--name-status",
-                "-z",
-                "-r",
-            ]
-            try:
-                r = programruns.run_captured([*argv, "--root", sha], "chat-tracking", timeout=3)
-            except (OSError, subprocess.SubprocessError):  # git gone, or too slow: unread
-                continue
-            if not r.returncode:
-                parts = r.stdout.split("\0")  # each file's letter, then its name: no renames, as -M isn't given
-                _FILES[sha] = {os.path.normpath(p): s[:1] for s, p in zip(parts[0::2], parts[1::2]) if s and p}
-                return _FILES[sha]
-        unread.add(sha)
-        return None
-
-    return read
-
-
 def _folders(home: str, keys: frozenset[str]) -> list[str]:
     """List the ticked repos of some projects, where a task's commits are asked of git.
 
@@ -1157,39 +1112,89 @@ def _folders(home: str, keys: frozenset[str]) -> list[str]:
     ]
 
 
-# whether one commit is in another, by their IDs (commit_ancestry): a commit and its history never change
+# whether one commit is in another, by their IDs: a commit and its history never change
 _ANCESTRY: dict[tuple[str, str], bool] = {}
 
 
-def commit_ancestry(home: str, keys: Iterable[str]) -> Ancestry:
-    """Return a reader of whether one commit is another or in its history.
+class Outside:
+    """What one fold takes from outside its log, and whether that still holds.
 
-    It asks whether commit old is new or in its history (`git merge-base --is-ancestor`) in the ticked repos of the
-    projects keys (_folders).
+    A record is worked out from its log, GitHub's last answer about its PR (heads) and what git says of its commits
+    (files, ancestry). One made for each fold (fold_events), which sets the projects whose ticked repos git is asked in
+    (_folders). Whoever keeps what a fold gave asks holds() before using it again: the log alone can't say that a job
+    in CI finished.
 
-    The first that has both answers, each pair once. None when none does.
+    Each question is asked of git once a fold, and what git can't answer is None: a head that GitHub made and nothing
+    fetched yet is in no repo here.
     """
-    keys = frozenset(keys)
 
-    where: list[list[str]] = []  # read once, at the first pair asked
+    def __init__(self, home: str) -> None:
+        self.home = home
+        self.projects: frozenset[str] = frozenset()
+        self._told: dict[str, Optional[tuple[str, Mapping[str, str], Mapping[str, str]]]] = {}  # a PR's address -> it
+        self._unread: set[tuple[str, ...]] = set()  # the commits no repo answered about
+        self._where: Optional[list[str]] = None  # _folders, read once at the first commit asked
 
-    def read(old: str, new: str) -> Optional[bool]:
-        if (old, new) in _ANCESTRY:
-            return _ANCESTRY[(old, new)]
-        if not where:
-            where.append(_folders(home, keys))
-        for folder in where[0]:
-            argv = [programpaths.require_program("git"), "-C", folder, "merge-base", "--is-ancestor", old, new]
+    def heads(self, url: str) -> Optional[tuple[str, Mapping[str, str], Mapping[str, str]]]:
+        """Return an open PR's head, its jobs and their pages.
+
+        They're as cistate.pr_heads gives them."""
+        import cistate  # lazy: start-up
+
+        if url not in self._told:
+            self._told[url] = cistate.pr_heads(self.home)(url)
+        return self._told[url]
+
+    def files(self, sha: str) -> Optional[Mapping[str, str]]:
+        """Return the files a commit changed and what it did to each, or None when no ticked repo has it."""
+        if sha not in _FILES:
+            tree = ("diff-tree", "--no-commit-id", "--name-status", "-z", "-r", "--root")
+            r = self._ask((sha,), tree, (0,))
+            if r is None:
+                return None
+            parts = r.stdout.split("\0")  # each file's letter, then its name: no renames, as -M isn't given
+            _FILES[sha] = {os.path.normpath(p): s[:1] for s, p in zip(parts[0::2], parts[1::2]) if s and p}
+        return _FILES[sha]
+
+    def ancestry(self, old: str, new: str) -> Optional[bool]:
+        """Whether commit old is new or in its history, or None when no ticked repo has both."""
+        if (old, new) not in _ANCESTRY:
+            r = self._ask((old, new), ("merge-base", "--is-ancestor"), (0, 1))  # 128: a commit this repo hasn't got
+            if r is None:
+                return None
+            _ANCESTRY[(old, new)] = not r.returncode
+        return _ANCESTRY[(old, new)]
+
+    def holds(self) -> bool:
+        """Whether GitHub's answers a fold took are still its last ones. Never starts git.
+
+        A PR it gives no jobs for now takes nothing back: one that merged leaves the open ones, and its jobs' results
+        still stand.
+        """
+        now = Outside(self.home)
+        return all(now.heads(url) in (was, None) for url, was in self._told.items())
+
+    def _ask(
+        self, shas: tuple[str, ...], argv: tuple[str, ...], answers: tuple[int, ...]
+    ) -> Optional[subprocess.CompletedProcess[str]]:
+        """Return git's answer about some commits from the first ticked repo that has them, or None.
+
+        answers: the exit codes that are one.
+        """
+        if shas in self._unread:
+            return None
+        if self._where is None:
+            self._where = _folders(self.home, self.projects)
+        for folder in self._where:
+            git = [programpaths.require_program("git"), "-C", folder, *argv, *shas]
             try:
-                r = programruns.run_captured(argv, "chat-tracking", timeout=3)
+                r = programruns.run_captured(git, "chat-tracking", timeout=3)
             except (OSError, subprocess.SubprocessError):  # git gone, or too slow: unread
                 continue
-            if r.returncode in (0, 1):  # 128: a commit this repo hasn't got
-                _ANCESTRY[(old, new)] = not r.returncode
-                return _ANCESTRY[(old, new)]
+            if r.returncode in answers:
+                return r
+        self._unread.add(shas)
         return None
-
-    return read
 
 
 def _answered(log: _Lines, e: threadlog.Event) -> bool:
@@ -1264,7 +1269,6 @@ def _ask(log: _Lines, i: str, shas: list[str], held: list[Check]) -> Ask:
         "started": started,
         "made": made,
         "changed": change if state not in ("done", "closed") else None,
-        "last_change": change,
         "needs_commit": waits,
         "commits": shas,
         "pr": {"number": pr, "url": log.prs.get(pr), "merged": pr in log.merged} if pr is not None else None,
@@ -2073,7 +2077,7 @@ def _pr_named(got: object, record: Record, facts: Facts) -> str | None:
         return "PR number isn't one of the thread's PRs: give a number, or the PR's link"
     n, url = at
     had = record["pr_pages"].get(n) or ("" if n in record["prs"] else None)
-    if had is not None and not threadlog.same_pr(had, url):
+    if had is not None and not threadlog.same_pr(had, url, ghrepo.names_now(base.data_home())):
         return f"PR {url} has the number of the thread's PR {had or f'#{n}'}: name that one by its number"
     why = None if had is not None else facts["claim"]()
     return f"PR {url} isn't one of the thread's PRs: {why}" if why else None

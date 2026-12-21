@@ -6,7 +6,7 @@ folder can't send a read or a write elsewhere. Standalone, so the hook can use i
 
 from __future__ import annotations
 
-import os, stat
+import errno, os, stat
 import base, own
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -72,7 +72,7 @@ def open_below(top: str, p: str, flags: int, mode: int = 0o666, make: bool = Fal
 
 # each file read_below has read, by what it was asked: the file's identity then (file_identity), its text and stat. A file
 # is read again only when it changed: a build asks for the same file many times, and each read costs the disk
-_READ: dict[tuple[str, str, int, str | None, str | None], tuple[tuple[int, ...], str, os.stat_result]] = {}
+_READ: dict[tuple[str, str, int, str, str | None], tuple[tuple[int, ...], str, os.stat_result]] = {}
 _READ_MAX = 20_000  # files kept: well above a person's lists (1,636 here); the server runs for days
 
 
@@ -84,14 +84,16 @@ def file_identity(st: os.stat_result) -> tuple[int, ...]:
 
 
 def read_below(
-    top: str, p: str, limit: int = -1, errors: str | None = None, encoding: str | None = None
+    top: str, p: str, limit: int = -1, errors: str = "replace", encoding: str | None = None
 ) -> tuple[str, os.stat_result]:
     """Return the text and stat of a plain file with one name below the folder top.
 
     The file is opened as open_below does, and raises OSError otherwise. A file read before comes back as it was read
     while one lstat of p finds that very file unchanged: a link put there, or a file rewritten or replaced, is
     another identity, and is read again. A path with nothing there raises FileNotFoundError at once, and its cached
-    read is dropped. Raises PermissionError when p isn't below the folder top."""
+    read is dropped. A byte that isn't text in the encoding reads as the replacement character, so one saved by another
+    editor, or caught halfway through a letter, never costs its reader the file; errors="strict" is for a reader that
+    writes the text somewhere else. Raises PermissionError when p isn't below the folder top."""
     key = (top, p, limit, errors, encoding)
     if not names_below(top, p):
         raise PermissionError(f"not inside {top}: {p}")  # as folder_fd_below says it, before anything at p is looked at
@@ -126,7 +128,7 @@ def unlink_below(top: str, p: str) -> None:
         os.close(d)
 
 
-def take_below(top: str, p: str, limit: int = -1, errors: str | None = None) -> str:
+def take_below(top: str, p: str, limit: int = -1, errors: str = "replace") -> str:
     """Take the file p below the folder top, so exactly one reader gets it, and return its text.
 
     The file is renamed within its folder to a name of this reader's own first, so of readers at once exactly one
@@ -152,24 +154,32 @@ def take_below(top: str, p: str, limit: int = -1, errors: str | None = None) -> 
 def write_below(
     top: str, p: str, text: str, new: bool = False, private: bool = False, folder_mode: int = 0o777
 ) -> None:
-    """Write text to the file p below the folder top as a plain file with one name, making its folders.
+    """Write text to the file p below the folder top all at once, making its folders.
 
-    Writes as open(p, "w") would, or "x" when new, which raises FileExistsError when the file is there. private makes
-    the file readable by its owner only, 0600, as filewrites.write_private does. Folders are made with folder_mode as
-    os.makedirs would. The file is reached as open_below does and truncated only once it's known to be a plain file
-    with one name, so a hard link is left as it was. Raises OSError."""
+    Refuses what open(p, "w") through own.open_file would: a link, a hard link, anything but a plain file, and one the
+    writer may not write. With new it's as open(p, "x"), which raises FileExistsError when anything is there. private
+    makes the file readable by its owner only, 0600, as filewrites.write_atomic does; else a file that's there keeps
+    its permissions. Folders are made with folder_mode as os.makedirs would. The text goes in by replace_below, so a
+    write that fails leaves the old file whole. Raises OSError."""
     d, name = folder_fd_below(top, p, make=True, mode=folder_mode)
     try:
-        # made only if it isn't there, else opened as it is (own.open_made): two writers of one new file both write
-        fd = own.open_made(d, name, os.O_WRONLY | os.O_CREAT | (os.O_EXCL if new else 0), 0o600 if private else 0o666)
+        there = None
+        if not new:
+            fd = own.open_file(d, name, os.O_WRONLY)
+            try:
+                there = os.fstat(fd)
+            finally:
+                os.close(fd)
+            if there.st_nlink > 1:  # none is a file another writer has just replaced, which this one replaces too
+                raise PermissionError(errno.EPERM, "not a plain file with one name", p)
+    except FileNotFoundError:
+        there = None  # a new file
     finally:
         os.close(d)
-    with open_fd(fd, "w") as fh:
-        own.one_file(fd)
-        if private:
-            os.fchmod(fd, 0o600)
-        os.ftruncate(fd, 0)
-        fh.write(text)
+    if private:
+        replace_below(top, p, text, mode=0o600, new=new)
+    else:
+        replace_below(top, p, text, like=there, new=new)
 
 
 def write_private_below(top: str, p: str, text: str, folder_mode: int = 0o700) -> None:

@@ -142,9 +142,9 @@ def diff(folder: str, stages_all: bool, paths: list[str], include: bool, amend: 
     if base is None:
         return ""
     asks = (
-        [["diff", base, *shape, "--", *paths]] + ([["diff", "--cached", base, *shape]] if include else [])
+        [["diff", base, *shape, "--", *paths]] + ([["diff", "--cached", base, *shape, "--"]] if include else [])
         if paths
-        else [["diff", base, *shape] if stages_all else ["diff", "--cached", base, *shape]]
+        else [["diff", *([] if stages_all else ["--cached"]), base, *shape, "--"]]
     )
     out = []
     for ask in asks:

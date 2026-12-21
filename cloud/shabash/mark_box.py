@@ -550,8 +550,7 @@ def note_leaving(home: str, sid: str, left: LeftOpen) -> None:
         return  # no id: nothing to find its list by, and never by its name (E1)
     try:
         os.makedirs(os.path.dirname(leaving_path(home, sid)), exist_ok=True)
-        with open(leaving_path(home, sid), "w") as fh:
-            json.dump({"thread": left["thread"], "task": left["task"]}, fh)
+        own.write_json(leaving_path(home, sid), {"thread": left["thread"], "task": left["task"]})
     except OSError:  # not kept: the note on the move still names the steps, only the Stop's check is lost
         agentio.trace("session_event leaving")
 
@@ -670,7 +669,12 @@ def take_task(e: Event, kind: str, home: str, sid: str, place: PlaceFn) -> TookM
     """Take the task this session moved to since the hook last ran, or None.
 
     The mark Claude left (take_mark), or, on a prompt that
-    names one task's checklist, that task (join_from_prompt). None when neither; a failure is written down."""
+    names one task's checklist, that task (join_from_prompt). None when neither; a failure is written down.
+
+    A step of an agent the session sent takes none: it runs in a folder of its own, and the note is the session's, for
+    its next step to take in the session's folder."""
+    if e.get("agent_id"):
+        return None
     took = None
     with agentio.traced("session_event mark"):
         took = take_mark(home, sid, e.get("cwd"), place=place, cloud=e.get("cloud") is True) if sid else None

@@ -8,14 +8,14 @@ weakens (an ignore comment for the type checker only means something where one r
 Read from a unified diff (git's, a/ and b/ prefixes, file names unquoted), each added line by its file's language,
 from the file's name alone. A line the same change also removes, word for word, was moved, not added, and isn't
 counted. Written for the design eval to count shortcuts in a run's diff (tools/design_eval/run.py, which reads it) and
-for the hold before a commit, which doesn't yet. Standard library only: it runs in a hook."""
+for the hold before a commit (qualitygate.py). Standard library only: it runs in a hook."""
 
 from __future__ import annotations
 
 import os, re
 from typing import Iterator, NamedTuple
 
-import fixcheck  # its diff reading, test files and dropped errors: the fix check asks about the same lines
+import fixcheck  # its diff reading, test files and dropped errors
 
 LINE_CHARS = 2_000  # the most of one added line looked at
 

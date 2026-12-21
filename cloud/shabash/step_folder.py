@@ -34,8 +34,7 @@ def keep(e: Event) -> None:
     p, folder = _path(flags.find_data_home(), agentio.session_id(e), e), e.get("cwd")
     if p and folder:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        with own.open_text_to_write(p, "w") as fh:
-            fh.write(folder)
+        own.write_text(p, folder)
 
 
 def give_back(e: Event, home: str, sid: str) -> None:

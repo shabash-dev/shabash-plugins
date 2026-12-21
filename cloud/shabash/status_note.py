@@ -196,7 +196,7 @@ def goal(e: Event, home: str, sid: str) -> str | None:
     cut = _one_line(first, levers.STATUS_GOAL_CHARS)
     try:
         os.makedirs(os.path.dirname(goal_path(home, sid)), mode=0o700, exist_ok=True)
-        turns.write_own(goal_path(home, sid), cut)
+        own.write_text(goal_path(home, sid), cut)
     except OSError:
         agentio.trace("session_event goal")  # unkept: the next send reads it again
     return cut

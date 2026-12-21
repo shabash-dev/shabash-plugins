@@ -120,7 +120,7 @@ def has_changes(w: ChatPlace, cwd: str) -> bool:
         and g("rev-list", "--count", f"origin/{default}..HEAD") not in ("", "0")
     ):
         return True
-    return g("rev-list", "--count", "HEAD", "--not", "--remotes") not in ("", "0")
+    return g("rev-list", "--count", "HEAD", "--not", "--remotes", "--") not in ("", "0")
 
 
 # this run's answers, by folder: one step asks where() of the same folder from several holds and stamps, and nothing in
@@ -169,12 +169,25 @@ def _read_root_branch(cwd: str) -> tuple[str | None, str | None] | None:
             return None
         except OSError:  # git missing: not a place Shabash can name
             return None
-    if root and branch in ("", "HEAD"):
-        # a detached checkout (a worktree switched to origin/main, a rebase stopped part way) is still its repo, on no
-        # branch: its tasks get their IDs and lists, and a close is kept, as in a folder with no git, so a task named
-        # there is never a second thread of the same work
-        branch = None
-    return root, branch
+    # a detached checkout (a worktree switched to origin/main, a rebase stopped part way) is still its repo, on no
+    # branch: its tasks get their IDs and lists, and a close is kept, as in a folder with no git, so a task named
+    # there is never a second thread of the same work
+    return root, (named_branch(branch) if root else branch)
+
+
+def named_branch(said: str | None) -> str | None:
+    """Return the branch git named, or None for a detached checkout.
+
+    `rev-parse --abbrev-ref HEAD` says "HEAD" there, and a cloud session reports the same."""
+    return None if said in (None, "", "HEAD") else said
+
+
+def on_branch(w: ChatPlace, said: str | None) -> ChatPlace:
+    """Return the place on the given branch, marked as the default's place when it is that one.
+
+    said is as git or a cloud session names it (named_branch); no branch is the default's place, as where() has it."""
+    branch = named_branch(said)
+    return w._replace(branch=branch, on_default=branch is None or branch == default_branch.default_of(w.project))
 
 
 def repo_at(folder: str | None, home: str) -> ChatPlace | None:
@@ -346,18 +359,29 @@ def _git_place(g: Callable[..., subprocess.CompletedProcess[str]]) -> tuple[str 
     # the three questions in one git: its answers, one line each, when all three have one. Otherwise (no commits
     # yet, inside the .git folder, a bare repo, a path with a line break) each is asked on its own, as git
     # stops at the first it can't answer
-    both = g("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD")
+    both = g(
+        "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--symbolic-full-name", "HEAD"
+    )
     lines = both.stdout.split("\n")
     if both.returncode == 0 and len(lines) == 4 and lines[3] == "" and all(x.strip() for x in lines[:3]):
         common, top, branch = (x.strip() for x in lines[:3])
-        return (os.path.realpath(os.path.dirname(common)) if common.endswith(".git") else os.path.realpath(top)), branch
+        return (
+            os.path.realpath(os.path.dirname(common)) if common.endswith(".git") else os.path.realpath(top)
+        ), _plain(branch)
     # the repo itself, even from a worktree: the parent of the shared .git folder
     common = g("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip() or ""
     top = g("rev-parse", "--show-toplevel").stdout.strip()
     root = (
         os.path.realpath(os.path.dirname(common)) if common.endswith(".git") else os.path.realpath(top) if top else None
     )
-    return root, (g("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() if root else None)
+    return root, (_plain(g("rev-parse", "--symbolic-full-name", "HEAD").stdout.strip()) if root else None)
+
+
+def _plain(ref: str) -> str:
+    """Return a branch's own name from its full ref.
+
+    It's never git's short one, longer where a tag has the name too."""
+    return ref.removeprefix("refs/heads/")
 
 
 # ---------- a chat started in a folder of repos, or a planning repo (places.json, docs/WHERE-WORK-LIVES.md) ----------
@@ -442,15 +466,21 @@ def repo_place(home: str, start: StartFound, names: Sequence[str] | None) -> Cha
             import subprocess
 
             try:
-                argv = [programpaths.require_program("git"), "-C", r["path"], "rev-parse", "--abbrev-ref", "HEAD"]
+                argv = [
+                    programpaths.require_program("git"),
+                    "-C",
+                    r["path"],
+                    "rev-parse",
+                    "--symbolic-full-name",
+                    "HEAD",
+                ]
                 out = programruns.run_captured(argv, "chat-tracking", timeout=2)
             except subprocess.TimeoutExpired:  # too slow: not a place Shabash can name now, said in hook-errors.log
                 agentio.trace("a repo's place: git didn't answer in time")
                 continue
             except OSError:  # git missing: not a place Shabash can name
                 continue
-            branch = out.stdout.strip() if out.returncode == 0 else None
-            branch = None if branch in ("", "HEAD") else branch  # detached: its repo, on no branch (where)
+            branch = named_branch(_plain(out.stdout.strip())) if out.returncode == 0 else None  # detached: no branch
         return _ticked_place(r, branch)
     return None
 
@@ -566,15 +596,16 @@ def place_of(cwd: str | None, home: str, sid: str | None = None, cloud: tuple[st
     Asked only when first wanted, so nothing is read sooner; an error isn't kept, so a second ask runs it again and
     raises as before. In a folder of repos or a planning repo (start_of), the place of the task the session is on,
     when it has one (session_place). cloud: a Claude cloud session's event (cloudinbox.hand_on), as (its branch,): its
-    project is this folder's, its branch the one it works on in the cloud, never the one checked out here, and never
-    the default branch.
+    project is this folder's, its branch the one it works on in the cloud, never the one checked out here. A cloud
+    session on the default branch, or detached there ("HEAD"), is on the default's place, as a local one is (on_branch):
+    its thread never takes that branch.
     """
     got: list[ChatPlace | None] = []
 
     def place() -> ChatPlace | None:
         if not got and cloud is not None:
             w = where(cwd, home)
-            got.append(w._replace(branch=cloud[0], on_default=False) if w else None)
+            got.append(on_branch(w, cloud[0]) if w else None)
         if not got:
             w = where(cwd, home)
             start = start_of(cwd, home) if sid else None
@@ -656,10 +687,7 @@ def chat_cwd(cwd: str | None, home: str, sid: str | None, keep: bool = True) -> 
         return cwd
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = f"{p}.{os.getpid()}"
-        with open(tmp, "w") as fh:
-            fh.write(cwd if repo in (cwd, None) else f"{cwd}\n{repo}")
-        os.replace(tmp, p)  # whole, never half-written for a hook running at once
+        own.write_text(p, cwd if repo in (cwd, None) else f"{cwd}\n{repo}")
     except OSError:
         agentio.trace("chat_cwd: keep folder")
     return cwd
@@ -683,7 +711,7 @@ def outside_copy(home: str, chat: str | None, folder: str, sid: str | None = Non
     real = os.path.realpath(folder)
     for path, b in worktrees(w.folder, 3) or []:  # git can't say: the commit goes unstamped, as before
         if b and os.path.realpath(path) == real:
-            return w._replace(branch=b, on_default=b == (w.project.get("git") or {}).get("default")), b
+            return on_branch(w, b), b
     return None
 
 

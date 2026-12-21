@@ -38,6 +38,38 @@ SAID_HEADING = "# What the person typed in this chat\n\n"  # a chat's own file o
 HEADING = "## Chat {}"  # each chat's part, by its session id (E1: the id the source gives)
 
 
+INTERRUPTED = "[Request interrupted by user"  # how Claude Code notes that the person pressed Esc, as a line of theirs
+
+
+def notes_interrupt(d: Mapping[str, object]) -> bool:
+    """Whether a transcript entry is Claude Code's own note that the person pressed Esc.
+
+    The same words the person typed, or in a file or an answer Claude read or wrote, are never that note.
+    """
+    if d.get("type") != "user" or typed_by_origin(d):
+        return False
+    content = ensure_object(d.get("message")).get("content")
+    text = content if isinstance(content, str) else join_text_blocks(content)
+    return text.startswith(INTERRUPTED)
+
+
+# how Claude Code begins an entry for a command it ran itself, with no turn of Claude's: `! ls`, /model, /clear
+_OWN_COMMANDS = ("<bash-", "<command-", "<local-command-")
+
+
+def starts_no_turn(d: Mapping[str, object]) -> bool:
+    """Whether a user entry in a transcript is one Claude Code wrote that Claude isn't answering.
+
+    That's its own row (own_row) or a command it ran itself, with no origin on it. A background task's notice and
+    another session's message have one, and start a turn as a prompt does. A command that is a prompt starts one too,
+    known by its UserPromptSubmit event and by what Claude writes next.
+    """
+    if d.get("type") != "user" or d.get("origin") is not None:
+        return False
+    content = ensure_object(d.get("message")).get("content")
+    return own_row(d) or (isinstance(content, str) and content.startswith(_OWN_COMMANDS))
+
+
 def typed_by_person(d: Mapping[str, object]) -> bool:
     """Whether a person typed this prompt, going by the origin Claude Code marks on it.
 

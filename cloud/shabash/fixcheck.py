@@ -1,14 +1,9 @@
 """Ask Claude for a fix that removes a problem's cause, not one that hides its symptom.
 
-Behind the design_checks switch. Four moments, all instructions Claude reads, never a rule:
+Behind the design_checks switch. Three moments, all instructions Claude reads, never a rule:
 
   a prompt that reports something broken   the note asks for two steps first on the to-do list: the cause as seen,
                                            and what the fix changes and how it holds for people at ten times the scale
-  the fix step ticked                      the diff is read for what can hide a symptom (a time limit or retry, an
-                                           error caught and dropped, a new on/off flag, a test's expectation changed)
-                                           and Claude is asked about each, once per list; a fix about speed or size is
-                                           asked for its numbers, and a fix to code with no test for one that fails
-                                           on the cause, only when the list's steps or the diff show it applies
   a wait started in the background         Claude is asked to run its check once now and give it a limit, once per
                                            command (a check that can never pass waits forever without a word)
   a list written, and each Stop             a "You:" step that only waits for the person to see, report or try
@@ -38,7 +33,7 @@ if TYPE_CHECKING:
 
     from records_carried import ListFile
 
-# the two steps' openings, as the note asks Claude to write them and as the tick check finds them
+# the two steps' openings, as the note asks Claude to write them
 CAUSE_STEP = "Cause, seen in:"
 FIX_STEP = "The fix removes the cause:"
 CAUSE_LINE = "Cause:"  # the line under the ticked cause step that says what it was (checklist_text.step_line)
@@ -142,22 +137,19 @@ def note_due(home: str, sid: str, task: str) -> bool:
     except OSError:
         base.log_failure("fixcheck.note_due")  # anything else is a failure, said; the same fallback follows
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w") as fh:
-        fh.write(task)
+    own.write_text(p, task)
     return True
 
 
 # ---------- what in a diff can hide a symptom (shortcut_lines.py, tools/shortcuts.py) ----------
 
-# each kind of line, what the note calls it, and the pattern over an added line (or, for tests, a changed one)
+# each kind of line and the pattern that finds it
 TIME_LIMIT = re.compile(
     # not a shortcut: the pattern that finds one
     r"\b(setTimeout|AbortController|AbortSignal\.timeout|wait_for|Promise\.race)\b|\.abort\(|"
     r"\b(time|asyncio)\.sleep\(|\bsleep\s+\d|\b\w*(retry|retries|backoff)\w*\s*(\(|=[^=]|:)",
     re.I,
 )
-# where code is: prose, pages and data name these words without doing them
-CODE_FILE = re.compile(r"\.(py|js|mjs|cjs|jsx|ts|tsx|go|rb|java|kt|swift|rs|sh|cs|php|c|cc|cpp|h|m|scala|ex|exs)$")
 COMMENT = re.compile(r"^\s*(#|//|/?\*)")
 # a literal: a string, a number, true/false/none. Two assertions alike but for their literals are one assertion whose
 # expected value changed; anything else (a renamed call, a new argument) is the test following the code
@@ -183,13 +175,6 @@ FLAG = re.compile(
 )
 TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-
-KINDS = {
-    "time": "a time limit, retry or sleep",
-    "dropped": "an error caught and dropped",
-    "flag": "a new on/off flag",
-    "test": "a test's expected value changed",
-}
 
 
 def new_path(header: str) -> str:
@@ -335,10 +320,6 @@ def _replayed(p: str, log: bytes) -> tuple[list[str], bool, str]:
     return out, counted, h.hexdigest()
 
 
-def _code(s: str) -> str:
-    return "`" + s.replace("`", "'")[:160] + "`"
-
-
 def tool_input(e: Event) -> dict[str, object]:
     """Return the tool call's input, empty when the event has none."""
     inp = e.get("tool_input")
@@ -416,14 +397,9 @@ def on_wait(yes: Yes, e: Event, home: str, sid: str) -> str | None:
     p = os.path.join(home, "waitnote", sid)
     key = hashlib.sha1(cmd.encode()).hexdigest()[:16]
     try:
-        with own.open_text(p) as fh:
-            if key in fh.read().split():
-                return None
-    except FileNotFoundError:  # no wait asked about in this session yet: the usual case
-        pass
+        if own.is_path_there(p) and key in own.read_lines(p):
+            return None
+        base.append_log_bytes(p, f"{key}\n".encode())
     except OSError:
-        base.log_failure("fixcheck.on_wait")  # anything else is a failure, said; the same fallback follows
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "a") as fh:
-        fh.write(key + "\n")
+        base.log_failure("fixcheck.on_wait")  # not kept: said, and the note still goes
     return wait_note(yes)

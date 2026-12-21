@@ -22,12 +22,13 @@ as cwd the agent's own folder, on its own branch made from the chat's commit:
   sent for one thread while the chat is on another. Work on a given branch, or on a branch linked to a thread when it
   stopped, is that branch's thread's, and asks the chat for nothing.
 
-Only where the git standard is on (work_level.git_level), for a chat on a thread. One line per event in
-~/.shabash/agents.jsonl. Claude Code's agents only: Codex and Cursor send no agent_id."""
+Only where the git standard is on (work_level.git_level), for a chat on a thread; elsewhere a workflow's agent has its
+folder and chat written down (`worktree`), so the list shows the folder under its chat, and nothing is asked. One line
+per event in ~/.shabash/agents.jsonl. Claude Code's agents only: Codex and Cursor send no agent_id."""
 
 from __future__ import annotations
 
-import datetime, json, os, re
+import datetime, os, re
 
 import agentio, base, own, programpaths, programruns
 
@@ -65,18 +66,14 @@ def _git(root: str, *a: str) -> tuple[int, str]:
 
 
 def _write(home: str, rec: Mapping[str, object]) -> None:
-    os.makedirs(home, exist_ok=True)
-    with open(os.path.join(home, FILE), "a") as fh:
-        fh.write(json.dumps({**rec, "at": datetime.datetime.now().isoformat(timespec="seconds")}) + "\n")
+    line = {**rec, "at": datetime.datetime.now().isoformat(timespec="seconds")}
+    base.append_lines(os.path.join(home, FILE), [line])
 
 
 def _every(home: str) -> list[dict[str, object]]:
     """Return every chat's agents' lines, oldest first, from one read of the agents log."""
-    import bgjobs
-
     try:
-        with own.open_text(os.path.join(home, FILE)) as fh:
-            return list(bgjobs.read_json_records(fh))
+        return list(base.json_records(own.read_lines(os.path.join(home, FILE))))
     except OSError:  # no agent written down yet
         return []
 
@@ -127,8 +124,13 @@ def started(e: Event, home: str) -> str | None:
     sid, agent, folder = agentio.session_id(e), e.get("agent_id"), e.get("cwd")
     tasks = chat_marks.session_tasks(home, sid) if sid and agent and folder else []
     tid = tasks[-1][1] if tasks else None
-    w = chat_place.place_or_copy(str(folder), None, home) if tid else None  # tid: only for a folder
-    if not w or not _commits(w.folder):
+    w = chat_place.place_or_copy(str(folder), None, home) if sid and agent and folder else None
+    if not w:
+        return None
+    if not tid or not _commits(w.folder):
+        # nothing is asked of it, but a workflow's folder doesn't say which chat it's from: the list reads it here
+        if WORKFLOW_FOLDER.fullmatch(os.path.basename(os.path.normpath(str(folder)))):
+            _write(home, {"event": "worktree", "sid": sid, "agent": str(agent), "folder": folder, "root": w.folder})
         return None
     code, head = _git(str(folder), "rev-parse", "HEAD")  # the agent's own checkout's HEAD, never the repo folder's
     own_folder = _own_folder(folder, agent, _every(home))
@@ -193,7 +195,7 @@ def finished(e: Event, home: str) -> str | None:
             "your changes in this folder aren't committed, and the chat that sent you brings your commits onto its "
             "thread's branch. Commit them here (`git add` the files, then `git commit`), and finish. Don't push."
         )
-    _, branch = _git(folder, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = _git(folder, "rev-parse", "--symbolic-full-name", "HEAD")[1].removeprefix("refs/heads/")
     code, head = _git(folder, "rev-parse", "HEAD")
     _write(
         home,
@@ -262,9 +264,8 @@ def _changes(root: str, commits: list[str]) -> dict[str, bytes] | None:
     try:
         argv = [programpaths.require_program("git"), "-C", root, "log", *how, *commits]
         r = programruns.run_process(argv, "chat-tracking", capture_output=True, timeout=2)
-    except (OSError, subprocess.TimeoutExpired):  # git can't say: not known to be a copy
-        return None
-    if r.returncode:
+        r.check_returncode()
+    except (OSError, subprocess.SubprocessError):  # git can't say: not known to be a copy
         return None
     asked = {b"\0" + c.encode(): c for c in commits}
     got: dict[str, list[bytes]] = {}

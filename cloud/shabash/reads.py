@@ -380,15 +380,6 @@ def open_bytes(path: str, why: str | None) -> IO[bytes]:
     return at(path, why).open_bytes()
 
 
-def walk_folder(top: str, why: str | None) -> Iterator[tuple[str, list[str], list[str]]]:
-    """Walk the names under a folder, recorded as listed.
-
-    It's os.walk(top): nothing inside them is read here.
-    """
-    record_listing(top, why)
-    return os.walk(top)
-
-
 class at:
     """One place outside the data folder, and why it's read.
 
@@ -430,7 +421,7 @@ class at:
         f = os.fspath(f)
         if base.in_suite():
             top, here = os.path.normpath(self.path), os.path.normpath(os.path.join(self.path, f))
-            if here != top and not here.startswith(top.rstrip(os.sep) + os.sep):
+            if not base.is_under(here, top):
                 raise base.Misuse(f"{f!r} isn't in {self.path!r}: give it a reads.at of its own")
         return os.path.join(self.path, f)
 

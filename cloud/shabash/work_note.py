@@ -287,7 +287,7 @@ def _told(due: Due, rule: str, lines: list[str]) -> str:
     return yes.tell("".join(t + " " for t in lines)) if yes and lines else ""
 
 
-# how a push goes in a repo whose pushes Claude Code's sandbox stops (gitwho.sandbox_push): one way for every chat on
+# how a push goes in a repo whose pushes Claude Code's sandbox stops (gitallowed.sandbox_push): one way for every chat on
 # the same Mac with the same settings, never each chat deciding alone
 PUSH_SANDBOX = (
     "in this repo, from inside Claude Code's sandbox, {these}: {cmds}. The sandbox can't read ~/.ssh and the remote "
@@ -305,11 +305,11 @@ PUSH_TO_PERSON = (
 def _push_way(due: Due, who: str, root: str | None) -> str:
     """Say how to push, fetch and pull where the sandbox stops one of them, once a chat, or "".
 
-    Said only where Claude pushes and gitwho.sandbox_push finds a git step the sandbox stops."""
-    import gitwho
+    Said only where Claude pushes and gitallowed.sandbox_push finds a git step the sandbox stops."""
+    import gitallowed
 
     yes = due.rule("R-push-sandbox")
-    s = gitwho.sandbox_push(root) if yes and who in ("pr", "push") else None
+    s = gitallowed.sandbox_push(root) if yes and who in ("pr", "push") else None
     if not yes or not s:
         return ""
     words = PUSH_SANDBOX if s["way_out"] else PUSH_TO_PERSON
@@ -678,9 +678,11 @@ def going_rule(helper: bool) -> str:
         " Don't stop to ask whether to go on, or what the person's request, rules or Settings already answer: decide, "
         "and say why in one line. "
         + (
-            # a recorded thread's list is Shabash's, so nothing goes on it: what waits on the person is said at the end
-            "Carry on with the asks that don't wait on them, then end with one `NEEDS YOU:` line, with your pick, for "
-            "what only they can decide (access, money, publishing, a trust rule, taste)."
+            # a recorded thread's list is Shabash's, so nothing goes on it: what waits on the person is said at the
+            # end. "If" comes first: told to end with the line, agents with nothing to ask wrote "NEEDS YOU: nothing",
+            # and the row said Needs input
+            "Carry on with the asks that don't wait on them. If a decision only they can make is left (access, money, "
+            "publishing, a trust rule, taste), end with one `NEEDS YOU:` line asking it, with your pick."
             if helper
             else "A decision only they can make (access, money, publishing, a trust rule, taste) goes on the list as a "
             "`You:` step with your pick; carry on with the steps that don't wait on it, then ask it on one `NEEDS YOU:` "

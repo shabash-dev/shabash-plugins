@@ -7,23 +7,21 @@ Each choice says its key in the file that keeps it, its values in order, its def
 new person's Setup wrote (marked opt_in: settingsfile.new_settings) and in one from before that mark, the
 layers that set it today (docs/SETTINGS.md §4.2) and what the cloud
 follows of it. Which modules read each choice isn't kept here: no test could keep that list true without
-reading the source, so it would go stale; `git grep` finds them until they read resolve_choices().
+reading the source, so it would go stale; `git grep` finds them.
 
-resolve_choices() says, from the table, what applies in one repo for one agent in one place, each answer
-with where it came from. It's made of the parts below it (git_level, read_merge_choices, read_choice), which
-the hooks call for the one answer each needs, so a hook and resolve_choices() can't disagree. Today's
-readers move onto them one group at a time, each move changing nothing (tests/test_choices.py checks them
-against gitwho's and flags' own readers): the hooks read them, and so do a job's text, a row's finish, Open
-its PR and Pull (srv_job_asked, finish, review, bringmain).
+What applies in one repo is read one answer at a time: git_level (how far the agent takes git, and what decided
+it), read_merge_choices (which pull requests it merges) and read_choice (one of the person's settings). The hooks,
+a job's text, a row's finish, Open its PR and Pull (srv_job_asked, finish, review, bringmain) all call these, so
+they can't disagree, and tests/test_choices.py checks them against gitwho's and flags' own readers.
 
-Product numbers stay in levers.py and closed sets of values in kinds.py. Imports agents, flags, gitwho,
-kinds and levers, and blocks, gates and repochoices where they're asked, so a hook can import it: the hooks
+Product numbers stay in levers.py and closed sets of values in kinds.py. Imports flags, gitwho,
+kinds and levers, and blocks and repochoices where they're asked, so a hook can import it: the hooks
 carry a copy of each and of this (mac/build.sh).
 """
 
 from __future__ import annotations
 
-import agents, flags, gitwho, kinds, levers
+import flags, gitallowed, gitwho, kinds, levers, repokind
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
@@ -40,17 +38,9 @@ if TYPE_CHECKING:
     from kinds import GitLevel
     from records_settings import RepoChoicesRepo
 
-    # where an answer came from: saved by the person, a default, the team's .shabash/rules.json, the repo's choices
-    # on this Mac, Claude Code's permissions capping it, or not followed here (in the cloud, for this agent)
-    Source = Literal[
-        "person",
-        "default",
-        "team file",
-        "team file unread",
-        "repo",
-        "permissions",
-        "not here",
-    ]
+    # where an answer came from: saved by the person, a default, the repo's choices on this Mac, or Claude Code's
+    # permissions capping it
+    Source = Literal["person", "default", "repo", "permissions"]
 
     class Merges(TypedDict):
         """Which pull requests the agent merges itself, and whether that's known yet.
@@ -63,30 +53,6 @@ if TYPE_CHECKING:
         main: bool
         review: bool
         known: bool
-
-    class Resolved(TypedDict):
-        """Every choice that applies in one repo, for one agent, on the Mac or in the cloud.
-
-        It holds each choice's value (CHOICES), how far Claude takes git (None with the git standard off), the
-        merges, and where each came from (by key, git_level and merges too). In the cloud, what it doesn't follow is
-        None, said "not here" (resolve_choices).
-        """
-
-        git_standards: bool
-        repo_rules: bool | None
-        design_checks: bool | None
-        pr_receipts: bool | None
-        keep_going: bool
-        pr_review: bool | None
-        git_who: str | None
-        bring_in: str
-        thread_prs: str | None
-        checks: list[str] | None
-        checks_main: list[str] | None
-        pr_lines: int
-        git_level: GitLevel | None
-        merges: Merges | None
-        sources: dict[str, Source]
 
     class Choice(TypedDict):
         key: str  # the key it's saved under in its file
@@ -259,7 +225,7 @@ def told_level(root: str | None, c: RepoChoicesRepo | None = None) -> GitLevel |
     c = repochoices.get_choices(root) if c is None else c
     if blocks.who_of(c):
         return gitwho.who_level(root, c)[0]
-    return "hand" if gitwho.perm_level(gitwho.read_git_permissions(root)) == "hand" else None
+    return "hand" if gitallowed.perm_level(gitallowed.read_git_permissions(root)) == "hand" else None
 
 
 def read_merge_choices(project: Mapping[str, object] | None = None) -> tuple[Merges, Source]:
@@ -291,10 +257,10 @@ def review_chosen() -> bool:
 def kind_of(project: Mapping[str, object] | None) -> bool | None:
     """Whether a project's repo is a team's, or None when there's no project to tell from.
 
-    It's gitwho.team_project's answer.
+    It's repokind.team_project's answer.
     """
 
-    return None if project is None else gitwho.team_project(project)
+    return None if project is None else repokind.team_project(project)
 
 
 def kind_in(projects: Iterable[Mapping[str, object]]) -> bool | None:
@@ -305,69 +271,3 @@ def kind_in(projects: Iterable[Mapping[str, object]]) -> bool | None:
     """
     found = {kind_of(p) for p in projects}
     return found.pop() if len(found) == 1 else None
-
-
-def resolve_choices(
-    root: str | None, agent: str = "claude", place: str = "mac", project: Mapping[str, object] | None = None
-) -> Resolved:
-    """Return every choice that applies in a repo for one agent, on the Mac or in the cloud.
-
-    The repo is at root (None: Claude Code's own settings only), the agent is "claude", "codex" or "cursor", and
-    the place is "mac", or "cloud", where only what the cloud's hooks follow has a value (the switches and each
-    repo's choices sealed from the Mac, cloudchoices.choices_body, and the repo's PR size) and the rest is None,
-    said "not here" (cloud_hook.mjs).
-
-    project is the repo's project as data.json holds it, for its merges (gitwho.merges_chosen); None when none is
-    known, so how a chat's branch ends is known only once the person chose it.
-    """
-    import blocks, gates, repochoices  # lazy: start-up
-
-    cfg = flags.read_settings()
-    got = {k: read_saved_value(cfg, c) for k, c in CHOICES.items()}
-    src: dict[str, Source] = {k: s for k, (_, s) in got.items()}
-
-    def is_on(key: str) -> bool:
-        return got[key][0] is True
-
-    def word(key: str) -> str:
-        return str(got[key][0])
-
-    cloud = place == "cloud"
-    repo = repochoices.get_choices(root)  # sealed for the cloud too (cloudchoices.choices_body)
-    level, src["git_level"] = git_level(root, cfg, repo)
-    src["git_who"] = "repo" if blocks.who_of(repo) else "default"
-    chosen, src["merges"] = read_merge_choices(project)
-    rules = gates.repo_rules(root)
-    lines = gates.read_pr_budget(rules)
-    # the team file's number where budget took it (it differs from the default); one that says the default, or
-    # isn't a whole number, is the default. With a file that can't be read the default holds too, and isn't what the
-    # team has (gates.budget_said)
-    unread = bool(rules.get("_unreadable"))
-    src["pr_lines"] = "team file unread" if unread else "team file" if lines != gates.read_pr_budget({}) else "default"
-    src["checks"] = "repo" if repo["checks"] else "default"
-    src["checks_main"] = "repo" if repo["checks_main"] else "default"
-    # Claude's review: the repo's review-first block (blocks.py), held in Claude Code only
-    reviews = agents.get_profile(agent).has_review_agent
-    review = reviews and "review-first" in repo["blocks"]
-    src["pr_review"] = "not here" if not reviews else "repo" if "review-first" in repo["blocks"] else "default"
-    if cloud:  # the cloud follows what the Mac sealed and the repo's file only (cloud_hook.mjs)
-        for k in [k for k, c in CHOICES.items() if c["cloud"] == "none"]:
-            src[k] = "not here"
-    mac = not cloud
-    return {
-        "git_standards": is_on("git_standards"),
-        "repo_rules": is_on("repo_rules") if mac else None,
-        "design_checks": is_on("design_checks"),
-        "pr_receipts": gates.receipts_written(root, is_on("pr_receipts")) if mac else None,
-        "keep_going": is_on("keep_going"),
-        "pr_review": review,
-        "git_who": blocks.who_of(repo),
-        "bring_in": word("bring_in"),
-        "thread_prs": word("thread_prs"),
-        "checks": repo["checks"],
-        "checks_main": repo["checks_main"],
-        "pr_lines": lines,
-        "git_level": level,
-        "merges": chosen,
-        "sources": src,
-    }

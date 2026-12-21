@@ -99,6 +99,44 @@ def your_checks(st: Mapping[str, object]) -> list[dict[str, object]]:
     ]
 
 
+def renamed_checks(team: Iterable[Mapping[str, object]]) -> dict[str, str]:
+    """Return the ID each team check named without one had before, with the one it has now.
+
+    team is the checks of the team standards, as the app stores them (base.std_check_id). A name with a letter outside
+    a to z got a key of its own (base.make_name_key), so what was saved under its slug alone ("std:pr-fung") is found
+    by this. A slug two of them shared, or that is another check's ID now, says nothing of whose it was: left out.
+    """
+    checks = list(team)
+    was: dict[str, set[str]] = {}
+    for c in checks:
+        name = base.ensure_text(c.get("name"))
+        old, now = "std:" + base.make_thread_key(name), base.std_check_id({"name": name})
+        if c.get("id") == now != old:
+            was.setdefault(old, set()).add(now)
+    ids = {c.get("id") for c in checks}
+    return {old: next(iter(now)) for old, now in was.items() if len(now) == 1 and old not in ids}
+
+
+def with_current_ids(st: dict[str, object], projects: Iterable[Mapping[str, object]]) -> dict[str, object]:
+    """Return the saved checks with every team check under the ID it has now.
+
+    st is checks.json as read, changed in place: what yours came from, the runs and the skips (renamed_checks).
+    projects are the repos with their team standards, as data.json has them.
+    """
+    stds = [base.ensure_object(p.get("standard")) for p in projects]
+    new = renamed_checks(c for s in stds for c in base.ensure_list(s.get("checks")) if isinstance(c, dict))
+    if not new:
+        return st
+    for key, field in (("checks", "from"), ("runs", "check")):
+        for x in base.ensure_list(st.get(key)):
+            if isinstance(x, dict) and isinstance(was := x.get(field), str):
+                x[field] = new.get(was, was)
+    for ids in base.ensure_object(st.get("skips")).values():
+        if isinstance(ids, list):
+            ids[:] = [new.get(i, i) if isinstance(i, str) else i for i in ids]
+    return st
+
+
 def own_standard(p: Mapping[str, object], saved: Mapping[str, object] | None = None) -> repochoices.Standard | None:
     """Return the checks the person chose for a repo on Workflow, or None until they did.
 

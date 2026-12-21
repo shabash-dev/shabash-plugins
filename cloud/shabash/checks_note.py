@@ -85,10 +85,10 @@ TAG_VALUED = ("-m", "--message", "-F", "--file", "-u", "--local-user", "--cleanu
 RELEASE_VALUED = ("-R", "--repo", "-t", "--title", "-n", "--notes", "-F", "--notes-file", "--target")
 
 
-def _state(home: str) -> dict[str, object]:
+def _state(home: str, project: Project) -> dict[str, object]:
     """Return the person's checks as saved, or the defaults when there are none of their own.
 
-    They're saved in checks.json.
+    They're saved in checks.json; the repo's team checks in it are under the IDs they have now.
     """
     import yourchecks
 
@@ -97,7 +97,7 @@ def _state(home: str) -> dict[str, object]:
             saved: object = json.load(fh)
     except (OSError, ValueError):  # none saved, or cut off: yourchecks.fill_default_checks answers for both
         saved = None
-    return yourchecks.fill_default_checks(saved)
+    return yourchecks.with_current_ids(yourchecks.fill_default_checks(saved), [project])
 
 
 def _due(project: Project, st: Mapping[str, object], which: str) -> list[dict[str, str]]:
@@ -125,7 +125,7 @@ def _repo_part(home: str, sid: str, w: ChatPlace, which: str, key: str) -> list[
 
     It's the checks and how to say them done; [] with none to do, or when already asked for this key.
     """
-    due = _due(w.project, _state(home), which)
+    due = _due(w.project, _state(home, w.project), which)
     if not due:
         return []
     import fences, fixcheck
@@ -230,8 +230,9 @@ def after_step(e: Event, home: str, sid: str, opened_pr: bool) -> Said | None:
         return None
     import chat_place, thread_moments
 
-    if (opened_pr and thread_moments.opens_ready(e)) or thread_moments.marks_ready(e):
-        return _on_change(home, sid, chat_place.where(tool_call.commit_folder(e), home))
+    ready = [tool_call.pr_folder(e)] if opened_pr and thread_moments.opens_ready(e) else thread_moments.readied_in(e)
+    if ready:
+        return _on_change(home, sid, chat_place.where(ready[0], home))
     made = tag_made(tool_call.shell(cmd), str(tool_call.commit_folder(e) or ""))
     w = chat_place.where(made[1], home) if made else None
     yes = rulebook.get_always_yes("R-checks-release") if w and sid else None
@@ -329,7 +330,7 @@ def keep_done(home: str, sid: str, last: object, w: ChatPlace | None) -> None:
 
     if not yourchecks.DONE.search(last):
         return
-    st = _state(home)
+    st = _state(home, w.project)
     checks = yourchecks.list_required_checks(w.project, st) + yourchecks.list_chosen_checks(w.project, st, "release")
     mine = {base.team_check_id(c): str(c["id"]) for c in yourchecks.your_checks(st)}  # the ID the app joins yours by
     at = datetime.datetime.now().isoformat(timespec="seconds")

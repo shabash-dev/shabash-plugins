@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os, re
 
-import base, chatlog, issuekeys, note_text, openissues, own, rulebook, tool_call
+import base, chatlog, ghrepo, issuekeys, note_text, openissues, own, rulebook, tool_call
 
 TYPE_CHECKING = False  # never true when it runs
 if TYPE_CHECKING:
@@ -53,7 +53,7 @@ def ask(home: str, sid: str, project: Project, pr: int | None, claude: bool) -> 
             None  # linked, answered by the person first, or turned down too often: exact keys and Link issue still work
         )
     github = (project.get("git") or {}).get("github")
-    open_ = openissues.for_chat(openissues.read_open_issues(home), github, issues["declined"])
+    open_ = openissues.for_chat(openissues.read_open_issues(home), github, issues["declined"], ghrepo.names_now(home))
     if not open_ or not repo:
         return None
     listed = "\n".join(note_text.fence(_issue_line(i)) for i in open_[:LISTED])
@@ -112,9 +112,6 @@ def linked_note(home: str, sid: str, project: Project, e: Event, into_default: b
 KEY = issuekeys.ANY_ISSUE_KEY
 
 
-TITLE = re.compile(r"(?:--title|-t)(?:=|[ \t]+)(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")  # `gh pr create`'s title, as typed
-
-
 def keys_in(text: str, open_: list[openissues.OpenIssue]) -> list[str]:
     """Return the keys of open issues a text names exactly, each once.
 
@@ -138,7 +135,9 @@ def link_exact(home: str, repo: object, sid: str, text: str, source: str, github
     if any(x["kind"] in ("linked", "unlinked") for x in events):
         return []
     declined = chatlog.build_issues(events)["declined"]
-    keys = keys_in(text, openissues.for_chat(openissues.read_open_issues(home), github, declined))[:2]
+    keys = keys_in(
+        text, openissues.for_chat(openissues.read_open_issues(home), github, declined, ghrepo.names_now(home))
+    )[:2]
     if keys:
         chatlog.note_event(home, repo, sid, {"by": "shabash", "kind": "linked", "keys": keys, "source": source})
     return keys
@@ -146,17 +145,17 @@ def link_exact(home: str, repo: object, sid: str, text: str, source: str, github
 
 def exact_at_pr(e: Event, home: str, sid: str, project: Project) -> None:
     """The keys the PR just opened names exactly, in its branch's name or its title, linked by themselves."""
-    cmd = tool_call.shell(tool_call.command(e))
-    m = tool_call.PR_CMD.search(cmd)
-    if not m:
+    opened = tool_call.opened_prs(e)
+    if not opened:
         return
+    words, ran = opened[0]
     import chat_place
 
     repo, github = project.get("slug"), (project.get("git") or {}).get("github")
-    branch = tool_call.pr_branch(cmd, m, chat_place.where(tool_call.commit_folder(e), home))
+    w = chat_place.where(ran, home)
+    branch = tool_call.create_flag(words, tool_call.HEAD) or (w.branch if w else None)
     if not (branch and link_exact(home, repo, sid, branch, "branch", github)):
-        title = TITLE.search(m.group(0) + cmd[m.end() :].split("\n", 1)[0])
-        link_exact(home, repo, sid, title.group(1) if title else "", "pr-title", github)
+        link_exact(home, repo, sid, tool_call.create_flag(words, tool_call.TITLE) or "", "pr-title", github)
 
 
 def exact_in_prompt(e: Event, home: str, sid: str) -> None:
@@ -186,9 +185,8 @@ def moment(e: Event, home: str, sid: str, project: Project | None) -> Said | Non
     if not project:
         return None
     exact_at_pr(e, home, sid, project)
-    cmd = tool_call.shell(tool_call.command(e))
-    m = tool_call.PR_CMD.search(cmd)
-    base = tool_call.pr_base(cmd, m) if m else None
+    opened = tool_call.opened_prs(e)
+    base = tool_call.create_flag(opened[0][0], tool_call.BASE) if opened else None
     into_default = base is None or base == (project.get("git") or {}).get("default")
     import agentio
 

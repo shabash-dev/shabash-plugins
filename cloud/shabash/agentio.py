@@ -293,6 +293,7 @@ _FIELDS: dict[str, tuple[type, ...]] = {
     "workspace": (dict,),
     "workspace_roots": (list,),
     "stop_hook_active": (bool,),
+    "is_interrupt": (bool,),
     "cloud": (bool,),
     "loop_count": (int,),
 }  # fmt: skip
@@ -503,8 +504,7 @@ def carry_on(e: Event, home: str, text: str) -> HookAnswer:
         return {"decision": "block", "reason": text}
     n = e.get("loop_count")
     os.makedirs(os.path.dirname(followup_path(home, e)), exist_ok=True)
-    with open(followup_path(home, e), "w") as fh:
-        fh.write(str((n if isinstance(n, int) else 0) + 1))
+    own.write_text(followup_path(home, e), str((n if isinstance(n, int) else 0) + 1))
     return {"followup_message": text}
 
 

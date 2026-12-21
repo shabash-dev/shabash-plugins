@@ -76,7 +76,9 @@ def _read_projects(home: str) -> list[Project]:
     except OSError:
         base.log_failure("chat_place.read_projects")  # anything else is a failure, said; the same fallback follows
     with own.open_text(os.path.join(home, "data.json")) as fh:
-        return json.load(fh).get("projects") or []
+        built: object = json.load(fh)
+    projects = built.get("projects") if isinstance(built, dict) else None
+    return projects if isinstance(projects, list) else []
 
 
 def read_places(home: str) -> tuple[list[object], list[object]] | None:

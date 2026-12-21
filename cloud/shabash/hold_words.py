@@ -31,7 +31,7 @@ def values(root: str, level: str) -> dict[str, str]:
     The repo is at root, where the agent takes git to level; "" where there is nothing to say: no check
     saved, or a git step or a merge that is the agent's.
     """
-    import blocks, gates, gitwho, levers, repotop
+    import blocks, gates, gitwho, levers, repotop, taskbranch
 
     c = repotop.choices(root)
     into = (("the default branch", True), ("the chat's feature branch", False))
@@ -41,7 +41,7 @@ def values(root: str, level: str) -> dict[str, str]:
         "checks": ", ".join(f"`{x}`" for x in c["checks"]),
         "checks_main": ", ".join(f"`{x}`" for x in c["checks_main"]),
         "runs": RUNS,
-        "bring_in": BRING_IN[gitwho.bring_in()],
+        "bring_in": BRING_IN[taskbranch.bring_in()],
         "size": gates.budget_held(gates.repo_rules(root)),
         "plan": str(levers.PLAN_LINES),
     }

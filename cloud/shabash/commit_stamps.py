@@ -5,9 +5,9 @@ A commit or a new branch links its branch to its thread's list. Part of the sess
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, flags, levers, own, programpaths, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, base, flags, levers, own, programpaths, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
 import chat_lines, chat_marks, chat_place, default_branch, shabash_line, tool_call  # the prompt hook's other parts (session_event.py)
-from base import maybe_text, ensure_text
+from base import json_records, maybe_text, ensure_text
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -71,7 +71,9 @@ def read_commit(git: Callable[..., str | None], head: str) -> list[str]:
     """Return a commit's whole sha, short sha, time and subject.
 
     They're as git gives them, each empty when it gives none."""
-    last = git("log", "-1", "--format=%H%x09%h%x09%ct%x09%s", head)  # not a shortcut: subject shown, never matched
+    last = git(
+        "log", "-1", "--format=%H%x09%h%x09%ct%x09%s", head, "--"
+    )  # not a shortcut: subject shown, never matched
     long, h, ct, subject = last.split("\t", 3) if last else ("", "", "", "")
     return [long, h, ct, subject.strip()[:120]]
 
@@ -149,7 +151,7 @@ class Made:
 
         long, h, ct, subj = read_commit(self.git, self.head)  # the full sha is the id
         if h and ct.isdigit() and time.time() - int(ct) < 120:
-            branch = self.copy[1] if self.copy else self.git("symbolic-ref", "--short", "-q", "HEAD")
+            branch = self.copy[1] if self.copy else self.git("symbolic-ref", "-q", "HEAD").removeprefix("refs/heads/")
             self.got = [(h, subj, branch)]
             self.full[h] = long
 
@@ -203,17 +205,16 @@ def stamp_commit(
     logged: list[Logged] = []  # each as its thread's log gets it (log_commits)
     by_ask: dict[str, threadlog.Event] = {}  # each commit's asks, for a typed thread (commit_asks.read_commit_fields)
     changed: dict[str, Changed] = {}  # and what it changed, for a pass to be carried to it (check_runs.carry_passes)
-    with open(os.path.join(home, "commit-marks.jsonl"), "a") as fh:
-        for h, subj, br in got:
-            t, i = (own.get(br) or (None, None)) if own is not None else linked.get(br) or (task, mid)
-            sha = made.sha(h)
-            by_ask[sha], did = asks_of(home, i, sid, str(made.at) if made.readable else None, sha, sha in carry)
-            changed.update({sha: did} if did else {})
-            stored.append((br, i))
-            stamped.append((h, t, i))
-            logged.append((i, sha, subj, br, w.project["key"] if w else None))
-            mark = commit_mark(sid, e, made, (h, subj, br), (t, i), own is not None, waiting, tasks, w, left, carry)
-            fh.write(json.dumps({**mark, **by_ask[sha]}) + "\n")
+    for h, subj, br in got:
+        t, i = (own.get(br) or (None, None)) if own is not None else linked.get(br) or (task, mid)
+        sha = made.sha(h)
+        by_ask[sha], did = asks_of(home, i, sid, str(made.at) if made.readable else None, sha, sha in carry)
+        changed.update({sha: did} if did else {})
+        stored.append((br, i))
+        stamped.append((h, t, i))
+        logged.append((i, sha, subj, br, w.project["key"] if w else None))
+        mark = commit_mark(sid, e, made, (h, subj, br), (t, i), own is not None, waiting, tasks, w, left, carry)
+        base.append_lines(os.path.join(home, "commit-marks.jsonl"), [{**mark, **by_ask[sha]}])
     store_commits(home, stored, w.project["key"] if w else None)
     # by the agent this event is from; a subagent's says which one made it
     more: threadlog.Event = {"agent": maybe_text(e.get("agent_id"))}
@@ -505,13 +506,11 @@ def claim_waiting(home: str, sid: str) -> list[str]:
     if not tasks:
         return []
     task, mid = tasks[-1]
-    import bgjobs
-
     try:  # every stamp, the waiting ones too: jsonl() keeps only those with a task, which is what its readers count
-        with own.open_text(os.path.join(home, "commit-marks.jsonl")) as fh:
-            marks = [m for m in bgjobs.read_json_records(fh) if m.get("sid") == sid and m.get("sha")]
+        stamps = json_records(own.read_lines(os.path.join(home, "commit-marks.jsonl")))
     except OSError:  # no commit stamped yet
         return []
+    marks = [m for m in stamps if m.get("sid") == sid and m.get("sha")]
     owned = {m["sha"] for m in marks if m.get("task")}
     waiting = [
         m
@@ -527,21 +526,20 @@ def claim_waiting(home: str, sid: str) -> list[str]:
 
     at = datetime.datetime.now().isoformat(timespec="seconds")
     by_ask: dict[str, threadlog.Event] = {}
-    with open(os.path.join(home, "commit-marks.jsonl"), "a") as fh:
-        for m in waiting:
-            keep = {k: m[k] for k in ("sha", "subject", "cwd", "branch", "repo") if m.get(k)}
-            cwd = maybe_text(m.get("cwd"))
-            asks, _ = asks_of(  # a commit made before it's claimed: no pass is carried to it
-                home,
-                mid,
-                sid,
-                cwd if flags.is_folder_ticked(cwd, "chat-tracking") else None,
-                ensure_text(m["sha"]),
-                bool(m.get("carried")),
-            )
-            by_ask[ensure_text(m["sha"])] = asks
-            stamp = {**keep, "sid": sid, "task": task, **({"id": mid} if mid else {}), "at": at, **asks}
-            fh.write(json.dumps(stamp) + "\n")
+    for m in waiting:
+        keep = {k: m[k] for k in ("sha", "subject", "cwd", "branch", "repo") if m.get(k)}
+        cwd = maybe_text(m.get("cwd"))
+        asks, _ = asks_of(  # a commit made before it's claimed: no pass is carried to it
+            home,
+            mid,
+            sid,
+            cwd if flags.is_folder_ticked(cwd, "chat-tracking") else None,
+            ensure_text(m["sha"]),
+            bool(m.get("carried")),
+        )
+        by_ask[ensure_text(m["sha"])] = asks
+        stamp = {**keep, "sid": sid, "task": task, **({"id": mid} if mid else {}), "at": at, **asks}
+        base.append_lines(os.path.join(home, "commit-marks.jsonl"), [stamp])
     claimed: list[Logged] = [
         (
             mid,
@@ -570,12 +568,8 @@ def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
     command doesn't say. Its thread is pr_thread's. The `gh pr create`s and the links gh
     printed pair up in order only when there are as many of each: a loop's one create prints a link a turn. A PR whose
     branch GitHub can't say gets no stamp. Returns the stamps, or None."""
-    cmd = tool_call.shell(tool_call.command(e))
     # a PR is one by its link, however often gh's output prints it (a create can print it twice)
-    creates, urls = (
-        list(tool_call.PR_CMD.finditer(cmd)),
-        list(dict.fromkeys(tool_call.PR_URL.findall(tool_call.reply(e)))),
-    )
+    creates, urls = tool_call.opened_prs(e), list(dict.fromkeys(tool_call.PR_URL.findall(tool_call.reply(e))))
     tasks = chat_marks.session_tasks(home, sid) if sid else []
     if not creates or not urls or not tasks:
         return None
@@ -592,12 +586,14 @@ def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
     github = chat_place.OnGitHub(home, time.monotonic())  # which ticked folder a PR's repo is, asked once a command
     out: list[PrStamp] = []
     for i, url in enumerate(urls):
-        m = creates[i] if paired else creates[0]
+        words, ran = creates[i] if paired else creates[0]
+        head = tool_call.create_flag(words, tool_call.HEAD) if paired else None
         carried = said[i] if paired else None
-        ran = tool_call.ran_in(cmd, m, e.get("cwd") or "")
         d = ran or e.get("cwd") or ""
-        w, here = _pr_place(home, sid, e, ran, url, bool(paired and tool_call.pr_flag(cmd, m, "--repo")), github)
-        branch = (tool_call.pr_branch(cmd, m, w) if here else tool_call.pr_flag(cmd, m, "--head")) if paired else None
+        w, here = _pr_place(
+            home, sid, e, ran, url, bool(paired and tool_call.create_flag(words, tool_call.REPO)), github
+        )
+        branch = head or (w.branch if paired and w and here else None)
         if not paired or (w and not here and not branch) or tool_call.expanded(branch):
             got = pr_head(url, d, deadline)
             if not got:
@@ -610,7 +606,7 @@ def stamp_pr(home: str, sid: str, e: Event) -> list[PrStamp] | None:
             pr_stamp(number, url, sid, mine, branch, w, d, datetime.datetime.now().isoformat(timespec="seconds"))
         )
         if mine:  # where it goes as its command named it (--base); a link that doesn't pair can't say
-            base = tool_call.pr_base(cmd, m) if paired else None
+            base = tool_call.create_flag(words, tool_call.BASE) if paired else None
             shabash_line.say(pr_line(number, thread_name(mine[1], mine[0]), w, mine[1], base))
     import prmarks, threadstore
 
@@ -884,21 +880,9 @@ def _own_commits(w: ChatPlace, merges: bool = True) -> list[str] | None:
     if not branch or not default or not root:
         return None
 
-    argv = [
-        programpaths.require_program("git"),
-        "-C",
-        root,
-        "rev-list",
-        "--ignore-missing",
-        "-n",
-        str(levers.BRANCH_COMMITS_READ_MAX),
-        *([] if merges else ["--no-merges"]),
-        f"refs/heads/{branch}",
-        "--not",
-        f"refs/heads/{default}",
-        f"refs/remotes/origin/{default}",
-        "--",
-    ]
+    most = ("--ignore-missing", "-n", str(levers.BRANCH_COMMITS_READ_MAX), *([] if merges else ["--no-merges"]))
+    but = ("--not", f"refs/heads/{default}", f"refs/remotes/origin/{default}")
+    argv = [programpaths.require_program("git"), "-C", root, "rev-list", *most, f"refs/heads/{branch}", *but, "--"]
     r = programruns.run_captured(argv, "chat-tracking", timeout=3)  # recorded, then run (reads.py)
     return r.stdout.split() if r.returncode == 0 else None
 

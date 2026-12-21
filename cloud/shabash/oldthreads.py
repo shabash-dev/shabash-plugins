@@ -516,7 +516,7 @@ def _sides(p: str) -> list[str]:
 
 
 def _open_list(p: str) -> bool:
-    return (os.sep + "done" + os.sep) not in p  # a list put away in done/ is never written
+    return not listindex.is_put_away(p)  # a list put away in done/ is never written
 
 
 def written_by_move(p: str) -> list[str]:
@@ -676,7 +676,7 @@ def _put_back(was: dict[str, Optional[str]]) -> None:
 
 def _text(x: str) -> Optional[str]:
     try:
-        return belowfiles.read_below(listindex.ROOT, x)[0]
+        return belowfiles.read_below(listindex.ROOT, x, errors="strict")[0]  # put back as it was, or not at all
     except FileNotFoundError:
         return None
 

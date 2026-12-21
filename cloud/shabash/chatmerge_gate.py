@@ -108,7 +108,9 @@ def _landed(
     if said is None:
         return None, {}, why
     try:
-        repo = json.loads(said)["data"]["repository"]
+        repo = base.find_value_at(json.loads(said), "data", "repository")
+        if not isinstance(repo, dict):
+            raise ValueError("no repository in the answer")
         targets = {b: (repo.get(f"b{i}") or {}).get("target") or {} for i, b in enumerate(branches)}
         tips = {b: t.get("oid") for b, t in targets.items()}
         landed = {
@@ -270,8 +272,10 @@ def _read_prs(run: Run, head: str, default: str, company: str, home: str) -> Prs
         },
     )
     try:
-        still = [x["number"] for x in json.loads(said["open"][0] or "")]
-        listed = json.loads(said["merged"][0] or "")
+        opened, listed = json.loads(said["open"][0] or ""), json.loads(said["merged"][0] or "")
+        if not (isinstance(opened, list) and isinstance(listed, list)):
+            raise ValueError("no list of PRs in the answer")  # not known, never none open
+        still = [x["number"] for x in opened]
         merged = {prmarks.of_pr(company, x, home) for x in listed}
         count, *moved_at = (said["behind"][0] or "").split()
         commits = int(count)
@@ -403,8 +407,8 @@ def _stamps(home: str) -> list[dict[str, object]]:
     They're read from commit-marks.jsonl, [] with none yet.
     """
     try:
-        with own.open_text(os.path.join(home, "commit-marks.jsonl")) as fh:
-            return list(json_records(fh))  # a line cut off mid-write holds no stamp; the whole ones do
+        # a line cut off mid-write holds no stamp; the whole ones do
+        return list(json_records(own.read_lines(os.path.join(home, "commit-marks.jsonl"))))
     except OSError:  # nothing stamped yet: no commit of any thread to look at
         return []
 
@@ -483,14 +487,14 @@ def parked_of(home: str, tids: list[str]) -> set[str]:
         if not its:
             continue
         try:
-            with own.open_text(os.path.join(home, "marks", sid + ".jsonl")) as fh:
-                for m in json_records(fh):  # a line cut off mid-write holds no mark; the whole ones do
-                    t, named = m.get("t"), threadid.resolve_any_id(m.get("id"))
-                    if named in its and isinstance(t, int):
-                        if named not in last or t >= last[named][0]:
-                            last[named] = (t, bool(m.get("parked")))
+            lines = own.read_lines(os.path.join(home, "marks", sid + ".jsonl"))
         except OSError:  # that chat's marks gone: it says nothing
             continue
+        for m in json_records(lines):  # a line cut off mid-write holds no mark; the whole ones do
+            t, named = m.get("t"), threadid.resolve_any_id(m.get("id"))
+            if named in its and isinstance(t, int):
+                if named not in last or t >= last[named][0]:
+                    last[named] = (t, bool(m.get("parked")))
     return {t for t, (_, p) in last.items() if p}
 
 
@@ -626,8 +630,9 @@ def _handed(home: str) -> list[tuple[str, object]]:
     for f in waiting:
         try:
             with own.open_text(os.path.join(d, f)) as fh:
-                out += [(str(c.get("id")), c) for c in json.load(fh).get("changes") or [] if _away(c)]
-        except (OSError, ValueError, AttributeError):  # taken by the app meanwhile, or not one: skipped
+                changes = base.ensure_list(base.find_value_at(json.load(fh), "changes"))
+            out += [(str(base.find_value_at(c, "id")), c) for c in changes if _away(c)]
+        except (OSError, ValueError):  # taken by the app meanwhile, or not one: skipped
             continue
     return out
 
@@ -640,6 +645,8 @@ def _decided(home: str) -> tuple[dict[str, object], dict[str, object]]:
     try:
         with own.open_text(os.path.join(home, "decisions.json")) as fh:
             kept = json.load(fh)
-        return kept.get("work") or {}, kept.get("threads") or {}
-    except (OSError, ValueError, AttributeError):  # no decisions yet
+        return base.ensure_object(base.find_value_at(kept, "work")), base.ensure_object(
+            base.find_value_at(kept, "threads")
+        )
+    except (OSError, ValueError):  # no decisions yet
         return {}, {}

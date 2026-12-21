@@ -22,6 +22,24 @@ copy of this file (mac/build.sh) and read it on every prompt.
 
 # A row is "working" if its session was heard from this recently.
 ACTIVE_MINUTES = 20
+# A session the hooks heard, but not its end, is working this long after its last turn: 6 hours (live.session_working)
+HEARD_WORKING_MINUTES = 360
+# A turn a prompt started, with no transcript to look at, reads as working this long with no Stop, 3 hours; past it,
+# the Stop was missed (live.session_state)
+TURN_WORKING_MINUTES = 180
+# A started turn whose transcript hasn't changed in this long reads as over, not working (live.session_state)
+TRANSCRIPT_QUIET_MINUTES = 15
+# A permission question the agent asked is Needs input this long after it, 12 hours; past it, the session is idle
+ASKING_MINUTES = 720
+# A turn that ended saying it needs the person is Needs input this long after it; past it, the session reads as idle
+WAITING_DAYS = 2
+# A session the hooks heard nothing from in this long is left out, unless its process still runs (live.read_last_events)
+HEARD_DAYS = 3
+# How much of a turn's last message its event line keeps: what the agent needs from the person, else its last line
+TURN_NEEDS_CHARS = 240
+TURN_SAID_CHARS = 160
+# How many of a repo's other sessions the helper names when an agent asks about them, latest heard first
+SESSIONS_TOLD_MAX = 20
 # A row on the default branch nobody touched in this long has gone quiet (three weeks let dozens pile up). A
 # to-do list nobody has touched in this long no longer holds landed work open either.
 ROW_QUIET_DAYS = 7
@@ -45,8 +63,8 @@ RULES_EXACT_DAYS = 30
 # lock for as long as it takes to hash the copied files; one held longer is a stopped process, and the person is told
 TIDY_UNDO_WAIT_SECONDS = 2
 RULES_OLD_COPY_MIN = 3  # the rules map: repos repeating a section before it reads as a shared rule copied into each
-# How long gitwho keeps its answer to whether the sandbox stops a repo's push, when no settings file changed: the
-# remote can change without one (gitwho.sandbox_blocks_push)
+# How long gitallowed keeps its answer to whether the sandbox stops a repo's push, when no settings file changed: the
+# remote can change without one (gitallowed.sandbox_push)
 PUSH_SANDBOX_KEPT_DAYS = 1
 # The most untracked files in one checkout compared with the default branch's history to find copies left behind
 # (leftoverfiles.find_leftover_files); past this many, none are taken for copies and every one counts as work.
@@ -266,12 +284,14 @@ PR_TITLE_WORDS_MAX = 10  # a PR's title
 ASKS_EVER_MAX = 99
 # every word Shabash's hooks and helper send an agent over a recorded thread of three asks, from its first prompt to
 # its last Stop (the step plan's section 4; tests/test_words_sent.py): an old thread's were about 1,500. What fills
-# the 810: main's note to delete a merged branch at the merge moment (gitwho.DELETE_MERGED); save_plan's ask to start
+# the 860: main's note to delete a merged branch at the merge moment (gitwho.DELETE_MERGED); save_plan's ask to start
 # the plan reader (planread.ASK, 25 words); the line on keeping the chat short (prompt_note.lookups_part, rule
 # R-lean-chat, 36 words once a chat on its first prompt), where a fix of one ask must stay under half a whole
-# three-ask change; and each block the person adds, told once a chat before it refuses a step (rulebook.HOLDS): 791
-# with every block on, and no more than before with none
-THREAD_WORDS_MAX = 810
+# three-ask change; each block the person adds, told once a chat before it refuses a step (rulebook.HOLDS); and the
+# note to take turns on the Mac's shared lock before a session's first test run (loadcheck.share_note, rule
+# R-share-load, 46 words once a session), since several sessions' runs at once heat the Mac and slow each other:
+# 835 with every block on, and no more than before with none
+THREAD_WORDS_MAX = 860
 # the most characters a list's Owner, Company or Short line holds (checklist_text.OWNER, COMPANY and SHORT read no more,
 # each by its own pattern), so a name an agent sends longer is refused, not cut (threadrecord.list_missing)
 HEADER_CHARS = 60
@@ -463,6 +483,11 @@ TRACKER_PROJECT_PAGES_AT_MOST = 8
 
 # ---------- Checklists (listindex.py, listread.py, listwrite.py) ----------
 
+# How long an agent's heavy job (a test run, a build, a headless browser) waits for its turn on the Mac's shared lock
+# before lockf gives up with exit code 75 (loadcheck.share_note, rule R-share-load): long enough for a few other
+# sessions' runs to go first; a job still waiting then is more likely behind one that hung, and the agent hears so
+# rather than waiting with no end (standards/concurrency.md: a wait has a limit)
+HEAVY_LOCK_WAIT_SECONDS = 1800
 # How long a writer of a company's checklist index waits for another to let go of its lock. A writer holds it for a
 # few milliseconds; past the wait the write is refused, with the error said, and never made without the lock, which
 # could undo another writer's: a refused write is said, where one made over another's would be lost without a
@@ -498,14 +523,16 @@ HOOK_ASK_SECONDS = 3
 # the hook's other reads their time, and a folder git hasn't answered for by then holds no merge by name.
 HOOK_REMOTE_SECONDS = 2
 # How long a run's start waits for another start's hold on runs_opened.json's lock (runs._mark_opened) before it is
-# refused with the error said: a hold reads the small file and writes it back, a few milliseconds, so a second is
+# refused with the error said, and so a save of a run's approval, its record or a copied skill's line
+# (runs_trust.save_trust, runs_config.set_tracking, playbooks.add_plan): a hold reads the small file and writes it back, a few milliseconds, so a second is
 # git's own wait for its packed-refs lock and far past any queue of presses.
 RUNS_OPENED_WAIT_SECONDS = 1.0
 # How long a change to one of the small files the hooks and the app share waits for another's hold on its lock before
 # it raises, with nothing written: opened-chats.json (openedchats._changing: the app's issue_token, a prompt hook's
-# claim, a Save chat's ask moving on) and a session's closes waiting in parking/ (parks.close_mark, flush_parks). A
-# hold reads the small file and writes it back, a few milliseconds, so a second is git's own wait for its packed-refs
-# lock and leaves a hook most of the 5 seconds its agent gives it.
+# claim, a Save chat's ask moving on), a session's closes waiting in parking/ (parks.close_mark, flush_parks) and
+# commit-marks.jsonl, when a rebase's copies are stamped (rewrites.stamp_copies). A hold reads the small file and writes it
+# back, a few milliseconds, so a second is git's own wait for its packed-refs lock and leaves a hook most of the 5
+# seconds its agent gives it.
 HOOK_FILE_WAIT_SECONDS = 1.0
 # The most bytes a chat's log of what it was told (fixcheck.change) grows to before it's cut to one line of the marks
 # it holds (base.trim_log): each hook reads it whole, and a line holds all the chat's marks of one kind, a few KB at most.

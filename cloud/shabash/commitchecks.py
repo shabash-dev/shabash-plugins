@@ -96,9 +96,7 @@ def _read(path: str) -> tuple[List[Call], dict[str, str], dict[str, bool]]:
                 if d.get("type") != "assistant":
                     continue
                 cwd, at = str(d.get("cwd") or ""), str(d.get("timestamp") or "")
-                message = d.get("message")
-                content = message.get("content") if isinstance(message, dict) else None
-                for b in content if isinstance(content, list) else []:
+                for b in base.ensure_list(base.find_value_at(d, "message", "content")):
                     if not (isinstance(b, dict) and b.get("type") == "tool_use"):
                         continue
                     name, inp = str(b.get("name") or ""), b.get("input") or {}
@@ -270,26 +268,35 @@ def _edit_of(path: str, cwd: str, when: str) -> Judged:
     return ("Edit", "", "", os.path.realpath(full) if full else "", when, "")
 
 
-def _goose_rows(sid: str) -> tuple[str, list[tuple[object, object]]]:
-    """Read a Goose session's working folder and its messages, in order, from its database.
+def _chat_rows(database: str, folder_sql: str, rows_sql: str, sid: str) -> tuple[str, list[tuple[object, ...]]]:
+    """Read a session's folder and its rows, in order, from its agent's database, opened read-only.
 
-    The session's working_dir and its messages' (content_json, created_timestamp), in order, from Goose's
-    database opened read-only; ("", []) where it can't be read."""
-    db = reads.at(os.path.expanduser(agent_goose.SESSIONS_DB), WHY)
+    database: the agent's own (agent_goose, agent_opencode). folder_sql and rows_sql ask it for the session sid.
+    ("", []) where it can't be read."""
+    db = reads.at(os.path.expanduser(database), WHY)
     if not db.isfile():
         return ("", [])
     try:
         con = db.connect("mode=ro", 3)
         try:
-            row = con.execute("SELECT working_dir FROM sessions WHERE id = ?", (sid,)).fetchone()
-            rows = con.execute(
-                "SELECT content_json, created_timestamp FROM messages WHERE session_id = ? ORDER BY id", (sid,)
-            ).fetchall()
+            row = con.execute(folder_sql, (sid,)).fetchone()
+            rows = con.execute(rows_sql, (sid,)).fetchall()
         finally:
             con.close()
     except sqlite3.Error:  # a database it can't open now: nothing shows a check ran
         return ("", [])
-    return (str(row[0] or "") if row else "", [(r[0], r[1]) for r in rows])
+    return (str(row[0] or "") if row else "", rows)
+
+
+# a Goose session's working folder, and its messages
+GOOSE_FOLDER = "SELECT working_dir FROM sessions WHERE id = ?"
+GOOSE_MESSAGES = "SELECT content_json, created_timestamp FROM messages WHERE session_id = ? ORDER BY id"
+# an OpenCode session's folder, and its parts' data
+OPENCODE_FOLDER = "SELECT directory FROM session WHERE id = ?"
+OPENCODE_PARTS = (
+    "SELECT p.data FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = ? "
+    "ORDER BY m.time_created, p.id"
+)
 
 
 def _goose(e: Event) -> List[Judged]:
@@ -304,7 +311,7 @@ def _goose(e: Event) -> List[Judged]:
     sid = e.get("session_id")
     if not isinstance(sid, str) or not _AGENT_ID.fullmatch(sid):
         return []  # an ID that isn't one names no session of its: nothing shows a check ran
-    cwd, rows = _goose_rows(sid)
+    cwd, rows = _chat_rows(agent_goose.SESSIONS_DB, GOOSE_FOLDER, GOOSE_MESSAGES, sid)
     out: List[Judged] = []
     asked: dict[str, tuple[str, dict[str, object]]] = {}
     for raw, ts in rows:
@@ -331,30 +338,6 @@ def _goose(e: Event) -> List[Judged]:
     return out
 
 
-def _opencode_rows(sid: str) -> tuple[str, list[object]]:
-    """Read an OpenCode session's folder and its parts' data, in order, from its database.
-
-    The session's directory and its parts' data, in order, from OpenCode's database opened read-only; ("", [])
-    where it can't be read."""
-    db = reads.at(os.path.expanduser(agent_opencode.SESSIONS_DB), WHY)
-    if not db.isfile():
-        return ("", [])
-    try:
-        con = db.connect("mode=ro", 3)
-        try:
-            row = con.execute("SELECT directory FROM session WHERE id = ?", (sid,)).fetchone()
-            rows = con.execute(
-                "SELECT p.data FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = ? "
-                "ORDER BY m.time_created, p.id",
-                (sid,),
-            ).fetchall()
-        finally:
-            con.close()
-    except sqlite3.Error:  # a database it can't open now: nothing shows a check ran
-        return ("", [])
-    return (str(row[0] or "") if row else "", [r[0] for r in rows])
-
-
 def _opencode(e: Event) -> List[Judged]:
     """Read OpenCode's parts for this chat into the same calls a Claude Code transcript gives.
 
@@ -368,9 +351,9 @@ def _opencode(e: Event) -> List[Judged]:
     sid = e.get("agent_id") if e.get("agent_type") == "subagent" else e.get("session_id")
     if not isinstance(sid, str) or not _AGENT_ID.fullmatch(sid):
         return []  # an ID that isn't one names no session of its: nothing shows a check ran
-    cwd, rows = _opencode_rows(sid)
+    cwd, rows = _chat_rows(agent_opencode.SESSIONS_DB, OPENCODE_FOLDER, OPENCODE_PARTS, sid)
     out: List[Judged] = []
-    for raw in rows:
+    for (raw,) in rows:
         try:
             d = json.loads(str(raw))
         except ValueError:  # a part it couldn't have written whole: the rest still counts

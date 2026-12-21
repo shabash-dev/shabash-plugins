@@ -195,7 +195,7 @@ R-thread-commands | P1 | command_typed | thread_cmd:build_note | - | always | al
 R-done-said | P1 | prompt | prompt_note:done_part | - | always | all | When the person says it's done
 R-fix-cause | P1 | prompt step_ticked | fixcheck:fix_note | - | switch:design_checks | all | See a bug's cause before fixing
 R-repo-ships | P1 | list_made file_edited | repo_rules:ship_tail | - | switch:repo_rules | all | How this repo ships
-R-branch-current | P1 | list_made step_ticked turn_ends | gitwho:keep_current_now | - | switch:git_standards | all | Merge the base in
+R-branch-current | P1 | list_made step_ticked turn_ends | taskbranch:keep_current_now | - | switch:git_standards | all | Merge the base in
 R-notes-back | P1 | turn_ends | notes_left:at_stop | - | always | all | A note the turn went past is sent back once
 R-stop-jobs | P1 | step_ticked turn_ends | cleanup_ask:clean_up | - | always | all | Stop what you started
 R-merge-agents | P1 | turn_ends | stop_sends:merge_agents | - | switch:keep_going | claude | Agents' work joins the thread
@@ -214,6 +214,7 @@ R-migration-applied | P1 | file_edited turn_ends | after_tool:migration_moment |
 R-new-shortcuts | P1 | command | qualitygate:held | qualitygate | block:no-shortcuts | all | A commit adds no known shortcut
 R-waits-end | P2 | command | fixcheck:wait_note | - | switch:design_checks | all | A background wait has a limit
 R-wait-own | P2 | command | waitcheck:own_note | - | always | all | A wait watches its own process, never other sessions'
+R-share-load | P2 | command | loadcheck:share_note | - | always | all | Heavy jobs take turns on the Mac's shared lock
 R-compact-keeps | P1 | compacting | compact_note:ALWAYS | - | always | claude | A compaction keeps each thread's files and the person's decisions
 R-lean-chat | P2 | prompt | prompt_note:lookups_part | - | always | all | Broad searches and screenshot checks in a subagent, short tool output
 """

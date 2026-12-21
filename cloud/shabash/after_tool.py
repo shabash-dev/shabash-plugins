@@ -121,25 +121,29 @@ def after_tool(e: Event, home: str, sid: str) -> str | None:
         agentio.written(e)
     )  # Codex's apply_patch, the helper's save too
     said: str | None = None  # the early note (a Said) and the behind note, joined
+    moved = edit  # it edited a file or made a commit
     with agentio.traced("after_tool commit"):
         ran = scripted_commits(e, home, sid)
         left = steps_open(e, home, sid, bool(ran and ran[1]))
         # a commit or a new branch while the chat's task is finished is new work: never that task's
         done = finished_task(home, sid, e) if tool_call.makes_git(e) or ran and ran[1] else None
         if done:
-            return finished_commit(e, home, sid, done, ran)
-        rerun: list[
-            tuple[str, str, int]
-        ] = []  # each pass a commit just made wasn't carried to (check_runs.carry_passes)
-        made = record_commit(e, home, sid, left, edit, rerun, ran)
-        said = commit_notes(e, home, sid, left, made, rerun)
+            waits = commit_stamps.stamp_commit(home, sid, e, waiting=str(done), ran=ran)
+            moved = edit or waits is not None
+            said = finished_commit(e, done, waits)
+        else:
+            # each pass a commit just made wasn't carried to (check_runs.carry_passes)
+            rerun: list[tuple[str, str, int]] = []
+            made = record_commit(e, home, sid, left, edit, rerun, ran)
+            moved = edit or bool(made)
+            said = commit_notes(e, home, sid, left, made, rerun)
     # a keep-going send this call answered goes on (stop_sends.send_done); stop_sends loads only while a send waits,
     # since most tool calls come with none
     if sid and own.is_path_there(event_log.going_path(home, sid)):
         with agentio.traced("after_tool send done"):
             import stop_sends
 
-            stop_sends.send_done(e, home, sid, bool(made or edit))
+            stop_sends.send_done(e, home, sid, moved)
     if edit:
         with agentio.traced("session_event stray edit"):
             chat_place.note_stray_edit(e, home)
@@ -157,16 +161,17 @@ def scripted_commits(e: Event, home: str, sid: str) -> ScriptedCommits | None:
     return reflog_commits.made(home, sid, e)
 
 
-def finished_commit(e: Event, home: str, sid: str, done: str, ran: ScriptedCommits | None = None) -> str | None:
-    """Keep a commit made under a finished task waiting for its task, and tell Claude to name the new one.
+def finished_commit(e: Event, done: str, waits: list[tuple[str, str]] | None) -> str | None:
+    """Return the ask to name the new task after work made under a finished one, or None.
 
-    On record, owned by no task until the chat names the one it's for (claim_waiting): a commit left unstamped would
-    meet no thread on its branch, and its PR would open with no test list. None when each commit went to the thread
-    its branch is linked to and no new branch was made."""
-    waits = commit_stamps.stamp_commit(home, sid, e, waiting=str(done), ran=ran)
+    That work is a commit or a new branch.
+    waits: the commits left waiting for that task (stamp_commit), on record and owned by no task until the chat names
+    the one they're for (claim_waiting): a commit left unstamped would meet no thread on its branch, and its PR would
+    open with no test list. None when each commit went to the thread its branch is linked to and no new branch was
+    made."""
     new = tool_call.new_branch_dir(tool_call.command(e), e.get("cwd") or "") or e.get("tool_name") == "EnterWorktree"
     if waits == [] and not new:
-        return None  # each commit went to the thread its branch is linked to: none waits for a name
+        return None
     return FINISHED_NOTE.format(task=note_text.fence_task_name(taskbox_plain(done)))
 
 
@@ -205,9 +210,7 @@ def commit_notes(
     said: str | None = None
     # only a commit git says it made, or a PR gh says it opened (its link): a command that merely mentions them
     # (a script, an edit's text) says nothing
-    opened_pr = tool_call.PR_CMD.search(tool_call.shell(tool_call.command(e))) and tool_call.PR_URL.search(
-        tool_call.reply(e)
-    )
+    opened_pr = bool(tool_call.PR_URL.search(tool_call.reply(e)) and tool_call.opened_prs(e))
     stamps = None
     if opened_pr:
         with agentio.traced("session_event pr stamp"):  # the PR is still found by its branch
@@ -215,7 +218,7 @@ def commit_notes(
     # a commit on the task's own branch is a piece saved, not the task landing (gitwho.say_how_to_commit); a recorded
     # thread's commit and PR are told what its record lacks instead (thread_moments)
     if left and ((made and not saving(e, home)) or opened_pr) and not task_recorded(e, home, sid):
-        w = chat_place.where(tool_call.commit_folder(e), home)  # the repo whose level the note keeps to
+        w = chat_place.where(tool_call.pr_folder(e), home)  # the repo whose level the note keeps to
         # the draft a team's repo asks for at a thread's first commit (gitwho.DRAFT_FIRST) came when it should
         if not (opened_pr and not made and asked_draft(e, w.folder if w else None, w.project if w else None)):
             said = early(e, left, w.folder if w else None, w.project if w else None)
@@ -224,7 +227,7 @@ def commit_notes(
     again = not_carried(home, sid, rerun)  # a check's pass before it that doesn't count for it
     record = moments(e, home, sid, made, stamps, {c for _, c, _ in rerun})
     issue = issue_moment(e, home, sid) if opened_pr else None
-    checks = checks_moment(e, home, sid, bool(opened_pr))
+    checks = checks_moment(e, home, sid, opened_pr)
     unseen = commit_stamps.unseen_commit(home, sid, e) if made is None else None
     return " ".join(x for x in (said, record, up, again, issue, checks, unseen) if x) or None
 
@@ -269,7 +272,7 @@ def issue_moment(e: Event, home: str, sid: str) -> Said | None:
     As issuenote.moment says it."""
     import issuenote
 
-    w = chat_place.where(tool_call.commit_folder(e), home)
+    w = chat_place.where(tool_call.pr_folder(e), home)
     with agentio.traced("session_event issue note"):  # the PR is opened either way; the note waits for the next one
         return issuenote.moment(e, home, sid, w.project if w else None)
     return None
@@ -350,7 +353,7 @@ def steps_open(e: Event, home: str, sid: str, scripted: bool = False) -> list[st
     All but its git step, the commit or PR itself. None for any other step or a session with no list. scripted: the
     step made commits its text doesn't name (reflog_commits)."""
     cmd, cwd = tool_call.command(e), e.get("cwd") or ""
-    if not sid or not (scripted or tool_call.runs_commit(cmd, cwd) or tool_call.PR_CMD.search(tool_call.shell(cmd))):
+    if not sid or not (scripted or tool_call.runs_commit(cmd, cwd) or tool_call.opened_prs(e)):
         return None
     import endsteps, row_link
 
@@ -651,25 +654,23 @@ def sent_to_github(e: Event) -> dict[str, object] | None:
     own, so it's read once. None for any other command. A folder written as a variable can't be read from the text: it's
     left out, and the turn's end reads the chat's."""
     cmd = tool_call.shell(tool_call.command(e))
-    hits = list(gitcmd.PUSH_CMD.finditer(cmd))
-    if tool_call.PR_URL.search(tool_call.reply(e)):
-        hits += list(tool_call.PR_CMD.finditer(cmd))
-    if not hits:
+    pushes = list(gitcmd.PUSH_CMD.finditer(cmd))
+    opened = tool_call.opened_prs(e) if tool_call.PR_URL.search(tool_call.reply(e)) else []
+    if not pushes and not opened:
         return None
     import datetime
 
     cwd = e.get("cwd") or ""
-    folders = sorted({d for d in (tool_call.ran_in(cmd, m, cwd) for m in hits) if d})
+    folders = sorted({d for d in [*(tool_call.ran_in(cmd, m, cwd) for m in pushes), *(d for _, d in opened)] if d})
     heads: list[dict[str, str]] = []
     unread = False  # a push whose branch the shell makes: which went can't be read, so the line says no heads
-    for m in gitcmd.PUSH_CMD.finditer(cmd):
+    for m in pushes:
         d, specs = tool_call.ran_in(cmd, m, cwd), gitcmd.read_pushed_branches(cmd, m)
         if specs == gitcmd.UNREAD:
             unread = True  # no heads on the line: the app watches your PRs there (ghdue)
             break
         heads += [{"folder": d, "branch": b, "head": h} for b, h in sent_heads(d, specs)] if d else []
-    for m in tool_call.PR_CMD.finditer(cmd) if tool_call.PR_URL.search(tool_call.reply(e)) and not unread else ():
-        d = tool_call.ran_in(cmd, m, cwd)
+    for _, d in opened if not unread else ():
         heads += [{"folder": d, "branch": b, "head": h} for b, h in sent_heads(d, None)] if d else []
     return {
         "sid": e.get("session_id"),

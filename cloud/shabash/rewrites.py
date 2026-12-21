@@ -34,6 +34,27 @@ LINES = ("added", "removed")  # a commit's lines each way, in its stamp and its 
 # didn't give is asked again next time. onto is read from the same note as the tip after, so never differs for one key
 PAIRS = "rebase-pairs.json"
 _PAIRED: dict[str, tuple[dict[str, str], list[str]]] = {}
+# `git log`'s diff with every setting that changes it fixed, so a commit's patch id and file key are the same whatever
+# the person's git config or attributes (githistory's ids and file keys, and a rebase's pairs here): diff.renames,
+# diff.algorithm, diff.context, diff.interHunkContext, diff.suppressBlankEmpty, diff.noprefix, diff.submodule,
+# core.abbrev, core.quotePath, textconv drivers, a `-diff` or `binary` attribute (--text diffs every file as text),
+# signatures
+FIXED_CONFIG = ("-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false")
+FIXED_DIFF = (
+    "--no-renames",
+    "--full-index",
+    "--no-textconv",
+    "--no-ext-diff",
+    "--no-color",
+    "--text",
+    "--diff-algorithm=myers",
+    "-U3",
+    "--inter-hunk-context=0",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--no-show-signature",
+)
 
 
 class Unanswered(Exception):
@@ -55,17 +76,16 @@ def _git(at: str, *args: str, stdin: str | None = None, deadline: float | None =
         raise Unanswered()
     argv = [programpaths.require_program("git"), "-C", at, *args]
     try:
-        if stdin is None:
-            r = programruns.run_captured(argv, "chat-tracking", timeout=left)
-        else:
-            r = programruns.run_process(
-                argv, "chat-tracking", input=stdin, capture_output=True, text=True, timeout=left
-            )
+        # read as bytes and decoded here: a commit's diff needn't be UTF-8, and text mode turns a lone carriage return
+        # into a line end, which cuts a binary file's diff short and gives two different commits one patch id
+        said = None if stdin is None else stdin.encode("utf-8", "surrogateescape")
+        r = programruns.run_process(argv, "chat-tracking", input=said, capture_output=True, timeout=left)
     except (OSError, subprocess.TimeoutExpired):  # not answered: no copy found now, looked for again next time
         if deadline is not None:
             raise Unanswered() from None
         return None
-    return r.stdout if r.returncode == 0 else None  # git's no (a folder that isn't a repo): no copy, as an answer
+    out = r.stdout.decode("utf-8", "surrogateescape")
+    return out if r.returncode == 0 else None  # git's no (a folder that isn't a repo): no copy, as an answer
 
 
 def count_commit_lines(folder: str, sha: str, files: int | None = None) -> tuple[int, int] | None:
@@ -193,9 +213,8 @@ def _paired(at: str, move: Move, deadline: float | None = None) -> tuple[dict[st
     ids: dict[str, str] = {}
     for side in (old.split(), new.split()):
         text = "\n".join(side) + "\n"
-        log = _git(
-            at, "log", "--stdin", "--no-walk=unsorted", "-p", "--format=commit %H", stdin=text, deadline=deadline
-        )
+        ask = [*FIXED_CONFIG, "log", "--stdin", "--no-walk=unsorted", "-p", "--format=commit %H", *FIXED_DIFF]
+        log = _git(at, *ask, stdin=text, deadline=deadline)
         pids = _git(at, "patch-id", "--stable", stdin=log, deadline=deadline) if log else None
         if pids is None:
             return None
@@ -296,7 +315,7 @@ def branches_at(at: str, commit: object, deadline: float | None = None) -> list[
     if not isinstance(commit, str) or not commit:
         return []
     out = _git(
-        at, "for-each-ref", f"--points-at={commit}", "--format=%(refname:short)", "refs/heads", deadline=deadline
+        at, "for-each-ref", f"--points-at={commit}", "--format=%(refname:lstrip=2)", "refs/heads", deadline=deadline
     )
     return (out or "").split()
 
@@ -308,6 +327,10 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
     force for the original (its last: a commit stamped again for another thread is that thread's, one taken back with
     `unfiled` is no thread's). With folders, only the stamps made in the repos they're in (a step's own); else every
     stamp's.
+
+    A refresh and a hook can see one rebase at once: git is asked with no lock held, then the stamps are read again
+    and the copies' written under the file's lock, so one the other stamped meanwhile is left (own.held: past
+    levers.HOOK_FILE_WAIT_SECONDS it raises, with nothing written).
     """
     path = os.path.join(home, MARKS)
     marks = read_stamps(home)
@@ -344,10 +367,13 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
             got = count_commit_lines(by_repo[key][0], new) if typed and "added" in m else None
             typed.update(dict(zip(LINES, got)) if got else {})
             lines.append({**kept, "sha": new, "copy_of": sha, **typed})
-    if lines:
-        with open(path, "a") as fh:
-            fh.write("".join(json.dumps(line) + "\n" for line in lines))
-        log_copies(home, lines)
+    if not lines:
+        return 0
+    with own.held(path + ".lock", levers.HOOK_FILE_WAIT_SECONDS):
+        already = {m.get("sha") for m in read_stamps(home)}
+        lines = [line for line in lines if line["sha"] not in already]
+        base.append_lines(path, lines)
+    log_copies(home, lines)
     return len(lines)
 
 
@@ -358,7 +384,7 @@ def log_copies(home: str, lines: list[dict[str, object]]) -> None:
     rebased.
 
     So the thread read from its log alone lists the commit by its copy's ID, in its original's place
-    (threadlog.rebuild_thread). Each typed thread's three files are then written again from its log
+    (threadrecord.fold_events). Each typed thread's three files are then written again from its log
     (threadfiles.write_files), so a step done on the original reads re-run.
     """
     import threadfiles  # lazy: start-up
@@ -439,15 +465,6 @@ def read_stamps(home: str) -> list[dict[str, object]]:
 
     path = os.path.join(home, MARKS)
     try:
-        with own.open_text(path) as fh:
-            return [d for d in (_line(x) for x in fh) if d]
+        return [d for d in base.json_records(own.read_lines(path)) if d]
     except OSError:  # no commit stamped yet
         return []
-
-
-def _line(text: str) -> dict[str, object] | None:
-    try:
-        d = json.loads(text)
-    except ValueError:  # a line cut short as it was written: not a stamp
-        return None
-    return d if isinstance(d, dict) else None

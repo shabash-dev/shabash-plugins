@@ -219,7 +219,7 @@ ENTRIES_PRESSED: dict[str, tuple[tuple[str, str], ...]] = {
     "claude": (("PostToolUseFailure", "session_event.py"),),
     "cursor": (("postToolUseFailure", "session_event.py"),),
 }
-# the helper's calls that save, approved in each agent so none stops to ask; its three questions are approved nowhere
+# the helper's calls that save, approved in each agent so none stops to ask; its four questions are approved nowhere
 SAVES = ("save_task", "save_checklist", "save_plan", "start_ask", "add_decision", "name_issue")
 # each agent's: Claude Code's leave out save_checklist; Grok Build's none, as it asks before each save
 # with its own "Always allow" (hooks.HELPERS); and the ones an older install showed and wrote, when there
@@ -372,7 +372,7 @@ BRING_IN_CHOICES = ("merge", "rebase")
 # where each thread's PR goes (Workflow → PR; for people who don't want their agent making feature branches):
 # into its chat's feature branch, which reaches the default branch in one PR of its own, or straight into the default branch
 THREAD_PR_CHOICES = ("feature", "main")
-# why a repo is the person's own or a team's (gitwho.repo_kind, docs/SETTINGS.md §4.4), first that applies first: their
+# why a repo is the person's own or a team's (repokind.repo_kind, docs/SETTINGS.md §4.4), first that applies first: their
 # press in Settings, their Shabash team's list, a fork, who GitHub gave access ("access" when someone else has it,
 # "only_you" when no one does), and only where GitHub hasn't said, others committing to the default branch; else
 # their own
@@ -555,6 +555,12 @@ DRAFT_CHOICES = frozenset({"waiting", "approved", "dropped", "sent", "posted"})
 # And as its file can say: stale is a run's own word for a draft it retired because it waited too long unsent.
 DRAFT_STATUSES = DRAFT_CHOICES | {"stale"}
 
+# ---------- A repo's package manager (repo_profile, loadcheck) ----------
+
+# the JavaScript package managers that run a package's test script as `<manager> test` (repo_profile._node) and whose
+# test or build script is a heavy job (loadcheck.heavy_words)
+NODE_PACKAGE_MANAGERS = ("npm", "pnpm", "yarn", "bun")
+
 # ---------- Codex (codex.py, and the Stop hook) ----------
 
 # A Codex session's source (its session file's first line) for a run with no one at the keyboard; and with its own
@@ -622,7 +628,7 @@ MIGRATION_STATES: tuple[MigrationState, ...] = ("applied", "changed", "unseen")
 # Why a work copy is, or isn't, spent (workcopies.state_of): one per copy, and state_of covers them all
 # (tests/test_workcopies.py walks the list, so a state added without an answer fails)
 COPY_STATES = ("own-folder", "in-use", "dirty", "unmerged", "spent-merged", "spent-closed")
-# Whether a chat may work in a repo's own folder, or needs a copy of its own (gitwho.folder_state; tests/test_gitwho.py
+# Whether a chat may work in a repo's own folder, or needs a copy of its own (taskbranch.folder_state; tests/test_gitwho.py
 # fails on a case added without an answer)
 FOLDER_STATES = ("free-default", "free-no-thread", "free-mine", "free-finished", "taken", "unknown")
 
@@ -664,14 +670,39 @@ NOTIFICATION: Final = "Notification"
 PRE_COMPACT: Final = "PreCompact"
 PERMISSION_REQUEST: Final = "PermissionRequest"
 
+# the notices (a Notification's notification_type) that wait on the person: a permission, an MCP server's form or link, a
+# background session's or teammate's question, a usage limit's wait that ended and goes on only when they act, and the
+# reason older builds' own guard gave ("gate"). Every other one tells them something and asks nothing (a finished turn
+# left idle, a sign-in done, a form answered, a background session finished), as is any Claude Code adds later
+ASKING_NOTICES = (
+    "permission_prompt",
+    "elicitation_dialog",
+    "elicitation_url_dialog",
+    "agent_needs_input",
+    "quota_auto_resume_stale",
+    "quota_auto_resume_disabled",
+    "gate",
+)
+
+
+def is_asking_notice(notice: object, said: object) -> bool:
+    """Whether a Notification asks the person something, by its type, or its words with no type.
+
+    The one notice with no type that asks nothing is Claude Code's that a finished turn has sat idle a minute.
+    """
+    if notice:
+        return notice in ASKING_NOTICES
+    return "waiting for your input" not in (said.lower() if isinstance(said, str) else "")
+
 
 # ---------- A session's events (~/.shabash/events.jsonl) ----------
 
 # each line's event: the hook events session_event keeps (a prompt, a turn's end, a notice), Resumed (working again after
-# asking you), Task (Claude named its task), SessionStart, and Pushed (a push or PR, after_tool.sent_to_github); the
-# cloud inbox files UserPromptSubmit, Stop and Notification the same way (its PostToolUse, a cloud step's commits, logs
-# no line). tools/soak.py's made-up world also writes PostToolUse lines, which read as None: no comparison names it
-LOGGED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed")
+# asking you), Task (Claude named its task), SessionStart, Pushed (a push or PR, after_tool.sent_to_github), and Merged
+# (a PR merge the agent ran, merge_runs.log); the cloud inbox files UserPromptSubmit, Stop and Notification the same way
+# (its PostToolUse, a cloud step's commits, logs no line). tools/soak.py's made-up world also writes PostToolUse lines,
+# which read as None: no comparison names it
+LOGGED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed", "Merged")
 # the events session_event files a chat by (a tool's run among them: a commit stamped), and so the ones the cloud hook
 # sends for the Mac's hook to file (cloudinbox.EVENTS; a cloud step's PostToolUse only for its commits)
 FILED_EVENTS = ("UserPromptSubmit", "Stop", "Notification", "PostToolUse")
@@ -765,7 +796,7 @@ CLOUD_AGENTS = ("cursor", "copilot")
 # Setup is done (laterasks.js), tickets on Not started, the others on Threads
 LATER_ASKS = ("tickets", "rules", "reports")
 # Where work opens (Settings, shabash.config.json → "launcher"): a terminal, an editor (VS Code, Cursor, JetBrains), the clipboard, the Claude app,
-# or one of the terminals that open in a folder by name (srv_terminal.OTHER_TERMINALS, the last four).
+# or one of the terminals that open in a folder by name (sessionroute.OTHER_TERMINALS, the last four).
 LAUNCHERS = (
     "tmux",
     "iTerm",
@@ -971,7 +1002,9 @@ if TYPE_CHECKING:
     TestKind = Literal["claude", "you", "team", "time"]
     TestResult = Literal["passed", "failed"]
     GhPrState = Literal["OPEN", "CLOSED", "MERGED"]
-    LoggedEvent = Literal["UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed"]
+    LoggedEvent = Literal[
+        "UserPromptSubmit", "Stop", "Notification", "Resumed", "Task", "SessionStart", "Pushed", "Merged"
+    ]
     PrGuideKind = Literal["format", "template"]
     TerminalWaitKind = Literal["open", "focus", "run", "close"]
     TeamChangeKind = Literal["pr", "straight"]

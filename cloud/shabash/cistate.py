@@ -25,12 +25,29 @@ def is_gh_pr(x: object) -> TypeGuard[GhPR]:
 PENDING = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", ""})
 
 
+_NO_TIME = (
+    "0001-01-01T00:00:00Z"  # what gh gives for a time that hasn't happened: a queued run's start, a running one's end
+)
+_NOT_BEGUN = "~"  # sorts after every ISO time: a run still to begin is the newest
+
+
+def _began(c: GhCheck) -> str:
+    """When a check's run began, as text that sorts by time.
+
+    By its start, as gh pr checks picks a check's latest run: an old run can end after a newer one began. A run that
+    gives no start is placed by when it was made, then by when it ended, and one still waiting to begin is the newest.
+    """
+    times = [t for t in (c.get("startedAt"), c.get("createdAt"), c.get("completedAt")) if t and t != _NO_TIME]
+    waiting = (c.get("conclusion") or c.get("state") or c.get("status") or "").upper() in PENDING
+    return times[0] if times else _NOT_BEGUN if waiting else ""
+
+
 def keep_latest_runs(rollup: Iterable[GhCheck] | None) -> list[GhCheck]:
     """Each check's latest run only: a cancelled run that was re-run and passed isn't a failure any more."""
     by = {}  # type: dict[tuple[object, ...], tuple[str, GhCheck]]
     for c in rollup or []:
         key = (c.get("workflowName") or "", c.get("name") or c.get("context") or "")
-        at = c.get("completedAt") or c.get("startedAt") or c.get("createdAt") or ""
+        at = _began(c)
         if not key[1] or key not in by or at >= by[key][0]:
             by[key if key[1] else (id(c),)] = (at, c)
     return [c for _, c in by.values()]
@@ -129,12 +146,26 @@ def pr_heads(home: str) -> Callable[[str], Optional[tuple[str, dict[str, str], d
     """
 
     def read(url: str) -> Optional[tuple[str, dict[str, str], dict[str, str]]]:
-        pr = _open_prs(home).get(url)
+        kept = _open_prs(home)
+        pr = kept.get(url) or kept.get(_url_now(home, url))
         head = pr.get("headRefOid") if pr else None
         got = read_job_states(pr.get("statusCheckRollup")) if pr and isinstance(head, str) and head else None
         return (str(head), got, job_links(pr.get("statusCheckRollup") if pr else None)) if got else None
 
     return read
+
+
+def _url_now(home: str, url: str) -> str:
+    """Return a PR's address under the name its repo has now, as GitHub's answers give it.
+
+    url itself when the repo wasn't renamed."""
+    import ghrepo  # lazy: start-up
+
+    names = ghrepo.names_now(home)
+    owner, _, rest = url.removeprefix("https://github.com/").partition("/")
+    name, _, page = rest.partition("/")
+    now = names.get(f"{owner}/{name}".lower())
+    return f"https://github.com/{now}/{page}" if now else url
 
 
 # github.json's open PRs by address, by the file's identity as last read (_open_prs): read once for each state of it

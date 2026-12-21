@@ -16,23 +16,28 @@ work in their own fork, open PRs into its main and keep `upstream` only to bring
 only makes Shabash ask (macfix.py), and changes nothing yet. A remote pointing at the parent still matters once they
 pick the parent: its branches are the parent's (remote_for).
 
-Pure: the callers read git and the files, and pass the facts in. The engine (gitstate.py) and the receipt
+The callers read git and the files, and pass the facts in; only names_now reads a file itself. The engine (gitstate.py) and the receipt
 (receipt.py, which runs from the plugin with a byte copy of this file beside it: mac/build.sh) decide the same way.
-Standard library only.
+Standard library, and own for names_now's file.
 """
 
 from __future__ import annotations
 
-import re
-from typing import Callable, Optional, Sequence
+import os, re
 
-# git(*args) in a checkout: its output; "" when git says no (no such remote or setting); None when it doesn't answer
-Git = Callable[..., Optional[str]]
+import own  # Shabash's own files
+
+TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
+if TYPE_CHECKING:
+    from typing import Callable, Mapping, Optional, Sequence
+
+    # git(*args) in a checkout: its output; "" when git says no (no such remote or setting); None when it doesn't answer
+    Git = Callable[..., Optional[str]]
 
 # in the data folder: {a ticked folder: [its remote's address, the repo asked about, {"parent": its parent or "", "id": its
 # id on GitHub, "names": the names asked about and answered for that id}]} (ghrepo_read.fork_parent)
 FORKS_FILE = "gh-forks.json"
-# who has access to each ticked folder's repo on GitHub, as it last said (ghrepo_read.access_people; gitwho.worked_kind)
+# who has access to each ticked folder's repo on GitHub, as it last said (ghrepo_read.access_people; repokind.worked_kind)
 ACCESS_FILE = "gh-access.json"
 RESOLVED = r"^remote\..*\.gh-resolved$"  # git config's key gh keeps `gh repo set-default` in (git config --get-regexp)
 
@@ -119,6 +124,65 @@ def known_as(forks: object, folder: str, repo: str | None) -> list[str]:
     said = entry[2] if isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], dict) else {}
     names = [n for n in said.get("names") or [] if isinstance(n, str)]
     return names_of(*names) if any(is_same_repo(n, repo) for n in names) else [repo] if repo else []
+
+
+# {a repo's old name, in lowercase: its name now} by the identity of the FORKS_FILE it was read from (names_now)
+_NAMES: list[tuple[tuple[str, int, int], dict[str, str]]] = []
+
+
+def names_now(home: str) -> dict[str, str]:
+    """Return each renamed repo's old names, in lowercase, with the name it has now.
+
+    From what FORKS_FILE in the data folder home already keeps, read again only when the file changes."""
+    path = os.path.join(home, FORKS_FILE)
+    try:
+        st = own.read_stat(path)
+    except OSError:  # GitHub not asked about any repo yet
+        return {}
+    at = (path, st.st_mtime_ns, st.st_size)
+    if not _NAMES or _NAMES[0][0] != at:
+        _NAMES[:] = [(at, _old_names(own.read_dict(path) or {}))]
+    return _NAMES[0][1]
+
+
+def _old_names(forks: Mapping[str, object]) -> dict[str, str]:
+    """Return each old name that leads to one renamed repo, with its name now.
+
+    forks is what FORKS_FILE holds. A repo is one id on GitHub, whichever folders have it. An old name counts only while it leads to one repo: not
+    one that a repo here has now, nor one that two repos had. A folder that heard the name before a rename says
+    nothing against one that heard the new name after it."""
+    known = [e[2] for e in forks.values() if isinstance(e, list) and len(e) == 3 and isinstance(e[2], dict)]
+    lists: dict[str, list[list[str]]] = {}  # a repo's id: each folder's names for it, the one it had then first
+    for said in known:
+        names = [n for n in said.get("names") or [] if isinstance(n, str)]
+        if isinstance(said.get("id"), str) and said["id"] and names:
+            lists.setdefault(said["id"], []).append(names)
+    now, had = {}, {}  # type: dict[str, str], dict[str, set[str]]
+    for repo, each in lists.items():
+        older = {n.lower() for _then, *before in each for n in before}
+        first = {names[0].lower(): names[0] for names in each}
+        newest = [n for low, n in first.items() if low not in older] if len(first) > 1 else list(first.values())
+        if len(newest) != 1:
+            continue  # its folders disagree on its name now
+        now[repo] = newest[0]
+        for n in older | set(first):
+            had.setdefault(n, set()).add(repo)
+    taken = {n.lower() for n in now.values()}
+    return {n: now[next(iter(repos))] for n, repos in had.items() if len(repos) == 1 and n not in taken}
+
+
+def name_now(repo: str, names: Mapping[str, str]) -> str:
+    """Return the name a repo has now, or the one given when nothing says it was renamed.
+
+    names: the renamed repos' (names_now)."""
+    return names.get(repo.lower(), repo)
+
+
+def is_one_repo(a: str | None, b: str | None, names: Mapping[str, str]) -> bool:
+    """Whether two names are one repo, in any case and across a rename.
+
+    Each is owner/name; names: the renamed repos' (names_now)."""
+    return bool(a and b) and is_same_repo(name_now(str(a), names), name_now(str(b), names))
 
 
 def reached_by(names: list[str], taken: list[str]) -> list[str]:

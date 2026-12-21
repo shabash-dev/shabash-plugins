@@ -272,7 +272,7 @@ def is_within(path: str, top: str) -> bool:
     NFD) as the same, so a path that differs from top in those alone is in it when the disk says both are one folder:
     only such a path is looked up (two stats), and where a disk tells them apart they are two folders.
     """
-    if path == top or path.startswith(top.rstrip(os.sep) + os.sep):
+    if base.is_under(path, top):
         return True
     head = os.sep.join(path.split(os.sep)[: len(top.split(os.sep))])
     try:
@@ -320,7 +320,7 @@ def worktree_home(path: str) -> tuple[str, str] | None:
     without it.
     """
     for app, home, _mac_app in WORKTREE_HOMES:
-        if path == home or path.startswith(home.rstrip(os.sep) + os.sep):
+        if base.is_under(path, home):
             return app, home
     return None
 

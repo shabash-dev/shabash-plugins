@@ -28,7 +28,7 @@ import base, childprocesses, reads
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
     import gzip, subprocess, tarfile
-    from typing import IO, Callable, Iterable, Iterator, Literal, Mapping, Sequence
+    from typing import IO, Callable, Iterable, Iterator, Mapping, Sequence
 
 CODE = os.path.dirname(os.path.abspath(__file__))  # Shabash's own code: this file's folder, in the app or a checkout
 # the app this code ships in: Shabash.app/Contents, whose Resources/engine is CODE and whose MacOS holds its programs
@@ -39,7 +39,7 @@ SHIPPED = os.path.dirname(CODE) if os.path.basename(CODE) in ("hooks", "scripts"
 
 
 def _under(p: str, roots: Sequence[str]) -> bool:
-    return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+    return any(base.is_under(p, r) for r in roots)
 
 
 def is_own_path(path: str) -> bool:
@@ -236,7 +236,23 @@ def write_json(path: str, value: object) -> None:
     Two writers, in one process or two, never share a temp file (replace_through_temp).
     """
 
-    replace_through_temp(_mine(path), json.dumps(value), 0o666)
+    write_text(path, json.dumps(value))
+
+
+def write_text(path: str, text: str) -> None:
+    """Write one of Shabash's own files whole.
+
+    A full disk or a stopped process leaves the old file as it was.     Raises OSError when it can't be written.
+    """
+    replace_through_temp(_mine(path), utf8_of(text), 0o666)
+
+
+def utf8_of(text: str) -> bytes:
+    """Return text's bytes for one of Shabash's own files, with "?" for half of an emoji cut in two.
+
+    Chat text can hold one: an agent's JSON writes it as an escape, and no UTF-8 file can hold it.
+    """
+    return text.encode("utf-8", "replace")
 
 
 def temp_beside(path: str, mode: int, suffix: str = ".tmp") -> tuple[int, str]:
@@ -350,17 +366,6 @@ def replace_through_temp(
             last_look()
 
 
-def open_text_to_write(path: str, mode: Literal["w", "a"], encoding: str | None = None) -> IO[str]:
-    """Open one of Shabash's own files to write or add text.
-
-    It's as the builtin open(path, mode) does.
-
-    A read uses open_text or open_bytes, and a file whose bytes are rewritten in place open_update_bytes.
-    """
-
-    return builtins.open(_mine(path), mode, encoding=encoding)
-
-
 def open_update_bytes(path: str) -> IO[bytes]:
     """Open one of Shabash's own files to read and rewrite its bytes in place.
 
@@ -396,6 +401,57 @@ def open_bytes(path: str) -> IO[bytes]:
     """
 
     return builtins.open(_mine(path), "rb")
+
+
+_DAMAGE_SAID: set[str] = set()  # the damage this process has looked for in errors.log: said there already, or now
+
+
+def _is_logged(where: str) -> bool:
+    """Say whether the error log already has an entry for this place. One that can't be read has none."""
+    try:
+        with open_bytes(os.path.join(base.data_home(), base.ENGINE_LOG.name)) as fh:
+            return f" {where}\n".encode() in fh.read()
+    except OSError:
+        return False
+
+
+def _say_damage(path: str, at: int) -> None:
+    """Write to the error log that a file holds a byte that isn't text, once however often it's read.
+
+    It's called while the decoding error is handled, at the byte's place in the file. Every hook is a new process and
+    each reads these files again, so the log itself is asked whether it has the line: only a damaged file costs that.
+    """
+    if f"{path} byte {at}" in _DAMAGE_SAID:
+        return
+    _DAMAGE_SAID.add(f"{path} byte {at}")
+    where = f"own.read_lines {os.path.relpath(path, base.data_home())} byte {at}"
+    if not _is_logged(where):
+        base.log_failure(where)
+
+
+def text_of(raw: bytes, path: str, start: int = 0) -> str:
+    """Decode bytes read from one of Shabash's own files, leaving out any that aren't text.
+
+    One damaged byte costs only itself: the rest of its line and every other line are kept, and errors.log says which
+    file and where its first such byte is. start is where in the file raw begins.
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        _say_damage(path, start + e.start)
+        return raw.decode("utf-8", "ignore")
+
+
+def read_lines(path: str) -> list[str]:
+    """Read every line of one of Shabash's files that holds a record a line, without their line ends.
+
+    The one way such a file is read, so a byte that isn't text never stops its reader (text_of). A line it leaves
+    that isn't a record is the reader's to skip, as one cut off mid-write is. Raises OSError when the file can't be
+    read.
+    """
+    with open_bytes(path) as fh:
+        lines = text_of(fh.read(), path).replace("\r\n", "\n").split("\n")
+    return lines if lines[-1] else lines[:-1]  # the last line's own end starts no line
 
 
 def os_open(path: str, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
@@ -474,8 +530,7 @@ def open_made(d: int, name: str, flags: int, mode: int = 0o666) -> int:
     writer made it in between, opened as theirs. On macOS an open that may make a file at a folder's fd, without
     O_EXCL, can raise FileNotFoundError while another process is making that same file (racing writers on a new
     thread's log lose a line); one that only opens, or only makes, can't. The one shape for every such open: a
-    thread's log and its lock (threadlog), a company's index lock (listindex) and a file written below a folder
-    (belowfiles).
+    thread's log and its lock (threadlog), and a company's index lock (listindex).
 
     What can happen between its steps: two writers both find nothing, one makes it, the other's make says it's there
     and it opens that one; a writer finds nothing while another has just made it, and its make says so the same way; a
@@ -650,10 +705,12 @@ def start_process(
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
     start_new_session: bool = False,
+    errors: str | None = None,
 ) -> subprocess.Popen[str]:
     """Start one of Shabash's own programs without waiting for it to end.
 
-    It's subprocess.Popen, its output as text; the program records what it reads itself.
+    It's subprocess.Popen, its output as text (errors: how bytes that aren't text are read, as open's); the program
+    records what it reads itself.
     """
     import subprocess  # lazy: start-up
 
@@ -667,18 +724,22 @@ def start_process(
         env=env,
         start_new_session=start_new_session,
         text=True,
+        errors=errors,
     )
 
 
 def start_detached_process(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
     """Start one of Shabash's own programs so that it goes on after the hook that started it ends.
 
-    It's started by start_process with no input or output, in a session of its own.
+    It's started by start_process under detached (detached.py), in a session of its own with no input or output.
+    The hook returns at once, so detached waits for the program in its place and writes one that fails to
+    hook-errors.log, as launchd does for a job with a StandardErrorPath (detached.run_program).
     """
     import subprocess  # lazy: start-up
 
+    waits = [os.path.join(CODE, "detached")] if base.COMPILED else [sys.executable, os.path.join(CODE, "detached.py")]
     return start_process(
-        argv,
+        waits + list(argv),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

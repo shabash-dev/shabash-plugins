@@ -7,7 +7,7 @@ neither is a note of the agent's to go past:
 
   the note                                           sent back when the turn ends with
   merge the default branch in when behind it         the branch behind origin/<default> as this Mac last fetched it,
-    (gitwho.keep_current_now)                        where the agent does git and may pull (work_level.keep_up's terms)
+    (taskbranch.keep_current_now)                        where the agent does git and may pull (work_level.keep_up's terms)
   a migration's number                               the branch adding a migration whose number origin/<default> has
     is its own                                       for another file (applied.find_taken_number)
   apply a migration once it's merged                 a migration a commit of this chat added, now on origin/<default>,
@@ -162,7 +162,7 @@ def _taken(cwd: str | None, w: ChatPlace | None) -> tuple[str, str] | None:
         # no origin/<default> here (never fetched), or git said no: nothing to compare against, so no note
         return [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else []
 
-    added = git("diff", "--name-only", "--diff-filter=A", "-z", "--merge-base", base)
+    added = git("diff", "--name-only", "--diff-filter=A", "-z", "--merge-base", base, "--")
     for p in gates.paths_of(added, gates.repo_rules(top), applied.KIND):
         n = applied.find_migration_number(p)
         if not n:
@@ -239,7 +239,7 @@ def _merged_added(top: str, base: str, shas: list[str]) -> list[str] | None:
     Merged means on the base as this Mac last fetched it."""
     # every commit on the default branch as this Mac last fetched it, in one read (a chat's commit is merged when it's
     # one of them); none when there's no origin/<default> here
-    r = _git(top, "rev-list", base)
+    r = _git(top, "rev-list", base, "--")
     on_base = set(r.stdout.split()) if r.returncode == 0 else set()
     merged = [h for h in dict.fromkeys(shas) if h in on_base]  # not merged as this Mac last fetched it: not yet
     if not merged:

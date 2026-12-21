@@ -7,9 +7,9 @@ Part of the session-event hook (session_event.py).
 
 from __future__ import annotations
 
-import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
+import os  # datetime and subprocess load where they're used: after most tool calls neither is needed
 from typing import NamedTuple  # the hooks that load this module have loaded typing already (gitplace)
-import own, taskbox, threadid  # the hooks' shared modules, most of them copies of the engine's
+import base, own, taskbox, threadid  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -162,10 +162,7 @@ def keep_mark(home: str, sid: str, said: TookMark, t: int | None = None) -> Took
 
         if turns.sent_turn(home, sid):  # filed in a turn a Stop send of Shabash's started (status_note.parked)
             rec["sent"] = True
-    d = os.path.join(home, "marks")
-    os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, sid + ".jsonl"), "a") as fh:
-        fh.write(json.dumps(rec) + "\n")
+    base.append_lines(os.path.join(home, "marks", sid + ".jsonl"), [rec])
     if isinstance(rec.get("id"), str):  # the chat took up (or filed) this thread, by its ID: the store says so at once
         import threadstore
 
@@ -175,11 +172,8 @@ def keep_mark(home: str, sid: str, said: TookMark, t: int | None = None) -> Took
 
 def jsonl(path: str) -> list[dict[str, object]]:
     """A JSON-lines file's records with a task, in order: its marks, or the commits stamped with one."""
-    import bgjobs
-
     try:
-        with own.open_text(path) as fh:
-            return [m for m in bgjobs.read_json_records(fh) if isinstance(m.get("task"), str) and m["task"]]
+        return [m for m in base.json_records(own.read_lines(path)) if isinstance(m.get("task"), str) and m["task"]]
     except OSError:  # none yet
         return []
 

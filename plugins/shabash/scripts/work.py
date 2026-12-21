@@ -150,6 +150,7 @@ def session_titles(ids: Iterable[str]) -> Tuple[Dict[str, Optional[str]], Set[st
     for sid in ids:
         for path in glob.glob(os.path.join(HOME, "projects", "*", glob.escape(sid) + ".jsonl")):
             kept.add(sid)
+            given: Optional[str] = None
             try:
                 with open(path, errors="ignore") as fh:
                     for line in fh:
@@ -159,7 +160,8 @@ def session_titles(ids: Iterable[str]) -> Tuple[Dict[str, Optional[str]], Set[st
                             row = json.loads(line)
                         except ValueError:
                             continue  # a line cut off mid-write: the titles after it still count
-                        titles[sid] = row.get("customTitle") or row.get("aiTitle") or titles.get(sid)
+                        given = row.get("customTitle") or given  # a name the person gave stays over Claude Code's own
+                        titles[sid] = given or row.get("aiTitle") or titles.get(sid)
             except OSError:
                 pass
     return titles, kept

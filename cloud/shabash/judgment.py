@@ -1,6 +1,6 @@
-"""Find shortcuts in added code, and check what a task's plan says it read and reuses.
+"""Hold the patterns that find a shortcut in code, and check what a task's plan names.
 
-The shortcuts are patterns over an added line where a principle applies: a match made by a guess (a commit's
+The shortcuts are patterns over a line of code where a principle applies: a match made by a guess (a commit's
 message, names or titles compared, a similarity score, a time window, an id built from a name) and one value
 kept of many (the first, the top few, the biggest). Over the whole repo it's tools/shortcuts.py that reads
 them (ENGINEERING.md §1); a recorded thread's plan names its design and its checks itself
@@ -13,20 +13,20 @@ What each guards against: commits matched to GitHub's by their message cover for
 instead of pushing the one commit; a chat filed under the first folder it ran in and cut to its top branches drops
 the branch its PR was made on.
 
-Hook-only: imports nothing outside the standard library but the modules the hooks carry (fixcheck, docsread, reads).
+Hook-only: imports nothing outside the standard library but the modules the hooks carry (docsread, programruns).
 """
 
 from __future__ import annotations
 
 import re
 
-import docsread, fixcheck, programruns  # reads: the git it runs, and why (a copy of the engine's)
+import docsread, programruns  # reads: the git it runs, and why (a copy of the engine's)
 
 
 # ---------- a match made by a guess where an ID exists ----------
 
 TEXT = r"(subject|title|message|msg|summary|label|name|body|description)s?"
-# each kind of guess and its pattern over an added line, matched without regard to case
+# each kind of guess and its pattern over a line, matched without regard to case
 GUESS_PATTERNS = {
     # a commit's message or subject read from git, to match on
     # not a shortcut: the pattern that finds one
@@ -70,52 +70,6 @@ def statement(lines: list[str], i: int) -> str:
         if depth <= 0:
             break
     return text
-
-
-def guesses(diff: str) -> list[tuple[str, int, str]]:
-    """List the added code lines that match things by a guess or keep one value of many.
-
-    Each is (path, line, kind), from a unified diff, first per file and kind; a test or a comment isn't read.
-    kind is a key of GUESS_PATTERNS or KEPT_PATTERNS.
-
-    A sort the formatter broke over lines is read with the added lines after it.
-    """
-    out: list[tuple[str, int, str]] = []
-    seen: set[tuple[str, str]] = set()
-    path, line = "", 0
-    rows = diff.splitlines()
-    for i, raw in enumerate(rows):
-        if raw.startswith("+++ "):
-            path = fixcheck.new_path(raw)
-            continue
-        if raw.startswith(("--- ", "diff ", "index ")):
-            continue
-        h = fixcheck.HUNK.match(raw)
-        if h:
-            line = int(h.group(1))
-            continue
-        if raw.startswith("-"):
-            continue
-        if not raw.startswith("+"):
-            line += 1  # a context line
-            continue
-        text = raw[1:]
-        code = path and fixcheck.CODE_FILE.search(path) and not fixcheck.TEST_FILE.search(path)
-        if code and not fixcheck.COMMENT.match(text):
-            whole = text
-            if "sorted(" in text:
-                run = [text]
-                for nxt in rows[i + 1 : i + 6]:
-                    if not nxt.startswith("+") or nxt.startswith("+++ "):
-                        break
-                    run.append(nxt[1:])
-                whole = statement(run, 0)
-            for kind, pat in GUESSES:
-                if (path, kind) not in seen and pat.search(whole):
-                    seen.add((path, kind))
-                    out.append((path, line, kind))
-        line += 1
-    return out
 
 
 # ---------- a thread's plan and its repo's own docs (docsread.py) ----------

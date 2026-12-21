@@ -57,11 +57,10 @@ def keep_count(e: Event) -> None:
     folder = _folder(e)
     home, sid = flags.find_data_home(), agentio.session_id(e)
     p = _path(home, sid, e) if folder else None
-    n = _git(folder, "rev-list", "--walk-reflogs", "--count", "HEAD") if folder and p else None
+    n = _git(folder, "rev-list", "--walk-reflogs", "--count", "HEAD", "--") if folder and p else None
     if p and folder and n and n.isdigit():
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        with own.open_text_to_write(p, "w") as fh:
-            fh.write(f"{folder}\n{n}")
+        own.write_text(p, f"{folder}\n{n}")
 
 
 def made(home: str, sid: str, e: Event) -> ScriptedCommits | None:
@@ -76,12 +75,12 @@ def made(home: str, sid: str, e: Event) -> ScriptedCommits | None:
         os.remove(p or "")
     except (OSError, ValueError):
         return None
-    now = _git(folder, "rev-list", "--walk-reflogs", "--count", "HEAD")
+    now = _git(folder, "rev-list", "--walk-reflogs", "--count", "HEAD", "--")
     gained = int(now) - int(was) if now and now.isdigit() and was.isdigit() else 0
     if gained <= 0:
         return folder, []
-    log = _git(folder, "log", "--walk-reflogs", f"-n{gained}", "--format=%H%x09%gs", "HEAD") or ""
-    branch = _git(folder, "symbolic-ref", "--short", "-q", "HEAD") or ""
+    log = _git(folder, "log", "--walk-reflogs", f"-n{gained}", "--format=%H%x09%gs", "HEAD", "--") or ""
+    branch = (_git(folder, "symbolic-ref", "-q", "HEAD") or "").removeprefix("refs/heads/")
     got = [line.split("\t", 1) for line in log.splitlines() if "\t" in line]
     return folder, [
         (sha, COMMIT_REASON.sub("", gs)[:120], branch) for sha, gs in reversed(got) if COMMIT_REASON.match(gs)

@@ -189,6 +189,7 @@ PROFILE: dict[str, object] = dict(
             "Notes that Cursor is still working.",
             "Notes that a check Cursor ran for its thread passed.",
         ),
+        ("postToolUseFailure", "session_event.py"): ("Notes that a check Cursor ran for its thread failed.",),
     },
     # a chat starting gets the checklist note, and never Claude Code's rules again after it shortens a chat
     # (session_event.given_again is Claude Code's alone)

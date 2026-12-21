@@ -125,9 +125,9 @@ OWN_CLAUDE_SHAPED_HOOKS: dict[str, object] = dict(
 # start, and with no event for waiting on the person: Copilot CLI's, Goose's and OpenCode's
 WATCHED_PROMPT_HOOKS: dict[str, object] = {**OWN_CLAUDE_SHAPED_HOOKS, "note_each_prompt": False, "says_waiting": False}
 
-# what only Claude Code does, off: run Shabash's reviewer agent, and write a task's file under ~/.shabash without
+# what only Claude Code does, off: write a task's file under ~/.shabash without
 # asking; and no refusal keys of its own beside Claude Code's, which Copilot CLI and Goose add over this
-NO_CLAUDE_EXTRAS: dict[str, object] = dict(deny_fields=None, has_review_agent=False, writes_lists_unasked=False)
+NO_CLAUDE_EXTRAS: dict[str, object] = dict(deny_fields=None, writes_lists_unasked=False)
 
 # an agent that gets Shabash's hooks and nothing else: no helper, no thread commands, no line of its own (Goose's and
 # OpenCode's, each a plugin of Shabash's own), its hooks able only to hold a step or send it on

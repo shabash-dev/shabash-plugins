@@ -7,8 +7,8 @@ across branches. Part of the session-event hook (session_event.py).
 from __future__ import annotations
 
 import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import base, flags, kinds, levers, own, reads, gitplace, programpaths, programruns  # the hooks' shared modules, most of them copies of the engine's
-import note_text, work_level  # the prompt hook's other parts (session_event.py)
+import base, flags, levers, own, reads, gitplace, programpaths, programruns  # the hooks' shared modules, most of them copies of the engine's
+import event_log, merge_runs, note_text, work_level  # the prompt hook's other parts (session_event.py)
 import agentio
 import chat_lines  # every line the person sees in the chat
 
@@ -22,7 +22,8 @@ def kept_pr(home: str, root: str, branch: str) -> GhPR | None:
     """Return the open PR GitHub last said is on a branch, or None when that answer isn't fresh.
 
     It's read from the answers the app keeps about this repo (_kept), while that answer is fresh (_fresh), and matched
-    by the branch's name, which is git's own ref for it. None, too, with no open PR on it or no answer kept.
+    by the branch's name, which is git's own ref for it. None, too, with no open PR on it, no answer kept, or a merge
+    of it run since (merge_runs.ran_since).
 
     Nothing is asked of GitHub here.
     """
@@ -31,14 +32,15 @@ def kept_pr(home: str, root: str, branch: str) -> GhPR | None:
         return None
     import cistate
 
-    return next((p for p in kept[1] if cistate.is_gh_pr(p) and p.get("headRefName") == branch), None)
+    pr = next((p for p in kept[1] if cistate.is_gh_pr(p) and p.get("headRefName") == branch), None)
+    return None if pr and merge_runs.ran_since(home, root, pr, kept[0]) else pr
 
 
 def kept_number(home: str, root: str, n: int) -> GhPR | None:
     """Return the open PR with a number as GitHub last said it, or None when it isn't known to be open.
 
     It's PR number n of this repo in the answer the app keeps (_kept), while that answer is fresh for its branch
-    (_fresh).
+    (_fresh) and no merge of it has run since (merge_runs.ran_since).
     """
     kept = _kept(home, root)
     if kept is None:
@@ -47,7 +49,9 @@ def kept_number(home: str, root: str, n: int) -> GhPR | None:
 
     pr = next((p for p in kept[1] if cistate.is_gh_pr(p) and p.get("number") == n), None)
     head = base.maybe_text(pr.get("headRefName")) if pr else None
-    return pr if pr and head and _fresh(home, root, head, kept[0]) else None
+    if not pr or not head or not _fresh(home, root, head, kept[0]) or merge_runs.ran_since(home, root, pr, kept[0]):
+        return None
+    return pr
 
 
 def _kept(home: str, root: str) -> tuple[float, list[object]] | None:
@@ -124,27 +128,10 @@ def last_push(home: str, root: str) -> float | None:
     It's read from Claude's Pushed lines in events.jsonl whose folders are in root, in the log's last 300 KB, and
     given as seconds since 1970.
     """
-    import datetime
-
-    try:
-        with own.open_bytes(os.path.join(home, "events.jsonl")) as fh:
-            fh.seek(0, 2)
-            fh.seek(max(0, fh.tell() - 300_000))
-            lines = fh.read().decode("utf-8", "replace").splitlines()
-    except OSError:  # no events yet: no push on record
-        return None
-    top = os.path.realpath(root)
-    for line in reversed(lines):  # not a guess: the newest push is the fact asked for (lines are in the order written)
-        if '"Pushed"' not in line:
-            continue
-        try:
-            e = json.loads(line)
-            folders = [os.path.realpath(f) for f in e.get("folders") or [] if isinstance(f, str)]
-            if kinds.logged_event(e) == "Pushed" and any(f == top or f.startswith(top + os.sep) for f in folders):
-                return datetime.datetime.fromisoformat(e["at"]).timestamp()
-        except (ValueError, KeyError, TypeError, AttributeError):
-            continue  # a line cut by the window or half-written: the one before says it
-    return None
+    # not a guess: the newest push is the fact asked for
+    return next(
+        (at for at, e in event_log.newest_first(home, "Pushed") if event_log.is_any_in(e.get("folders"), root)), None
+    )
 
 
 def split_branches(home: str, tid: str | None) -> list[str]:
@@ -315,7 +302,7 @@ def _finished_prs(home: str, sid: str, w: ChatPlace) -> dict[int, tuple[GhPR, st
     out: dict[int, tuple[GhPR, str | None]] = {}
     for m, task, tid in stamps:
         pr = kept_number(home, w.folder, m.number) if m.number in open_ and m.number not in out else None
-        if not pr or not prmarks.is_at(m, pr.get("url")) or pr.get("headRefName") == w.branch:
+        if not pr or not prmarks.is_at(m, pr.get("url"), home) or pr.get("headRefName") == w.branch:
             continue  # merged, closed, not known as it is now, another repo's PR of the same number, or its branch's
         if (tid is None or _is_finished(home, sid, tid)) and work_level.merges_own(w.project, w.folder, tid):
             out[m.number] = (pr, task)

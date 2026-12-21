@@ -28,7 +28,7 @@ from __future__ import annotations
 import json, os, re, threading
 
 # where the guide is written in the data folder; a path as Shabash shows one
-from base import GUIDE_PAGES, shorten_home_path
+from base import GUIDE_PAGES, find_value_at, shorten_home_path
 from base import log_failure  # a failure a step carries on past, in errors.log
 
 import flags, own, reads
@@ -234,8 +234,8 @@ def read_overlay(data: str | None = None) -> dict[str, str]:
     data = data or flags.find_data_home()
     try:
         with own.open_text(os.path.join(data, "shabash.config.json")) as fh:
-            setup = json.load(fh).get("team_setup")
-    except (OSError, ValueError, AttributeError):  # no settings yet, or ones that don't read: no team setup
+            setup = find_value_at(json.load(fh), "team_setup")
+    except (OSError, ValueError):  # no settings yet, or ones that don't read: no team setup
         setup = None
     try:
         team = team_pages(setup) if isinstance(setup, str) and setup and flags.is_folder_ticked(setup, "team") else {}

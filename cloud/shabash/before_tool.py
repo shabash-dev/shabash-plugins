@@ -42,6 +42,8 @@ any error is written down and means no opinion.
   a turn's first step         the prompt's note given back when a rewind cut it out (standing_rules.rewound)
   a wait on others' processes a shell loop that sleeps until processes found by name are gone (or there): a note
                               naming the fix, a wait on the agent's own process; never a hold (waitcheck.py)
+  a heavy job                 a session's first test run, build or headless browser outside the Mac's shared lock: a
+                              note to take turns on it with lockf; never a hold (loadcheck.py)
 
 A command that names none of these costs a few string tests, one look for opened-chats.json and one for the
 chat's note-given record.
@@ -116,7 +118,7 @@ def main() -> None:
     turns.note_said(
         e, kinds.PRE_TOOL, flags.find_data_home(), agentio.session_id(e)
     )  # who sent the prompt is known by now too
-    told = tuple(t for t in (back, _wait_note(e)) if t)
+    told = tuple(t for t in (back, _wait_note(e), _load_note(e)) if t)
     said = shabash_line.add(e, agentio.context(e, "\n\n".join(told)), *told) if told else shabash_line.alone(e)
     if said:  # else a step let through that Shabash checked (a merge) has its line
         print(json.dumps(said))
@@ -131,6 +133,18 @@ def _wait_note(e: Event) -> Said | None:
         import waitcheck
 
         return waitcheck.note(e)
+    return None
+
+
+def _load_note(e: Event) -> Said | None:
+    """Return the note for a session's first heavy job, such as a test run, a build or a headless browser.
+
+    It asks the agent to take turns with the other sessions on this Mac through one shared lock (loadcheck.note), once
+    a session. Guidance in the agent's context, never a hold (trust rule 3)."""
+    with agentio.traced("before_tool load note"):  # never in the way: written down, and the step goes on
+        import loadcheck
+
+        return loadcheck.note(e, flags.find_data_home(), agentio.session_id(e))
     return None
 
 

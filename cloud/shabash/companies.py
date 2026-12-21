@@ -18,8 +18,9 @@ a copy of each (mac/build.sh), so the note offers the companies these same rules
 
 from __future__ import annotations
 
-import os, re
+import os, unicodedata
 
+import base
 from base import ensure_list
 
 TYPE_CHECKING = False
@@ -41,17 +42,24 @@ def read_named_companies(cfg: Mapping[str, object] | None) -> list[Company]:
 
     Each is {"key", "name", "about", "repos"}, with its "rule" when it has one.
 
-    A company with no name, or a second with the same name, is left out; repos are real paths.
+    A company with no name, or a second with the same name (in any case, as upsert_company finds it), is left out;
+    repos are real paths. The key is the name's (base.make_name_key), with its hash when an earlier company of another
+    name has it already ("C" and "C++").
     """
     out: list[Company] = []
-    seen: set[str] = set()
+    seen: set[str] = set()  # the names, lower case
+    keys: set[str] = set()
     raw = (cfg or {}).get("companies")
     for c in raw if isinstance(raw, list) else []:
         name = str((c or {}).get("name") or "").strip()[:60] if isinstance(c, dict) else ""
-        key = PREFIX + "-".join(re.findall(r"[a-z0-9]+", name.lower()))
-        if not name or key == PREFIX or key in seen:
+        whole = unicodedata.normalize("NFC", name.lower())  # "é" as one character or two is one name
+        if not name or whole in seen:
             continue
-        seen.add(key)
+        seen.add(whole)
+        key = PREFIX + base.make_name_key(name)
+        if key in keys:
+            key += "-" + base.hash_name(name)
+        keys.add(key)
         repos = c.get("repos") if isinstance(c.get("repos"), list) else []
         co: Company = {
             "key": key,
@@ -147,7 +155,7 @@ def find_folder_companies(places: Places | None, title: Titled = None) -> list[C
             name = (title(f["path"]) if title else "") or os.path.basename(f["path"].rstrip(os.sep))
             out.append(
                 {
-                    "key": PREFIX + "folder-" + "-".join(re.findall(r"[a-z0-9]+", f["path"].lower()))[-60:],
+                    "key": PREFIX + "folder-" + base.make_name_key(f["path"])[-60:],
                     "name": name,
                     "about": "",
                     "repos": [*(f.get("repos") or []), *(s["path"] for s in plans)],

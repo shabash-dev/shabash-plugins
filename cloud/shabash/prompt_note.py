@@ -11,10 +11,12 @@ from __future__ import annotations
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import agentio, agents, chat_lines, flags, levers, own, programpaths, shabash_line  # the hooks' shared modules, most of them copies of the engine's
 from base import shorten_home_path  # a path as Shabash shows one: ~ for your home folder
-from thread_cmd import ROW_MARK  # in /thread's and /thread's text (commands/*.md), however it reaches the hook
 
 # the prompt hook's other parts (session_event.py)
-import chat_marks, chat_place, chat_tools, cleanup_ask, mark_box, standing_rules, turns, work_level, work_note
+import chat_marks, chat_place, chat_tools, cleanup_ask, mark_box, standing_rules, turns, work_level
+
+# work_note loads where it's used: it brings the checklist readers (listprogress, listread, threadrecord), which
+# most steps after a tool call don't need
 import kinds  # the hook events' names
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
@@ -71,8 +73,7 @@ def keep_command(e: Event, home: str, sid: str, place: PlaceFn) -> None:
     try:
         if said or changed:
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "w") as fh:
-                fh.write(said or "")
+            own.write_text(p, said or "")
         else:
             os.remove(p)
     except FileNotFoundError:
@@ -159,7 +160,7 @@ def asks_for_row(prompt: object, agent: str) -> bool:
 
     p = str(prompt or "").strip()
     first = p.split(None, 1)[0] if p else ""  # /thread with words after it is still /thread
-    if ROW_MARK in p:
+    if thread_cmd.ROW_MARK in p:  # in /thread's text (commands/*.md), however it reaches the hook
         return True
     if agents.get_profile(agent).commands_dir is None:  # Claude Code's: the command's own name, or the plugin's
         return first in ("/thread", "/threads:thread")
@@ -220,6 +221,8 @@ def work_part(n: Prompt) -> str | None:
 
     From a folder of repos, git is the task's repo's.
     """
+    import work_note
+
     cwd = n.w.folder if n.start and n.w else n.e.get("cwd")
     return work_note.work_context(
         cwd,
@@ -287,6 +290,8 @@ def ask_part(n: Prompt) -> str | None:
     once = os.path.join(home, "offered", sid)
     if own.is_path_there(once):
         return None
+    import work_note
+
     if n.start:
         offered = work_note.offers_here(home, n.start)
     elif w:
@@ -451,6 +456,8 @@ def task_part(n: Prompt) -> str | None:
 
     It's task_note's.
     """
+    import work_note
+
     return work_note.task_note(
         n.home,
         n.sid,
@@ -520,7 +527,7 @@ def command_part(n: Prompt) -> str | None:
     out here, what isn't ready for the command, and its steps. Any other prompt costs one look at its first word
     or mark.
     """
-    import thread_cmd
+    import thread_cmd, work_note
 
     agent = agentio.profile(n.e).id
     name = thread_cmd.find_command(n.e.get("prompt"), agent)

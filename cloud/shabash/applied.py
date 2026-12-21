@@ -40,8 +40,8 @@ def load_apply_records(home: str) -> list[dict[str, object]]:
     path = os.path.join(home, FILE)
     if not own.is_path_there(path):
         return []
-    with own.open_text(path) as fh:
-        return [d for d in base.json_records(fh) if isinstance(d.get("blobs"), dict) and isinstance(d.get("root"), str)]
+    records = base.json_records(own.read_lines(path))
+    return [d for d in records if isinstance(d.get("blobs"), dict) and isinstance(d.get("root"), str)]
 
 
 def find_migration_state(path: str, blob: str | None, mine: Sequence[Mapping[str, object]]) -> MigrationRun:

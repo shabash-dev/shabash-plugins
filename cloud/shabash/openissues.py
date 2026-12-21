@@ -7,7 +7,7 @@ The engine writes the file each time it reads the trackers' files (build.py: lin
 github_issues.json and the files of ~/.shabash/trackers, already merged there), so the hook that asks an agent for a
 suggestion (issuenote.py) reads one small file and never a tracker. Nothing here reaches a tracker or the network.
 
-Standalone (the standard library, base and own), so the hooks carry a copy (plugin/hooks/openissues.py, made by
+Standalone (the standard library, base, ghrepo and own), so the hooks carry a copy (plugin/hooks/openissues.py, made by
 mac/build.sh)."""
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 
 import base  # obj, listed, text
+import ghrepo
 import issuekeys
 import own  # Shabash's own files
 
@@ -82,12 +83,19 @@ def read_open_issues(home: str) -> list[OpenIssue]:
     return [d for d in (base.ensure_object(x) for x in base.ensure_list(data.get("issues"))) if _is_issue(d)]
 
 
-def for_chat(issues: list[OpenIssue], repo: str | None, declined: list[str]) -> list[OpenIssue]:
+def for_chat(
+    issues: list[OpenIssue], repo: str | None, declined: list[str], names: Mapping[str, str]
+) -> list[OpenIssue]:
     """Return the issues a chat in a repo may be suggested.
 
     The issues a chat in the GitHub repo owner/repo (None when unknown) may be suggested: every Linear, Jira and
-    tracker-file issue, a GitHub issue only of that repo, none the person said Not this to for the chat."""
-    return [i for i in issues if i["key"] not in declined and (i["repo"] is None or i["repo"] == repo)]
+    tracker-file issue, a GitHub issue only of that repo (in any case, or
+    by a name it had before a rename: ghrepo.names_now), none the person said Not this to for the chat."""
+    return [
+        i
+        for i in issues
+        if i["key"] not in declined and (i["repo"] is None or ghrepo.is_one_repo(i["repo"], repo, names))
+    ]
 
 
 def by_lower_key(known: Iterable[str]) -> dict[str, str]:

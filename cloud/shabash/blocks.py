@@ -45,7 +45,7 @@ only the person changes (before_tool refuses Claude's edit of it). Each refusal 
                        or it's "all", an older saved value or the team's (agent_merges, mergestage.py, pushgate.py)
   right-base           a PR whose base isn't its task's route (threadgate._pr)
   pr-size              a PR past the team's size with no reason (sizegate.py)
-  review-first         gh pr ready or merge before the PR's review (mergegate._unreviewed_hold; Claude Code)
+  review-first         gh pr ready or merge before the PR's review (mergegate._review_said; Claude Code)
   checks-before-merge  gh pr merge before the PR's checks pass, gh pr ready with one failed, a merge with --admin,
                        and a merge, mark-ready or PR opened around gh (mergegate.py, mergeroutes.py); such a merge
                        is also refused under each other block here that holds a merge (before_tool._routes_held)

@@ -42,6 +42,16 @@ For Git show actual changes and upstream counts. For PRs show the PR number and
 known status. Unknown mergeability stays unknown. Recap only confirmed outcomes
 in the requested period. Distinguish the repo's work from the person's own work.
 
+Write every row, in text and on the board, with a view, title, status and evidence,
+none of them empty. The views and the status each row takes:
+
+- Work: Verified, Missing or Unverified.
+- Git: Up to date, Ahead, Behind, Diverged, No upstream or Uncommitted.
+- PRs: Draft, Open, Merged or Closed.
+- Recap: Merged or Verified.
+
+A Git, PRs or Recap row whose state you couldn't check is Unverified.
+
 Call show_board once with rows, the relevant view and a short scope describing what
 was checked and what was unavailable. Never send secrets, full prompts or tool logs.
 If the tool is unavailable, give the same answer as short grouped text.

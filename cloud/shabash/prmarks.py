@@ -10,7 +10,7 @@ teammate's (review.stamp_by_branch). A newer line marked `unfiled` takes back th
 Only a stamp that says how it was made (HOWS) is sure. An older stamp could name the thread its chat had moved on to,
 so a thread is closed by its PR's sure stamp or ID line (of_pr), never by an older stamp.
 
-Standalone (the standard library, flags, own, bgjobs, threadid and threadlog), so the hooks carry a copy (plugin/hooks/prmarks.py,
+Standalone (the standard library, flags, own, ghrepo, threadid and threadlog), so the hooks carry a copy (plugin/hooks/prmarks.py,
 made by mac/build.sh)."""
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Collection, Literal, Mapping, NamedTuple, Opti
 
 import base  # a JSON-lines file's records (a line cut off mid-write skipped), and its locked append
 import flags  # the data folder, found the way the hooks find it
+import ghrepo  # a renamed repo's name now: a stamp keeps the address its PR had
 import own  # its own files, never recorded
 import threadid
 import threadlog  # each stamp naming its thread is a `pr` line of its log, and a PR's address
@@ -29,7 +30,8 @@ if TYPE_CHECKING:
 
 FILE = "pr-marks.jsonl"
 ADDRESS = threadlog.PR_ADDRESS  # a PR's address: its owner/name, then its number
-How = Literal["opened", "branch", "line"]  # gh opened it where Shabash saw; filed by its branch's link; by its ID line
+# gh opened it where Shabash saw; filed by its branch's link; by its ID line; by the commits made on its branch
+How = Literal["opened", "branch", "line", "commits"]
 HOWS: tuple[How, ...] = get_args(How)
 ID_MAX = 400  # longer than any thread id the hook makes; a longer one isn't an id (marks.whole_id)
 
@@ -53,8 +55,10 @@ class Made(NamedTuple):
     session: Optional[str]  # the chat that opened it, by session ID, None when the line names none
 
 
+# which file, as it was when read, and the renamed repos' names it was read with (ghrepo.names_now)
+_At = tuple[str, int, int, dict[str, str]]
 # the file as last read, by its identity: its stamps both ways and its lines, so a run over every thread reads it once
-_READ: list[tuple[tuple[str, int, int], dict[int, list[Stamp]], list[Made], list[dict[str, object]]]] = []
+_READ: list[tuple[_At, dict[int, list[Stamp]], list[Made], list[dict[str, object]]]] = []
 
 
 def find_marks_file(home: str | None = None) -> str:
@@ -87,10 +91,12 @@ def _stamps(home: str | None) -> dict[int, list[Stamp]]:
 def list_prs_made(repo: str | None, address: str, home: str | None = None) -> list[Made]:
     """Return every PR stamped in one repo, oldest first, with or without a thread.
 
-    A PR counts by the owner/name in its address (address, any case), the PR's own repo, so a PR opened with `--repo` elsewhere never counts here; else, for a stamp with no
+    A PR counts by the owner/name in its address (address, any case, or one it had before a rename), the PR's own repo, so a PR opened with `--repo` elsewhere never counts here; else, for a stamp with no
     address, by the repo key it carries. A chat's PR to main names its chat by session ID and no thread."""
-    want = address.lower()
-    return [m for m in _read(home)[1] if ((m.address or "").lower() == want if m.address else m.repo == repo)]
+    names = _names(home)
+    return [
+        m for m in _read(home)[1] if (ghrepo.is_one_repo(m.address, address, names) if m.address else m.repo == repo)
+    ]
 
 
 def opened_in(address: str, number: int, home: str | None = None) -> set[str]:
@@ -99,11 +105,11 @@ def opened_in(address: str, number: int, home: str | None = None) -> set[str]:
     The PR is number of the GitHub repo address (owner/name, any case), and the chats are its `opened` stamps, the ones gh pr create made where Shabash saw. Never a `branch` or `line` stamp: those file a PR
     to a thread from a folder that read it, whoever opened it."""
 
-    want, out = address.lower(), set()
+    names, out = _names(home), set()
     for m in _read(home)[2]:
         addr = ADDRESS.match(str(m.get("url") or ""))
         if m.get("how") == "opened" and m.get("number") == number and m.get("repo") and addr:
-            if addr.group(1).lower() == want and int(addr.group(2)) == number:
+            if ghrepo.is_one_repo(addr.group(1), address, names) and int(addr.group(2)) == number:
                 out.add(str(m["repo"]))
     return out
 
@@ -115,39 +121,47 @@ def read_lines(home: str | None = None) -> list[dict[str, object]]:
     return [dict(x) for x in _read(home)[2]]
 
 
-def _same(addr: re.Match[str] | None, said: object, x: Made) -> bool:
+def _names(home: str | None) -> dict[str, str]:
+    """Return the renamed repos' names now, by their old ones, as the data folder home keeps them."""
+    return ghrepo.names_now(home or flags.find_data_home())
+
+
+def _same(addr: re.Match[str] | None, said: object, x: Made, names: Mapping[str, str]) -> bool:
     """Return whether an unfiled line names the same PR as one of the stamps already made.
 
     The line is given by its address match and its raw repo. It names the PR one of list_prs_made's stamps is by the
     owner/name in its address when it has one, else by its repo key (none: every repo's), as list_prs_made counts
     stamps."""
     if addr is not None:
-        return bool((x.address or "").lower() == str(addr.group(1)).lower())
+        return ghrepo.is_one_repo(x.address, addr.group(1), names)
     return said in (None, x.repo)
 
 
-def _taken_back(addr: re.Match[str] | None, said: object, x: Stamp, stamp: Mapping[str, object]) -> bool:
+def _taken_back(
+    addr: re.Match[str] | None, said: object, x: Stamp, stamp: Mapping[str, object], names: Mapping[str, str]
+) -> bool:
     """Return whether an unfiled line takes back a stamp of its number, whose line as written is given.
 
     By owner/name when both lines have an address, as _same reads it, so never another repo's PR of that number; else
     by repo key."""
     its = ADDRESS.match(str(stamp.get("url") or ""))
     if addr and its:
-        return bool(addr.group(1).lower() == its.group(1).lower())
+        return ghrepo.is_one_repo(addr.group(1), its.group(1), names)
     return said in (None, x.repo)
 
 
 def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[dict[str, object]]]:
     """Read the file's stamps both ways, with the unfiled lines applied, and its lines as written.
 
-    The stamps both ways are _stamps' and list_prs_made's. Read again when the file changes."""
+    The stamps both ways are _stamps' and list_prs_made's. Read again when the file, or a repo's name, changes."""
 
     p = find_marks_file(home)
     try:
         st = own.read_stat(p)
     except OSError:  # no PR stamped yet
         return {}, [], []
-    at = (p, st.st_mtime_ns, st.st_size)
+    names = _names(home)
+    at = (p, st.st_mtime_ns, st.st_size, names)
     if _READ and _READ[0][0] == at:
         return _READ[0][1], _READ[0][2], _READ[0][3]
     out: dict[int, list[Stamp]] = {}
@@ -161,10 +175,10 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
         repo, said = base.ensure_text(m.get("repo")) or None, m.get("repo")
         addr = ADDRESS.match(str(m.get("url") or ""))
         if m.get("unfiled"):
-            out[n] = [x for x in out.get(n, []) if not _taken_back(addr, said, x, lines[x.line])]
+            out[n] = [x for x in out.get(n, []) if not _taken_back(addr, said, x, lines[x.line], names)]
             # a PR's own stamps: by its address when the line has one, else by its repo key, as made counts them
             if not (m.get("url") and (addr is None or int(addr.group(2)) != n)):  # unreadable: nothing sure
-                prs = [x._replace(thread=None) if x.number == n and _same(addr, said, x) else x for x in prs]
+                prs = [x._replace(thread=None) if x.number == n and _same(addr, said, x, names) else x for x in prs]
             continue
         sure, tid = (
             m.get("how") in HOWS,
@@ -188,6 +202,11 @@ def of_chat(repo: str | None, sid: str, home: str | None = None) -> list[Made]:
     return [m for m in _read(home)[1] if m.session == sid and not m.thread and m.repo == repo]
 
 
+def sessions_of(repo: str | None, number: object, url: object, home: str | None = None) -> set[str]:
+    """Return the sessions stamped as opening one PR, by its number and address in the repo with key repo."""
+    return {m.session for m in _read(home)[1] if m.session and m.number == number and m.repo == repo and is_at(m, url)}
+
+
 def of_task(repo: str | None, tid: str, home: str | None = None) -> list[Made]:
     """Return the stamps of the PRs that are one task's work in one repo, oldest first.
 
@@ -196,15 +215,15 @@ def of_task(repo: str | None, tid: str, home: str | None = None) -> list[Made]:
     return [m for m in _read(home)[1] if m.number in its and m.thread == tid and m.repo in (None, repo)]
 
 
-def is_at(m: Made, url: object) -> bool:
+def is_at(m: Made, url: object, home: str | None = None) -> bool:
     """Whether a stamped PR is the PR at a GitHub address.
 
-    The same owner/name, in any case, and number. A stamp with no address names its PR by number in the repo it was stamped in, so it is by number alone."""
+    The same owner/name, in any case or as it was before a rename, and number. A stamp with no address names its PR by number in the repo it was stamped in, so it is by number alone."""
 
     at = ADDRESS.match(url) if isinstance(url, str) else None
     if m.address is None:
         return at is None or int(at.group(2)) == m.number
-    return at is not None and at.group(1).lower() == m.address.lower() and int(at.group(2)) == m.number
+    return at is not None and int(at.group(2)) == m.number and ghrepo.is_one_repo(at.group(1), m.address, _names(home))
 
 
 def stamps_of(tid: str, home: str | None = None) -> list[dict[str, object]]:
@@ -217,7 +236,7 @@ def stamps_of(tid: str, home: str | None = None) -> list[dict[str, object]]:
 
 
 # each thread's stamps in force, by the file's identity as _READ last read it (_in_force)
-_IN_FORCE: list[tuple[tuple[str, int, int], dict[str, set[int]]]] = []
+_IN_FORCE: list[tuple[_At, dict[str, set[int]]]] = []
 
 
 def _in_force(home: str | None) -> dict[str, set[int]]:

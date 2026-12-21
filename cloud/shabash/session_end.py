@@ -8,7 +8,7 @@ Writes only under ~/.shabash (or $SHABASH_HOME). Never blocks or fails the sessi
 
 from __future__ import annotations
 
-import json, os, sys, datetime
+import os, sys, datetime
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,8 +34,7 @@ def main() -> None:
         "ended_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
     record.update(agents.make_agent_field(event["agent"]))
-    with open(os.path.join(home, "ended.jsonl"), "a") as f:
-        f.write(json.dumps(record) + "\n")
+    base.append_lines(os.path.join(home, "ended.jsonl"), [record])
     sid = "".join(c for c in str(record["session_id"] or "") if c.isalnum() or c == "-")[:80]
     try:  # it isn't asking anything any more (session_event marks only a session with an id)
         if sid:

@@ -234,8 +234,7 @@ def keep_step_start(home: str, sid: str, step: object, folder: str) -> None:
         sha = read_head_commit(folder) or ""
         was = read_check_inputs(folder) if sha else None
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        with own.open_text_to_write(p, "w") as fh:
-            fh.write(f"{folder}\n{sha}\n{json.dumps(was)}")
+        own.write_text(p, f"{folder}\n{sha}\n{json.dumps(was)}")
 
 
 def clear_session_starts(home: str, sid: str) -> None:

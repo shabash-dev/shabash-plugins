@@ -69,6 +69,20 @@ def steps(command: str, cwd: str | None = None) -> list[tuple[list[str], tuple[F
     return [(list(words), places, repos) for words, places, repos in _steps(command, cwd)]
 
 
+def creates(command: str, cwd: str) -> list[tuple[list[str], str | None]]:
+    """List each PR a command opens with gh, as its words after "pr" and the folder it runs in.
+
+    It's for a command that has run, so a `cd` after && is taken to have run too, as its commit's folder is read
+    (tool_call.ran_in). The folder is None when only the shell knows it, or when it may be one of several. One written
+    twice is listed twice, so they pair with the links gh printed. A repo GH_REPO names is the first word after the
+    verb, as in steps.
+    """
+    return [
+        (list(words), places[0] if len(places) == 1 and places[0] and "$" not in places[0] else None)
+        for words, places, _ in _creates(command, cwd)
+    ]
+
+
 def api_calls(command: str) -> list[tuple[list[str], tuple[str, ...]]]:
     """List each call a command line makes to GitHub's API with gh, with the repos it may be about.
 
@@ -194,8 +208,13 @@ def _steps(command: str, cwd: str | None) -> tuple[Found, ...]:
     return tuple(_followed(command, cwd).found) if _names_one(command) else ()
 
 
-def _followed(command: str, cwd: str | None) -> _Follow:
-    f = _Follow()
+@functools.lru_cache(maxsize=2)  # each note and stamp after a step asks about the same command
+def _creates(command: str, cwd: str) -> tuple[Found, ...]:
+    return tuple(_followed(command, cwd, done=True).opened)
+
+
+def _followed(command: str, cwd: str | None, done: bool = False) -> _Follow:
+    f = _Follow(done)
     f.line(command, _At(((cwd, "", ()),)), 0, f.flows.pipes())
     f.written_lines()
     return f
@@ -273,9 +292,13 @@ class _At:
 
 
 class _Folders:
-    """The places the next command may run in, kept through a line's ifs, subshells and &&s."""
+    """The places the next command may run in, kept through a line's ifs, subshells and &&s.
 
-    def __init__(self, places: Places) -> None:
+    done: the line has run, so each `cd` after && did.
+    """
+
+    def __init__(self, places: Places, done: bool = False) -> None:
+        self.done = done
         self.now = self.began = places  # began: where the commands joined by && and || started
         self.before = places  # where the last step started, which a pipe's next part does too
         self.skipped: Places = ()  # where the line still is if a `cd` after && didn't run
@@ -305,7 +328,7 @@ class _Folders:
             self.skipped = () if leaves and step.join == "||" else self.skipped
             self.now = _either(self.now, after)
             return
-        if step.join == "&&" and after != self.now:
+        if step.join == "&&" and after != self.now and not self.done:
             self.skipped = _either(self.skipped, self.now)
         self.now = after
 
@@ -386,8 +409,10 @@ def _variable(assigned: str) -> str:
 
 
 class _Follow:
-    def __init__(self) -> None:
+    def __init__(self, done: bool = False) -> None:
+        self.done = done  # the line has run (_Folders)
         self.found: dict[Found, None] = {}
+        self.opened: list[Found] = []  # each `gh pr create`, one written twice kept twice (creates)
         self.apis: dict[tuple[tuple[str, ...], tuple[str, ...]], None] = {}  # api_calls
         self.flows = _Flows()
         self.functions: set[str] = set()
@@ -431,7 +456,7 @@ class _Follow:
 
         It starts from at; pipes: the input they all have, the output they all write.
         """
-        folders, flow = _Folders(at.places), self.flows.flow
+        folders, flow = _Folders(at.places, self.done), self.flows.flow
         around: list[Pipes] = []  # those of each if, loop and subshell it's inside
         last: Key | None = None  # the output of the step before, which goes to the next one or to pipes
         for step in line:
@@ -643,7 +668,10 @@ class _Follow:
             named = ["--repo=" + repo] if repo else []  # first: a -R the step gives comes after, and wins
             folders = tuple(dict.fromkeys(f for f, _, _ in at.places))
             said = (step[0], *named, *step[1:], *([XARGS] if at.filled else []))
-            self.found[said, folders, () if at.named or not repo else repos] = None
+            kept: Found = (said, folders, () if at.named or not repo else repos)
+            self.found[kept] = None
+            if step[0] == "create":
+                self.opened.append(kept)
         return bool(step)
 
     def shell(self, program: str, args: list[str], at: _At, depth: int, pipes: tuple[Key, Key, Key]) -> None:

@@ -37,9 +37,10 @@ def follow_up_to_steps(p: str, text: str) -> ListFile | None:
     """Move a follow-up into the list's steps, unticked, where a new step goes, and return the list.
 
     It's taken from under Follow-up, its heading too once it holds nothing: the person's Add to steps. The list is
-    written twice, once without the follow-up, then with the step added (add_step). With no list, or text that isn't
-    one of its follow-ups, the list comes back unchanged. Raises OSError when a write fails."""
-    with listindex.lock_list(p):  # its own read, change and write; add_step then takes the lock for its own
+    written once, without the follow-up and with its words whole as a step; none is added when an open step already
+    says it. With no list, or text that isn't one of its follow-ups, the list comes back unchanged. Raises OSError
+    when the write fails."""
+    with listindex.lock_list(p):  # read inside the lock: another press's or a hook's change is kept
         c = listread.read_file(p)
         if not c or text not in c.get("follow_up", []):
             return c
@@ -61,8 +62,10 @@ def follow_up_to_steps(p: str, text: str) -> ListFile | None:
                 del out[i : i + 1 + end]
                 while out and not out[-1].strip():
                     out.pop()
+        if not any(_same_step(i["text"], text) for i in c["items"] if not i["done"]):
+            out = _with_step(out, c, text)
         listindex.write_file(c["path"], "\n".join(out) + "\n")
-    return add_step(p, text)
+        return listread.read_file(c["path"])
 
 
 def step_words(t: object) -> set[str]:
@@ -109,45 +112,51 @@ def add_step(p: str, text: object) -> ListFile | None:
             )
         ):
             return c
-        k = endsteps.git_step(c)
-        # just above the git step, and above the production check and the clean-up step right before it, which stay
-        # next to the commit
-
-        while (
-            k is not None
-            and k > 0
-            and (
-                base.make_plain_line(c["items"][k - 1]["text"])
-                in (endsteps.CHECKED, endsteps.CHECKED_PR, endsteps.CHECKED_SELF)
-                or standards.is_end(base.make_plain_line(c["items"][k - 1]["text"]))
-            )
-        ):
-            k -= 1
-        if k is None and c["items"] and standards.is_end(base.make_plain_line(c["items"][-1]["text"])):
-            k = len(c["items"]) - 1  # a list with no git step: above the clean-up step, which stays last
-        at = k if k is not None else len(c["items"])  # the index the new step takes
-        out, n, done, below = [], -1, False, False
-        lines = c["text"].splitlines()
-        for line in lines:
-            below = below or bool(FOLLOW.match(line)) or bool(REVIEW.match(line))  # In review's steps aren't the work
-            m = ITEM.match(line)
-            if m and not below and m.group(1) != ">":
-                n += 1
-                if n == at and not done:
-                    out.append(item_line(text))
-                    done = True
-            elif below and not done:
-                while out and not out[-1].strip():
-                    out.pop()  # after the last step, before the blank line and Follow-up
-                out += [item_line(text), ""]
-                done = True
-            out.append(line)
-        if not done:
-            while out and not out[-1].strip():
-                out.pop()
-            out.append(item_line(text))
-        listindex.write_file(c["path"], "\n".join(out) + "\n")
+        listindex.write_file(c["path"], "\n".join(_with_step(c["text"].splitlines(), c, text)) + "\n")
         return listread.read_file(c["path"])
+
+
+def _with_step(lines: list[str], c: ListFile, text: str) -> list[str]:
+    """Return a list's lines with a step added, unticked, where a new step goes.
+
+    add_step says where that is. The lines hold the steps of c, the list as read."""
+    k = endsteps.git_step(c)
+    # just above the git step, and above the production check and the clean-up step right before it, which stay next to
+    # the commit
+    while (
+        k is not None
+        and k > 0
+        and (
+            base.make_plain_line(c["items"][k - 1]["text"])
+            in (endsteps.CHECKED, endsteps.CHECKED_PR, endsteps.CHECKED_SELF)
+            or standards.is_end(base.make_plain_line(c["items"][k - 1]["text"]))
+        )
+    ):
+        k -= 1
+    if k is None and c["items"] and standards.is_end(base.make_plain_line(c["items"][-1]["text"])):
+        k = len(c["items"]) - 1  # a list with no git step: above the clean-up step, which stays last
+    at = k if k is not None else len(c["items"])  # the index the new step takes
+    out: list[str] = []
+    n, done, below = -1, False, False
+    for line in lines:
+        below = below or bool(FOLLOW.match(line)) or bool(REVIEW.match(line))  # In review's steps aren't the work
+        m = ITEM.match(line)
+        if m and not below and m.group(1) != ">":
+            n += 1
+            if n == at and not done:
+                out.append(item_line(text))
+                done = True
+        elif below and not done:
+            while out and not out[-1].strip():
+                out.pop()  # after the last step, before the blank line and Follow-up
+            out += [item_line(text), ""]
+            done = True
+        out.append(line)
+    if not done:
+        while out and not out[-1].strip():
+            out.pop()
+        out.append(item_line(text))
+    return out
 
 
 def tick_file(p: str, index: int, done: bool) -> ListFile | None:
@@ -184,8 +193,8 @@ def start_follow_up(c: ListFile | None, text: str, branch: str) -> None:
         lines, below = now["text"].splitlines(), False
         for i, l in enumerate(lines):
             below = below or bool(FOLLOW.match(l))
-            body = re.sub(r"^\s*[-*]\s+(\[[ xX]\]\s+)?", "", l).strip()
-            if below and l.strip().startswith(("-", "*")) and body == text.strip():
-                lines[i] = f"- [>] {body} → `{branch}`"
+            body = follow_text(l) if below else None  # one still open, as parse lists it: never one already ticked
+            if body is not None and body.strip() == text.strip():
+                lines[i] = f"- [>] {body.strip()} → `{branch}`"
                 listindex.write_file(c["path"], "\n".join(lines) + "\n")
                 return

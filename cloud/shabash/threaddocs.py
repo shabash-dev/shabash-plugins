@@ -230,7 +230,6 @@ def read_plan(p: str) -> PlanRead | None:
         "design": None,
         "picked": [],
         "turned_down": [],
-        "design_rest": [],
         "choices": [],
         "rules": rules_said(read, known),
         "parts": _self_served(own),
@@ -271,12 +270,11 @@ WHY_NOT = " — "  # a Turned down line's way, then why not (standards.CHOICE_LI
 
 
 def design_choice(design: list[str] | None) -> DesignChoice:
-    """Return the Design part's picked way, the ways turned down with why, its other lines and choices.
+    """Return the Design part's picked way, the ways turned down with why, and choices.
 
     {"picked": the words of its `Picked:` lines, "turned_down": [{"way", "why"}] for each `Turned down:` line, split
     at its first ` — `, each option on its own line with its reason; an old line with no dash is all its way, its why
-    "". Each is [] when it has none. "design_rest": its other lines, for the drawer's fold, so the page never reads
-    the format itself; "choices": the same lines as the Work tab's Decisions shows them, each in the way's own words
+    "". Each is [] when it has none. "choices": the same lines as the Work tab's Decisions shows them, each in the way's own words
     (read_choices). With no Design part, all are empty."""
     lines = [x.strip() for x in design or []]
     downs = [m.group(1).strip().partition(WHY_NOT) for x in lines if (m := TURNED_DOWN.match(x))]
@@ -285,7 +283,6 @@ def design_choice(design: list[str] | None) -> DesignChoice:
     return {
         "picked": picked,
         "turned_down": turned,
-        "design_rest": [x for x in lines if not (PICKED.match(x) or TURNED_DOWN.match(x))],
         "choices": read_choices(picked, turned, read_ways(lines)),
     }
 

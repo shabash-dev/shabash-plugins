@@ -13,7 +13,10 @@ import agentio, threadid, gitcmd  # the hooks' shared modules, most of them copi
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
+    from typing import Optional
     from session_types import Event, ChatPlace
+
+    Opened = tuple[list[str], Optional[str]]  # opened_prs
 
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -60,6 +63,7 @@ def runs_commit(cmd: str, cwd: str) -> bool:
 # row. One line each in ~/.shabash/commit-marks.jsonl.
 COMMIT_CMD = gitcmd.COMMIT_CMD  # a command that runs git commit (one pattern with the engine)
 PR_CMD = re.compile(r"\bgh\b[^|;&\n]*\bpr\s+create\b")
+PR_WORD, CREATE_WORD = re.compile(r"\bpr\b"), re.compile(r"\bcreate\b")  # opened_prs's first look
 PR_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
 COMMIT_REPLY = re.compile(r"^\[([^\]\s]+)(?: \(root-commit\))? ([0-9a-f]{7,40})\] (.+)$", re.M)
 
@@ -210,8 +214,83 @@ def ran_in(cmd: str, m: re.Match[str], cwd: str) -> str | None:
     return None if "$" in d or "`" in d else os.path.normpath(os.path.join(cwd, d))
 
 
-# a `gh pr create` flag naming a branch, --head (-H) or --base (-B), and its value
-PR_FLAG = re.compile(r"(--head|-H|--base|-B|--repo|-R)(?:=|[ \t]+)(\"[^\"]+\"|'[^']+'|[^\s;&|]+)")
+def opened_prs(e: Event) -> list[Opened]:
+    """List each PR a command opens, as its words and the folder it runs in.
+
+    Its words are `gh pr create`'s from `create` on, as the shell gives them; the folder is None when only the shell
+    knew it. The command is read word by word (ghsteps.creates), so text that only names one (a grep's pattern, an
+    echo, a commit message) opens none. The words are only a quick first look: ghsteps loads only for a command with
+    `pr` and then `create` in it. For what's recorded once it ran; the holds before it read the pattern (PR_CMD).
+    """
+    cmd = command(e)
+    pr = PR_WORD.search(cmd)
+    if not pr or not CREATE_WORD.search(cmd, pr.end()):
+        return []
+    import ghsteps
+
+    return ghsteps.creates(cmd, e.get("cwd") or "")
+
+
+def pr_folder(e: Event) -> str:
+    """Return the folder the first PR a step opens is opened in, its commit's when it opens none.
+
+    commit_folder gives the commit's.     It's the chat's folder when only the shell knew it.
+    """
+    opened = opened_prs(e)
+    return (opened[0][1] or e.get("cwd") or "") if opened else commit_folder(e)
+
+
+# gh pr create's own flags that take a value, so a value such as `--body -d` is never read as a flag
+CREATE_VALUED = {"-B", "--base", "-b", "--body", "-F", "--body-file", "-H", "--head", "-t", "--title", "-a",
+                 "--assignee", "-l", "--label", "-m", "--milestone", "-p", "--project", "-r", "--reviewer", "-R",
+                 "--repo", "-T", "--template", "--recover"}  # fmt: skip
+# the ones that say what a PR is, as create_flag takes them
+HEAD, BASE, REPO, TITLE = ("--head", "-H"), ("--base", "-B"), ("--repo", "-R"), ("--title", "-t")
+
+
+def create_flag(words: list[str], flags: tuple[str, ...]) -> str | None:
+    """Return the value the words that open a PR give a flag, or None when they give none.
+
+    The words are `gh pr create`'s, and the flag is HEAD, BASE or another here.     The last one given is what gh takes.
+    """
+    given = [value for name, value in gh_flags(words, CREATE_VALUED) if name in flags]
+    return (given[-1] or None) if given else None
+
+
+def gh_flags(words: list[str], valued: set[str]) -> list[tuple[str, str | None]]:
+    """List the flags in a gh command's words, each with the value it's given, None for one given alone.
+
+    gh reads flags with github.com/spf13/pflag: a value is after an `=`, the rest of a short flag's word (-Bmain) or
+    the next word, and short flags may be joined in one word (-fd). A word that's the value of a flag in valued is
+    never a flag itself, and nothing after `--` is.
+    """
+    found: list[tuple[str, str | None]] = []
+    rest = iter(words)
+    for word in rest:
+        if word == "--":
+            break
+        if word.startswith("--"):
+            name, eq, given = word.partition("=")
+            value: str | None = given if eq else None
+            if not eq and name in valued:
+                value = next(rest, None)
+            found.append((name, value))
+            continue
+        letters = word[1:] if word.startswith("-") else ""
+        while letters:
+            name, letters = "-" + letters[0], letters[1:]
+            if name in valued or letters.startswith("="):
+                value = letters.removeprefix("=")
+                if not letters:
+                    value = next(rest, None)
+                found.append((name, value))
+                break
+            found.append((name, None))
+    return found
+
+
+# a `gh pr create` flag naming a branch, --head (-H) or --base (-B), and its value, as the holds read it from the text
+PR_FLAG = re.compile(r"(--head|-H|--base|-B)(?:=|[ \t]+)(\"[^\"]+\"|'[^']+'|[^\s;&|]+)")
 
 
 def pr_ids(raw: str, n: int) -> list[str | None]:
@@ -233,8 +312,8 @@ def pr_ids(raw: str, n: int) -> list[str | None]:
 def pr_flag(cmd: str, m: re.Match[str], long: str) -> str | None:
     """Return the value a command that opens a PR gives one of its flags, or None when it gives none.
 
-    The command is the `gh pr create` m in cmd, read alone. long: "--head", "--base" or "--repo", whose
-    one-letter form counts too.
+    The command is the `gh pr create` m in cmd, read alone. long: "--head" or "--base", whose one-letter
+    form counts too.
     """
     one = m.group(0) + cmd[m.end() :].split("\n", 1)[0].split("&&", 1)[0].split(";", 1)[0]
     short = "-" + long[2].upper()

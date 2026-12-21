@@ -5,7 +5,8 @@ It's in ~/.shabash/threads/<repo>/<16 hex digits>.jsonl for the thread `<repo>/<
 
 A line is written at the moment its event already happens, by the code that sees it, beside the file that holds it
 today (marks/, the list's own file, commit-marks.jsonl, pr-marks.jsonl), and names what it concerns by ID.
-rebuild_thread gives a thread's name, list, commits and PR from the log alone.
+threadrecord.fold_events gives a thread's name, commits, asks and checks from the log alone; its list and its PR are
+the log's last `steps` and `pr` lines.
 
   {"n": 4, "at": "2026-11-26T10:02:11", "by": "agent:claude", "kind": "commit", "sha": "…", "subject": "…", …}
 
@@ -30,7 +31,7 @@ reads. What it does hold of the person's and the agent's words is what today's f
 (the marks), each step's words (the list's file) and a commit's subject (the commit stamps).
 
 A list is kept whole each time a hook's read finds it isn't the log's last (`steps`: every step's words, spec id and
-tick), and rebuild_thread gives that last list. The app's reads of a list write nothing: a list changes through an
+tick), and the last such line is the list. The app's reads of a list write nothing: a list changes through an
 agent's tool call, which its hook reads. Nothing in the log says which step of one list is which step of the list
 before: that isn't known until the agent says so (the typed calls, docs/THREAD-RECORD.md step 3). When a step with a
 spec id was ticked can be read from the first `steps` line of the run that shows it done.
@@ -59,6 +60,7 @@ from __future__ import annotations
 import errno, hashlib, json, os, re
 
 import base  # a lock waited for only so long, a JSON-lines file's records, the time stamp
+import ghrepo  # which owner/name are one repo
 import kinds  # the closed sets a typed line's words come from
 import own  # Shabash's own files, never recorded as a read of the person's
 import threadid  # which IDs name a thread's file
@@ -68,12 +70,13 @@ import levers
 PR_ADDRESS = re.compile(r"https?://(?:www\.)?[^/]+/([^/]+/[^/]+)/pull/(\d+)/?$")
 
 
-def same_pr(said: object, url: object) -> bool:
+def same_pr(said: object, url: object, names: Mapping[str, str]) -> bool:
     """Whether two addresses are one PR's page.
 
-    The same owner/name in any case, and the same number, as PR_ADDRESS reads them."""
+    The same owner/name, in any case or as it was before a rename (names: ghrepo.names_now), and the same number, as
+    PR_ADDRESS reads them."""
     a, b = (PR_ADDRESS.match(x.strip()) if isinstance(x, str) else None for x in (said, url))
-    return bool(a and b and a.group(1).lower() == b.group(1).lower() and int(a.group(2)) == int(b.group(2)))
+    return bool(a and b and int(a.group(2)) == int(b.group(2)) and ghrepo.is_one_repo(a.group(1), b.group(1), names))
 
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
@@ -367,22 +370,6 @@ if TYPE_CHECKING:
         id: str
         size: int
         ctime_ns: int  # the file's ctime
-
-    class Commit(TypedDict):
-        sha: str
-        subject: str
-
-    class Rebuilt(TypedDict):
-        """A task's name, checklist, commits and PR, worked out from its log alone.
-
-        rebuild_thread gives it.
-        """
-
-        title: Optional[str]
-        short: Optional[str]
-        steps: list[Step]
-        commits: list[Commit]
-        pr: Optional[int]
 
 
 FOLDER = "threads"
@@ -1281,38 +1268,13 @@ def note_event(home: str, tid: object, event: Event, new: bool = False) -> int |
         return None
 
 
-def rebuild_thread(home: str, tid: object) -> Rebuilt:
-    """Work out a task's name, checklist, commits and PR from its log alone.
-
-    The name and short name last given; its list as the last `steps` line has it (each step's words, spec id and
-    tick); its commits each once in the order stamped (under the subject stamped last, a commit a rebase replaced
-    listed by its newest copy, in its place, one stamped again for another thread left out); and the PR stamped last.
-    """
-    out: Rebuilt = {"title": None, "short": None, "steps": [], "commits": [], "pr": None}
-    commits: dict[str, Commit] = {}  # by the sha first stamped, in that order
-    original: dict[str, str] = {}  # each copy's first original
-    taken: set[str] = set()
-    for e in read_events(home, tid):
-        kind = e["kind"]
-        if kind == "named":
-            out["title"], out["short"] = e.get("title"), e.get("short") or out["short"]
-        elif kind == "steps":
-            out["steps"] = e.get("steps") or []
-        elif kind == "commit" and e.get("sha"):
-            _commit(e, commits, original, taken)
-        elif kind == "pr":  # one taken left for another thread
-            out["pr"] = e.get("number") if not e.get("taken") else None if out["pr"] == e.get("number") else out["pr"]
-    out["commits"] = [c for first, c in commits.items() if first not in taken]
-    return out
-
-
 def commit_of(e: Event, original: dict[str, str], taken: set[str]) -> tuple[str, bool]:
     """Say which of a task's commits a line is about, and whether the line brings it back.
 
     The line is a `commit` one, read by what a commit's stamp means: -> (the sha that commit was first stamped under
     in this log, whether this line brings back one that had left).
 
-    The one rule for a thread's commits, rebuild_thread's and threadrecord.fold_events's. Kept across a log's lines:
+    The one rule for a thread's commits, which threadrecord.fold_events follows. Kept across a log's lines:
     original, each copy's first original, and taken, the commits that left.
 
     A line stamps its sha for this thread. With copy_of, a rebase replaced that commit with this one: the same commit
@@ -1332,20 +1294,3 @@ def commit_of(e: Event, original: dict[str, str], taken: set[str]) -> tuple[str,
     back = first in taken
     taken.discard(first)
     return first, back
-
-
-def _commit(e: Event, commits: dict[str, Commit], original: dict[str, str], taken: set[str]) -> None:
-    """Add a commit line to the task's commits being rebuilt, in the place it belongs.
-
-    They're rebuild_thread's commits, and commit_of says which one the line is about:
-
-    A new one at the end, one stamped again in its place under its new subject, a rebase's copy (copy_of) in its first
-    original's place, under the copy's sha and the original's subject (its own, where the log never had the original),
-    and one stamped again for another thread (taken) kept in its place but out of the lists, until it's stamped for
-    this one again.
-    """
-    first, _ = commit_of(e, original, taken)
-    if e.get("taken"):
-        return
-    subject = commits[first]["subject"] if e.get("copy_of") and first in commits else e.get("subject") or ""
-    commits[first] = {"sha": e["sha"], "subject": subject}

@@ -1,7 +1,7 @@
 """Refuse a step that writes over a branch's history on GitHub, or goes against Merge or Rebase.
 
 It's refused so the agent can't ignore Shabash's notes. They say "merge, never rebase or force-push"
-once a branch is on GitHub (gitwho.keep_current); now the step is refused, saying to merge instead; and
+once a branch is on GitHub (taskbranch.keep_current); now the step is refused, saying to merge instead; and
 a step that goes against the person's Merge or Rebase is refused, naming the step their choice takes:
 
   step                                                            held
@@ -15,7 +15,7 @@ a step that goes against the person's Merge or Rebase is refused, naming the ste
     branch.<name>.rebase set, -c included) and rewrites a commit
     already on GitHub
   git pull that merges (--no-rebase, --ff-only, or nothing set)    goes on
-  a rebase (or rebasing pull) onto the default branch or the      the person chose Merge (gitwho.bring_in)
+  a rebase (or rebasing pull) onto the default branch or the      the person chose Merge (taskbranch.bring_in)
     chat's branch, never pushed
   a merge (or merging pull) of either into a branch not yet on     the person chose Rebase; on GitHub it goes on
     GitHub
@@ -41,7 +41,7 @@ PUSH_REFUSED = (
     "Don't force-push: it writes over commits on GitHub that others (or a PR's review) may have. Merge instead: "
     "`git pull --no-rebase` (or `git merge origin/<branch>`), then push as usual."
 )
-# the person's Merge or Rebase (gitwho.bring_in), by what they chose: what a step going the other way is told
+# the person's Merge or Rebase (taskbranch.bring_in), by what they chose: what a step going the other way is told
 CHOSEN = {
     "merge": "Don't rebase `{branch}` onto `{ref}`: the person chose Merge in Shabash's Workflow → Push. Merge it in "
     "instead: `git merge {ref}` (or `git pull --no-rebase`).",
@@ -142,7 +142,7 @@ def _against_choice(yes: Yes, kind: str, upstream: str, branch: str, w: ChatPlac
     """Refuse a step that goes against the person's Merge or Rebase, or return None when it doesn't.
 
     The step brings the default branch or the chat's branch into another branch, and the choice is Workflow
-    → Push's (gitwho.bring_in), held so the agent can't ignore the setting. Refused are a rebase where they
+    → Push's (taskbranch.bring_in), held so the agent can't ignore the setting. Refused are a rebase where they
     chose Merge, and a merge into a branch not yet on GitHub where they chose Rebase.
 
     A branch on GitHub always merges, as Workflow says under the choice ("Once a branch is on GitHub, always a

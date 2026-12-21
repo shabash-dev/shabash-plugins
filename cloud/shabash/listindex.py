@@ -10,7 +10,7 @@ Standalone, so the hook can use it as is.
 
 from __future__ import annotations
 
-import contextlib, errno, fcntl, json, os, stat
+import contextlib, errno, fcntl, json, os, re, stat
 import base, belowfiles, kinds, levers, own, programpaths, programruns
 from checklist_text import make_slug
 
@@ -59,6 +59,14 @@ def in_folder(company: str, rel: object) -> str | None:
     top = os.path.normpath(find_company_folder(company))
     p = os.path.normpath(os.path.join(top, str(rel)))
     return p if p.endswith(".md") and p.startswith(top + os.sep) else None
+
+
+def is_put_away(p: str) -> bool:
+    """Whether a list is in its company's done/ folder, by its path below the checklists folder.
+
+    Never by a "done" anywhere else in the path: a repo or a home folder can have that name too."""
+    names = belowfiles.names_below(ROOT, p)
+    return names is not None and len(names) > 2 and names[1] == "done"
 
 
 def write_file(p: str, text: str, new: bool = False) -> None:
@@ -429,19 +437,28 @@ def free_branch(root: str | None, company: str, short: str, prefix: str = "") ->
     """Return a branch name made from a task's short name, numbered past every name already taken.
 
     "Old threads keep IDs" gives old-threads-keep-ids, then -2, -3 … past names taken: one another thread or chat
-    holds, and, with root, a branch here or fetched from origin, which runs git for-each-ref and can raise when git
-    can't start or times out. A name pushed to GitHub since the last fetch isn't seen: that push is refused by git.
+    holds, and, with root, a branch here or fetched from origin, which runs git for-each-ref and raises when git
+    can't start, fails or times out. A name is taken in any letter case, as a Mac's disk keeps branches, and by the
+    branches under it: git can't make `fix` beside `fix/login`. A name pushed to GitHub since the last fetch isn't
+    seen: that push is refused by git.
     prefix: what the name will be given after it ("session/" for a chat's branch), checked with it. An empty short
     name gives "work"."""
 
-    base = make_slug(short.lower(), levers.BRANCH_NAME_MAX).strip("-.") or "work"
+    # git refuses ".." anywhere in a name and ".lock" at its end
+    slug = re.sub(r"\.\.+|\.(?=lock$)", "-", make_slug(short.lower(), levers.BRANCH_NAME_MAX).strip("-."))
+    base = slug.strip("-") or "work"
     taken = set(threads_of_branches(company)) | chat_branches(company)
     if root:
         refs = ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"]
         argv = [programpaths.require_program("git"), "-C", root, *refs]
         r = programruns.run_process(argv, "git", capture_output=True, text=True, timeout=3)
+        r.check_returncode()  # an unread list of branches is never none: the name given could be another task's
         for ref in r.stdout.split():
             taken.add(ref.split("/", 3)[3] if ref.startswith("refs/remotes/") else ref[len("refs/heads/") :])
+    taken = {name.lower() for name in taken}
+    taken |= {
+        branch[: m.start()] for branch in taken for m in re.finditer("/", branch)
+    }  # git's folder of the ones under it
     n = 1
     while prefix + (base if n == 1 else f"{base}-{n}") in taken:
         n += 1
@@ -544,12 +561,3 @@ def threads_of_file(p: str) -> set[str]:
 def find_list_path(company: str, c: ListFile | None) -> str | None:
     """Return the list's path relative to its company's folder, or None with no list."""
     return os.path.relpath(c["path"], find_company_folder(company)) if c else None
-
-
-def branches_of(p: str) -> list[str]:
-    """Return the branches a list is filed under in its company's index, as git names them.
-
-    Never a guess: only the links the index holds."""
-    company = os.path.basename(os.path.dirname(p))
-    rel = os.path.relpath(p, find_company_folder(company))
-    return [b for n, r in index_of(company).items() if r == rel and (b := kinds.key_value(n, "branch")) is not None]

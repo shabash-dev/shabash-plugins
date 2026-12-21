@@ -43,7 +43,7 @@ Anyone who can push to the repo could write a committed file.
   git_who      the who-does-git block's value (kinds.GIT_WHO_CHOICES), unset until picked (blocks.GIT_WHO_DEFAULT)
   merge_feature  who merges a PR into the feature branch, "agent" or "you" (kinds.MERGE_WHO_CHOICES)
   merge_main     the same for a merge into the default branch; each unset until picked (blocks.MERGE_DEFAULT)
-  kind         "own" or "team", This repo is: Mine or A team's, under each folder of its project (gitwho.repo_kind)
+  kind         "own" or "team", This repo is: Mine or A team's, under each folder of its project (repokind.repo_kind)
   required     the ids of the checks this repo gets on every change, read by read_standard(); not there until chosen
                here, so your choice for every repo (checks.json's standard) holds: the Workflow tab sets the repo
                picked, nothing wider

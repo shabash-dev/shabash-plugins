@@ -26,8 +26,10 @@ here; one on GitHub's website is the person's own.
 A PR is reviewed before it's ready where the person added the review-first block for the repo: `gh pr ready` and `gh
 pr merge` are also held while the PR's description has no `## Review` part, the part Shabash's PR reviewer agent
 returns (reviewstep.review_step). That covers a draft PR Done opened outside any chat: it's reviewed before it's
-marked ready. The description is read from GitHub at the same time as the checks, so the hook waits for one answer,
-not two.
+marked ready. In a repo that runs Claude Code Review, its finished review of the PR's head counts too: it's asked for
+only when the description has none (claude_reviewed). The description is read from GitHub at the same time as the
+checks, so the hook waits for one answer, not two; for a merge the checks wait on, it comes in the same `gh pr view`
+as the PR's head.
 
 before_tool.held calls hold(); a command without `gh pr` in it costs one string test."""
 
@@ -79,6 +81,17 @@ GH_SECONDS = levers.HOOK_GH_SECONDS  # the backstop for reading the checks on Gi
 # the review's part in a PR's description, as the reviewer agent writes it: its own heading line
 REVIEWED = re.compile(r"^## Review[ \t]*$", re.M)
 NEXT_HEADING = re.compile(r"^#{1,2} ", re.M)  # where the part ends: the next heading of its level or above
+# Claude Code Review's check on a commit, by its name and the Claude GitHub App's ID: a repo's own job may share the name
+CLAUDE_REVIEW = "Claude Code Review"
+CLAUDE_RUNS = "repos/{repo}/commits/{head}/check-runs?check_name=Claude%20Code%20Review&app_id=1236702"
+# whether one of them finished: its last line counts its findings, for programs to read, and one that failed, timed out,
+# was declined or left important findings open has no such line (code.claude.com/docs/en/code-review-pull-requests).
+# gh reads it, so what the review found never reaches Shabash
+CLAUDE_FINISHED = (
+    '[.check_runs[].output.text // "" | split("\\n") | last // "" | test("^<!-- bughunter-severity: .* -->$")] | any'
+)
+PR_LINK = re.compile(r"https://([^/]+)/([\w.-]+/[\w.-]+)/pull/\d+")
+REVIEW_FIELDS = ("body", "headRefOid", "url")  # its description, and where its check is
 
 
 def segment_words(command: str) -> list[list[str]]:
@@ -461,24 +474,60 @@ def checks(
     return None, required, why.splitlines()[0] if why else "`gh pr checks` printed no checks"
 
 
-def fresh(gh: str, args: list[str], cwd: str | None, seconds: float = GH_SECONDS) -> str | None:
+# what a merge reads of its PR before the checks: the head the pin names, and when the PR last changed, for a PR with
+# no checks listed yet (fresh_in). One `gh pr view` asks for both, and for the description too when the review is on
+HEAD_FIELDS = ("headRefOid", "updatedAt")
+
+
+class PrView:
+    """Keep what GitHub answered about one PR in one read.
+
+    It's the run of `gh pr view --json`, and the JSON object it printed (None when it printed none: gh's own
+    error isn't JSON)."""
+
+    __slots__ = ("answer", "facts")
+
+    def __init__(self, answer: GhAnswer) -> None:
+        self.answer = answer
+        self.facts = None if answer.failed else _object(answer.out)  # read whatever gh's exit code
+
+
+def _object(text: str) -> dict[str, object] | None:
+    """Read the JSON object in a text, or None when it isn't one."""
+    import json
+
+    try:
+        got = json.loads(text)
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def pr_view(gh: str, args: list[str], cwd: str | None, fields: Iterable[str], seconds: float) -> PrView:
+    """Read the named fields of a PR in one call to GitHub.
+
+    It's one `gh pr view --json`. seconds: what's left of the hook's time."""
+    return PrView(gh_answer(gh, ["pr", "view", *args, "--json", ",".join(fields)], cwd, seconds))
+
+
+def fresh_in(view: PrView) -> str | None:
     """Say why a PR with no checks reported may still get some, or None.
 
-    Why a PR with no checks reported may still get some, or None: it changed (a push) less than
-    levers.CHECKS_START_SECONDS ago, or when it changed couldn't be read. seconds: what's left of the hook's time."""
-    import datetime, json, levers
+    Why a PR with no checks reported may still get some, or None, from a view with updatedAt: it changed (a push)
+    less than levers.CHECKS_START_SECONDS ago, or when it changed couldn't be read."""
+    import datetime
 
-    a = gh_answer(gh, ["pr", "view", *args, "--json", "updatedAt"], cwd, seconds)
+    a, facts = view.answer, view.facts or {}
     if a.failed == "timeout":
         return "GitHub didn't answer in time, so it isn't known whether they have started."
     if a.failed:
         return f"none are reported, and `gh` couldn't start ({a.strerror}) to say when it last changed."
-    try:  # gh's answer whatever its exit code: an error isn't JSON
-        when = json.loads(a.out)["updatedAt"]
+    try:
+        when = facts.get("updatedAt")
         at = base.parse_iso(when if isinstance(when, str) else "")
         if at.tzinfo is None:
             raise ValueError("no zone")  # GitHub's times are UTC: one without a zone isn't its answer
-    except (ValueError, KeyError, TypeError):  # not the PR's answer: gh's error instead
+    except ValueError:  # not the PR's answer: gh's error instead
         return f"none are reported, and when it last changed couldn't be read ({a.said() or 'no answer'})."
     age = (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds()
     if age < levers.CHECKS_START_SECONDS:
@@ -489,19 +538,16 @@ def fresh(gh: str, args: list[str], cwd: str | None, seconds: float = GH_SECONDS
     return None
 
 
-def head_of(gh: str, args: list[str], cwd: str | None, seconds: float) -> tuple[str | None, str]:
-    """Read the commit the PR's branch is at on GitHub, or why it couldn't be read.
+def head_in(view: PrView) -> tuple[str | None, str]:
+    """Say which commit the PR's branch is at on GitHub, or why that couldn't be read.
 
-    The commit the PR's branch is at on GitHub, else (None, why it couldn't be read). seconds: as checks()."""
-    import json
-
-    a = gh_answer(gh, ["pr", "view", *args, "--json", "headRefOid"], cwd, seconds)
+    The commit, from a view with headRefOid, else (None, why)."""
+    a = view.answer
     if a.failed:
         return None, a.why()
-    try:  # gh's answer whatever its exit code: an error isn't JSON
-        head = json.loads(a.out)["headRefOid"]
-    except (ValueError, KeyError, TypeError):  # not the PR's answer: gh's error instead
+    if view.facts is None or "headRefOid" not in view.facts:  # not the PR's answer: gh's error instead
         return None, a.said() or "gh gave no answer"
+    head = view.facts["headRefOid"]
     return (head, "") if isinstance(head, str) and head else (None, "GitHub named no head commit")
 
 
@@ -522,20 +568,17 @@ def unpinned(named: str, pin: str | None, head: str) -> str | None:
     return f"{named}'s checks passed on {head}. {again}, so GitHub merges that commit and refuses if the branch moves first."
 
 
-def unreviewed(gh: str, args: list[str], cwd: str | None, seconds: float) -> tuple[bool, str] | None:
+def unreviewed(view: PrView) -> tuple[bool, str] | None:
     """Say whether a PR's description lacks its review, and whether it could be read.
 
-    None when the PR's description has its `## Review` part, else (read, why): read is True when the description was
-    read and has none, False when it couldn't be read (a result not seen isn't a pass). seconds: as checks()."""
-    import json
-
-    a = gh_answer(gh, ["pr", "view", *args, "--json", "body"], cwd, seconds)
+    None when the PR's description (a view with body) has its `## Review` part, else (read, why): read is True when the
+    description was read and has none, False when it couldn't be read (a result not seen isn't a pass)."""
+    a = view.answer
     if a.failed:
         return False, a.why()
-    try:  # gh's answer whatever its exit code: an error isn't JSON
-        body = json.loads(a.out)["body"]
-    except (ValueError, KeyError, TypeError):  # not the PR's answer: gh's error instead
+    if view.facts is None or "body" not in view.facts:  # not the PR's answer: gh's error instead
         return False, a.said() or "gh gave no answer"
+    body = view.facts["body"]
     return reviewed(body if isinstance(body, str) else "")
 
 
@@ -550,6 +593,25 @@ def reviewed(body: str) -> tuple[bool, str] | None:
         return True, "its description has no `## Review` part"
     # any one with words: an empty one a template left above the reviewer's doesn't hold it
     return None if any(p.strip() for p in parts) else (True, "its description's `## Review` part is empty")
+
+
+def claude_reviewed(view: PrView, gh: str, cwd: str | None, seconds: float) -> tuple[bool, str]:
+    """Say whether Claude Code Review finished on the PR's head, and why when that couldn't be read.
+
+    view has REVIEW_FIELDS. (True, "") when it did, (False, "") when it didn't or the repo doesn't run it. Its check
+    ends neutral whether it reviewed or failed, so what it wrote is read rather than how it ended."""
+    facts = view.facts or {}
+    link, head = PR_LINK.match(str(facts.get("url") or "")), facts.get("headRefOid")
+    if not link or not head:
+        return False, "GitHub didn't say where the PR is"
+    path = CLAUDE_RUNS.format(repo=link[2], head=head)
+    a = gh_answer(gh, ["api", "--hostname", link[1], path, "--jq", CLAUDE_FINISHED], cwd, seconds)
+    if a.failed:
+        return False, a.why()
+    said = a.out.strip()
+    if said not in ("true", "false"):  # not the checks: gh's error instead
+        return False, a.said() or "gh gave no answer"
+    return said == "true", ""
 
 
 def review_ask(verb: str, named: str, args: list[str], gap: tuple[bool, str]) -> str:
@@ -567,8 +629,22 @@ def review_ask(verb: str, named: str, args: list[str], gap: tuple[bool, str]) ->
         )
     return (
         f"`gh pr {verb}` waits for {named}'s review: {why}. To review it, {reviewstep.review_run()} (`gh pr edit "
-        "--body-file`). Then try again."
+        f"--body-file`). Where the repo runs {CLAUDE_REVIEW}, its finished review counts instead. Then try again."
     )
+
+
+def _tried(what: str, f: Callable[[], tuple[str, Said] | None]) -> tuple[str, Said] | None:
+    """Give what f holds, or None when it fails.
+
+    The failure is written down, and the checks' own read still decides.
+    """
+    try:
+        return f()
+    except Exception:
+        import agentio
+
+        agentio.trace(f"mergegate {what}")
+        return None
 
 
 def _beside(
@@ -582,12 +658,7 @@ def _beside(
     got: list[tuple[str, Said] | None] = [None] * len(side)
 
     def run(i: int, what: str, f: Callable[[], tuple[str, Said] | None]) -> None:
-        try:
-            got[i] = f()
-        except Exception:  # written down; this read then holds nothing, and the checks' own read still decides
-            import agentio
-
-            agentio.trace(f"mergegate {what}")
+        got[i] = _tried(what, f)
 
     runs = [threading.Thread(target=run, args=(i, what, f)) for i, (what, f) in enumerate(side)]
     for th in runs:
@@ -618,36 +689,54 @@ def _unreviewed_hold(
     until: float,
     passed: dict[str, str] | None = None,
 ) -> tuple[str, Said] | None:
-    """Hold a step while the PR's description has no review, else None.
+    """Read the PR's description and hold a step while it has no review, else None.
 
-    (the status line's words, what Claude is told) while the PR's description has no `## Review` part, else None,
-    with passed told the review was read. until: the hook's deadline (hold)."""
+    As _review_said, reading the description on its own. until: the hook's deadline (hold)."""
     import time
 
-    gap = unreviewed(gh, args, where, until - time.monotonic())
+    view = pr_view(gh, args, where, REVIEW_FIELDS, until - time.monotonic())
+    return _review_said(yes, (verb, named, args), view, gh, where, until, passed)
+
+
+def _review_said(
+    yes: Yes,
+    step: tuple[str, str, list[str]],
+    view: PrView,
+    gh: str,
+    where: str | None,
+    until: float,
+    passed: dict[str, str] | None,
+) -> tuple[str, Said] | None:
+    """Hold a step while the PR has no review, else None.
+
+    step: its verb, the PR as it's named, and its words. (the status line's words, what Claude is told) while the PR's
+    description (view, with REVIEW_FIELDS) has no `## Review` part and Claude Code Review hasn't finished on its
+    head, else None, with passed told which review was read."""
+    import time
+
+    gap, how = unreviewed(view), "review written"
+    if gap and gap[0]:  # the description was read and has none
+        done, unread_why = claude_reviewed(view, gh, where, until - time.monotonic())
+        if done:
+            gap, how = None, f"{CLAUDE_REVIEW} finished"
+        elif unread_why:
+            gap = True, f"{gap[1]}, and its {CLAUDE_REVIEW} check couldn't be read ({unread_why})"
     if gap:
-        return "it hasn't been reviewed", yes.refuse(review_ask(verb, named, args, gap))
+        return "it hasn't been reviewed", yes.refuse(review_ask(*step, gap))
     if passed is not None:
-        passed["review"] = "review written"
+        passed["review"] = how
     return None
 
 
 def _no_checks_say(
-    yes: Yes,
-    gh: str,
-    args: list[str],
-    where: str | None,
-    pin: str | None,
-    head: str,
-    seconds: float,
-    passed: dict[str, str] | None,
+    yes: Yes, args: list[str], pin: str | None, head: str, view: PrView, passed: dict[str, str] | None
 ) -> tuple[str, Said, str] | None:
     """Say whether a merge of a PR that shows no checks is held, or None to let it run.
 
-    A PR pushed moments ago may not show its checks yet (fresh), and a merge not pinned to the head read is held
-    (unpinned). seconds: what is left of the hook's time."""
+    A PR pushed moments ago may not show its checks yet (fresh_in, from the view its head was read in), and a merge
+    not pinned to the head read is held (unpinned)."""
     named = " ".join(args) or "this branch's PR"
-    early = fresh(gh, args, where, seconds)
+    early = fresh_in(view)
     if early:
         return _checks_held(yes, f"`gh pr merge` waits for {named}'s checks: {early} Then try again.")
     loose = unpinned(named, pin, head)
@@ -660,32 +749,30 @@ def _no_checks_say(
 
 def _checks_say(
     yes: Yes,
-    gh: str,
     merge: tuple[str, list[str], str | None, bool, str | None],
-    head_read: tuple[str | None, str],
+    view: PrView | None,
     read: tuple[list[dict[str, str]] | None, bool, str],
-    until: float,
     passed: dict[str, str] | None,
 ) -> tuple[str, Said, str] | None:
     """Say whether one merge or mark-ready is held, from its checks and its head as read.
 
     What hold() says of one merge or mark-ready (merge: as pinned() reads it) from its checks as read (checks():
-    found, required, why) and, for a merge, its head (head_of: the commit, or None and why it couldn't be read), or None to
-    let it run, with passed told what passed. until: the hook's deadline (hold)."""
-    import time
-
-    verb, args, where, auto, pin = merge
+    found, required, why) and, for a merge, the view its head was read in (HEAD_FIELDS; None for a mark-ready), or None
+    to let it run, with passed told what passed."""
+    verb, args, _, auto, pin = merge
     named = " ".join(args) or "this branch's PR"
     found, required, why = read
-    head, head_why = head_read
-    if verb == "merge" and head is None:
-        return _checks_held(
-            yes,
-            f"`gh pr {verb}` waits until Shabash can see which commit {named}'s checks ran on, and it couldn't read "
-            f"its head: {head_why}. Run `gh pr view {named}` and fix what it says, then try again.",
-        )
-    if found == [] and verb == "merge":
-        return _no_checks_say(yes, gh, args, where, pin, str(head), until - time.monotonic(), passed)
+    head = None
+    if view:
+        head, head_why = head_in(view)
+        if head is None:
+            return _checks_held(
+                yes,
+                f"`gh pr {verb}` waits until Shabash can see which commit {named}'s checks ran on, and it couldn't read "
+                f"its head: {head_why}. Run `gh pr view {named}` and fix what it says, then try again.",
+            )
+        if found == []:
+            return _no_checks_say(yes, args, pin, head, view, passed)
     if found is None:
         return _checks_held(
             yes,
@@ -846,25 +933,31 @@ def _pr_held(
 
     verb, args, where, auto, pin = step
     named = " ".join(args) or "this branch's PR"
+    pins = waits is not None and verb == "merge"
+    # a merge's head is read with one `gh pr view`, and its description with it when the review is on
+    folded = pins and review is not None
     # the review and the stage are read while the checks are, their reads ending by the same deadline
     side: list[tuple[str, Callable[[], tuple[str, Said] | None]]] = []
     if staged:
         import mergestage
 
         side.append(("stage", partial(mergestage.held, args, gh, where, staged[1], until, event)))
-    if review:
+    if review and not folded:
         side.append(("review", partial(_unreviewed_hold, review, verb, named, args, gh, where, until, passed)))
     beside = _beside(side)
-    pins = waits is not None and verb == "merge"
     # the head before the checks: the checks then read are for it or a later commit, which the pin keeps from merging
     # a mark-ready merges nothing: no pin
-    head, head_why = head_of(gh, args, where, until - time.monotonic()) if pins else (None, "")
+    fields = (*HEAD_FIELDS, "body", "url") if folded else HEAD_FIELDS
+    view = pr_view(gh, args, where, fields, until - time.monotonic()) if pins else None
     found, required, why = checks(gh, args, where, until - time.monotonic()) if waits else ([], False, "")
     held_beside = beside()
     if held_beside:
         return held_beside
+    if review and view and folded:  # the stage's hold comes first, as in _beside's order
+        yes, seen = review, view
+        said = _tried("review", lambda: _review_said(yes, (verb, named, args), seen, gh, where, until, passed))
+        if said:
+            return "review", said[1], said[0]
     if not waits:  # R-merge-checks' control alone: the stage's blocks don't wait for checks
         return None
-    return _checks_say(
-        waits, gh, (verb, args, where, auto, pin), (head, head_why), (found, required, why), until, passed
-    )
+    return _checks_say(waits, (verb, args, where, auto, pin), view, (found, required, why), passed)

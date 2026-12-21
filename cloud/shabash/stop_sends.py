@@ -166,8 +166,9 @@ def count_send(home: str, sid: str, said: str, n: int, target: str) -> bool:
     targets[target] = (had if isinstance(had, int) else 0) + 1
     try:
         os.makedirs(os.path.dirname(sends_path(home, sid)), exist_ok=True)
-        with open(sends_path(home, sid), "w") as fh:
-            json.dump({"said": said or str(run.get("said") or ""), "n": n + 1, "targets": targets}, fh)
+        own.write_json(
+            sends_path(home, sid), {"said": said or str(run.get("said") or ""), "n": n + 1, "targets": targets}
+        )
         return True
     except OSError:
         agentio.trace("session_event count send")
@@ -192,10 +193,10 @@ def run_scope(home: str, sid: str, said: str, steps: list[str]) -> list[str]:
         return [x for x in steps if x in kept["steps"]]
     try:
         os.makedirs(os.path.dirname(scope_path(home, sid)), exist_ok=True)
-        with open(scope_path(home, sid), "w") as fh:
-            json.dump(
-                {"said": said or str(kept.get("said") or "") if isinstance(kept, dict) else said, "steps": steps}, fh
-            )
+        own.write_json(
+            scope_path(home, sid),
+            {"said": said or str(kept.get("said") or "") if isinstance(kept, dict) else said, "steps": steps},
+        )
         return steps
     except OSError:
         agentio.trace("session_event keep scope")
@@ -210,8 +211,7 @@ def mark_sent(home: str, sid: str, expects: Expects | None = None) -> None:
     makes the call or check run the send named (send_done), and ended if it did none of these.
     """
     os.makedirs(os.path.dirname(event_log.going_path(home, sid)), exist_ok=True)
-    with open(event_log.going_path(home, sid), "w") as fh:
-        json.dump(expects or {}, fh)
+    own.write_json(event_log.going_path(home, sid), expects or {})
 
 
 def moved_on(home: str, sid: str) -> None:
@@ -518,36 +518,37 @@ def next_step(name: str, step: str) -> str:
 PLAN_BOX = "Save the thread's plan with save_plan: its parts replace the old plan's boxes."
 
 
-def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None) -> tuple[str, Expects] | None:
+def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None) -> tuple[str, Expects, str] | None:
     """Return the line that sends the agent on to a recorded task's next ask, or None when it has none.
 
     It's for a recorded thread's list (threadfiles.thread_of): its first ask with a failed check, else its first
     ask not done or closed, by its ID and words, then what that ask needs next by its state in the record
-    (next_move).
+    (next_move). The asks are the list's own steps, in its order (threadview.list_steps): a moved thread's is its old
+    list's, and one taken off is no step of it.
 
     Never Shabash's own step on a moved list, nor one waiting for a day still to come (later_day: the list's step with
     its `until`). lv: how far the person lets the agent take git in the repo (told_level), company: the repo's key,
     whose index names the thread's branch. None for a list with no record, or none of its asks to send the agent on
     to. With the line, what it asks for (next_move's, with the thread's ID and its log's last line number), kept in
-    the send's mark so the call or check run that answers it counts (send_done).
+    the send's mark so the call or check run that answers it counts (send_done), and the ask's words as its step.
     """
-    import listindex, threadfiles, threadlog, threadrecord
+    import endsteps, listindex, threadfiles, threadlog, threadrecord
 
     tid = threadfiles.thread_of(home, c["path"]) if c else None
     events = threadlog.read_events(home, tid) if tid else []
     record = threadrecord.fold_events(events) if tid else None
-    later = {i.get("id") for i in (c["items"] if c else []) if later_day(i)}
-    asks = record["asks"] if record else []
-    open_ = [a for a in asks if a["state"] not in ("done", "closed") and not a["own"] and a["id"] not in later]
+    asks = {a["id"]: a for a in record["asks"]} if record else {}
+    steps = [i for i in endsteps.work_steps(c) if not i["done"] and not later_day(i)]
+    open_ = [(asks[i["id"]], i["text"]) for i in steps if i.get("id") in asks]
     # an ask whose check failed first, whichever it is: fix_ask leaves a recorded thread's failed checks to this line
     failed = {x["ask"] for x in record["checks"] if x["state"] == "failed"} if record else set()
-    a = next((a for a in open_ if a["id"] in failed), open_[0] if open_ else None)
-    if not (record and a and tid):
+    if not (record and open_ and tid):
         return None
+    a, step = next((x for x in open_ if x[0]["id"] in failed), open_[0])
     held = listindex.branches_of_thread(company, tid) if company else []
     move, wants = next_move(record, a, lv, held[0] if len(held) == 1 else None)
     expects: Expects = {**wants, "thread": tid, "n": events[-1]["n"] if events else 0} if wants else {}
-    return f"Shabash: Next: {a['id']}, {note_text.fence(a['text'])}." + (f" {move}" if move else ""), expects
+    return f"Shabash: Next: {a['id']}, {note_text.fence(a['text'])}." + (f" {move}" if move else ""), expects, step
 
 
 # after an ask with no commit on record is sent to be committed: what to call when it's committed or merged already
@@ -640,7 +641,9 @@ def keep_going(e: Event, home: str, sid: str, asked: bool) -> StopDecision:
         return _nothing_left(e, home, sid, left, turn)
     if idle:
         moved_on(home, sid)
-        stuck = left.back[0] if left.back else left.fix[0][0] if left.fix else (left.mine or left.later)[0]
+        typed = _typed_next(e, home, left, None)
+        first = typed[2] if typed else (left.mine or left.later or [""])[0]
+        stuck = left.back[0] if left.back else left.fix[0][0] if left.fix else first
         return StopDecision("stuck", stuck)
     return _send_next(e, home, sid, go_on, left)
 
@@ -766,9 +769,7 @@ def _send_next(e: Event, home: str, sid: str, go_on: bool, left: WorkLeft) -> St
     back, fix, mine, later, w, lv = left.back, left.fix, left.mine, left.later, left.w, left.lv
     cwd = e.get("cwd")  # the chat's own folder, where() gave w for (current)
     git_words = chat_place.has_changes(w, cwd) if w and cwd else False
-    typed = None
-    if mine and not (back or fix):
-        typed = _typed_next(e, home, left.c, lv if git_words else None, w.project["key"] if w else None, mine[0])
+    typed = _typed_next(e, home, left, lv if git_words else None)
     sent_by(
         home, sid, "handoff" if back else "fix" if fix else "step" if mine else "filed", typed[1] if typed else None
     )
@@ -792,7 +793,7 @@ def _send_next(e: Event, home: str, sid: str, go_on: bool, left: WorkLeft) -> St
             ),
         )
     if mine:
-        shabash_line.say(agentio.for_caller(chat_lines.SENT_NEXT) + mine[0])
+        shabash_line.say(agentio.for_caller(chat_lines.SENT_NEXT) + (typed[2] if typed else mine[0]))
         return StopDecision("send", _yes(go_on, typed[0]) if typed else _yes(go_on, next_step(name, mine[0])) + ask)
     shabash_line.say(agentio.for_caller(chat_lines.SENT_LATER).format(task=later[0]))
     return StopDecision(
@@ -820,12 +821,12 @@ def _to_start(home: str, sid: str) -> list[tuple[str, str]]:
     return [x for x in chat_marks.waiting_here(home, sid) if x[1] not in held]
 
 
-def _typed_next(
-    e: Event, home: str, c: ListFile | None, lv: str | None, company: str | None, step: str
-) -> tuple[str, Expects] | None:
-    """Return the next ask in the helper's words with what it asks for, or None to send the step.
+def _typed_next(e: Event, home: str, left: WorkLeft, lv: str | None) -> tuple[str, Expects, str] | None:
+    """Return the next ask in the helper's words, with its text and step, or None to send the step.
 
-    The ask goes by its state in the record. An agent without the helper is sent the step (next_step), unless
+    None too while a hand-off or a fix comes first. The step is what the chat's line, the run's cap and a stuck row
+    name, so they name the ask that was sent; for a plan still to save it's the first of what's left, the plan's own
+    line. The ask goes by its state in the record. An agent without the helper is sent the step (next_step), unless
     the list is a recorded one.
 
     With no ask ready but a moved thread's old plan's box, the step and that a saved plan closes them. Those boxes
@@ -835,12 +836,15 @@ def _typed_next(
     lack them, chat_tools.may_lack), so the step alone would send the agent back to a tick it can't make, turn after
     turn.
     """
-    if not (c and c.get("recorded")) and not agentio.helper_here(e):
+    c = left.c
+    if not left.mine or left.back or left.fix or not ((c and c.get("recorded")) or agentio.helper_here(e)):
         return None
-    typed = next_ask(home, c, lv, company)
-    if not typed and c and c.get("recorded"):
-        typed = f"Shabash: Next: {note_text.fence(step)}. {PLAN_BOX}", {}
-    return typed
+    first = left.mine[0]
+    typed = next_ask(home, c, lv, left.w.project["key"] if left.w else None)
+    if typed:
+        words, expects, step = typed
+        return words, expects, first if expects.get("tool") == "save_plan" else step
+    return (f"Shabash: Next: {note_text.fence(first)}. {PLAN_BOX}", {}, first) if c and c.get("recorded") else None
 
 
 def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | None:

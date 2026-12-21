@@ -138,6 +138,5 @@ PROFILE: dict[str, object] = dict(
     # its Explore agent (Agent tool); a subagent is a fresh cache write, so one grep or a named file stays in the chat
     subagent_lookups="send broad searches to the Explore agent and screenshot checks to a subagent; ",
     deny_fields=None,
-    has_review_agent=True,
     writes_lists_unasked=True,
 )

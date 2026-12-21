@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 def thread_finished(thread: str) -> bool:
     """Whether a thread's work is done: every step of its list ticked and its doc finished.
 
-    gitwho.folder_state asks this to tell whether a folder's branch still belongs to someone, and takes it as a
+    taskbranch.folder_state asks this to tell whether a folder's branch still belongs to someone, and takes it as a
     callable because reading lists there would be a cycle: checklist reads the repo's rules, which read gitwho."""
     return is_work_finished(listread.by_id(thread))
 

@@ -48,6 +48,35 @@ class GitCheckout(NamedTuple):
     branch: str | None  # None: detached
 
 
+def split_names(out: str) -> list[str]:
+    """Return the file names in a git answer asked for with -z.
+
+    With -z git ends each name with a NUL and gives it as it is. Without it, a name with an accent, a quote or a tab
+    comes back quoted and escaped ("caf\\303\\251.sql"), which matches no pattern and no other list of names.
+    """
+    return [n for n in out.split("\0") if n]
+
+
+def split_numstat(out: str) -> list[tuple[str, str, str]]:
+    """Return each file's lines added, lines removed and name from git's line counts.
+
+    out is what `git diff --numstat -z` prints. The counts are git's text ("-" for a binary file). A renamed file gives its new name: git writes its counts, an
+    empty name, then the old and the new.
+    """
+    files: list[tuple[str, str, str]] = []
+    parts = iter(out.split("\0"))
+    for part in parts:
+        add, tab, rest = part.partition("\t")
+        if not tab:
+            continue  # what follows the last NUL
+        removed, _, name = rest.partition("\t")
+        if not name:
+            next(parts, "")
+            name = next(parts, "")
+        files.append((add, removed, name))
+    return files
+
+
 def find_checkout(folder: str | None, why: str | None) -> GitCheckout | None:
     """Return the checkout a folder is in, or None when git's files don't settle it.
 
@@ -519,7 +548,7 @@ def head_of(remote: str, git: Callable[..., str | None]) -> str | None:
     gives None or "" for no answer.
     """
     ref = f"refs/remotes/{remote}/HEAD"
-    name = (git("symbolic-ref", "--short", "-q", ref) or "").strip().removeprefix(f"{remote}/")
+    name = (git("symbolic-ref", "-q", ref) or "").strip().removeprefix(f"refs/remotes/{remote}/")
     return name if name and git("rev-parse", "-q", "--verify", ref) else None
 
 

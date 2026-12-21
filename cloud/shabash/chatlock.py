@@ -53,9 +53,9 @@ def _managed() -> str:
     The disk ignores case, so the check does too. gitwho is imported here, not at the top: it's 680 lines, and this
     hook runs before every tool step, most of which name no file.
     """
-    import gitwho
+    import gitallowed
 
-    return os.path.dirname(gitwho.MANAGED).lower()
+    return os.path.dirname(gitallowed.MANAGED).lower()
 
 
 def _resolved(path: str, cwd: str | None) -> str:

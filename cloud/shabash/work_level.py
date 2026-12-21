@@ -300,7 +300,7 @@ def branch_rules(
     when the person does git. Nothing when the standard is switched off. shared: other people commit to the repo
     (merge_words). pull: whether Claude may fetch and merge here (may_pull); None in a repo with no GitHub, where a
     branch ends by merging into main on this Mac and there's nothing to fetch. Where Claude may not pull, or the person
-    does git (hand), Claude is told to tell the person when the default branch moves on (gitwho.keep_current): no hook
+    does git (hand), Claude is told to tell the person when the default branch moves on (taskbranch.keep_current): no hook
     says that to them. chat: the chat's own branch, when it has one (chatbranches.chat_branch): new work in this chat
     starts from it, as each of the chat's threads does. pr_lines, tool: see size_words; tool also says keeping up with
     main. into: the chat's branch this branch's PR goes into (chatbranches.pr_base), which it keeps up with in place of
@@ -308,25 +308,25 @@ def branch_rules(
     (thread_calls), so the note says nothing of where new work goes."""
     if lv is None:
         return ""
-    import gitwho, listprogress
+    import listprogress, taskbranch
 
     new = f" If this message starts {NEW_WORK}, "
     if lv == "hand":
         return (
             f" Keep it to {note_text.STEPS} items."
             + new
-            + gitwho.new_work("hand", None)
+            + taskbranch.new_work("hand", None)
             + " Stay on the branch that's checked out: don't commit, create or switch branches. The person does git."
-            + (gitwho.keep_current("hand", default, into=into) if pull is not None else "")
+            + (taskbranch.keep_current("hand", default, into=into) if pull is not None else "")
         )
     # the PR's size and keeping the branch up to date are said by the hooks that check them, at their moments, never on
     # every message (the notes say each thing once): the note's line once the branch is past its size (over_budget),
     # and merging the default branch in after a commit or a tick (keep_up), where Claude may pull. Where it may not, no
-    # hook says it, so the note still tells Claude to tell the person (gitwho.keep_current)
+    # hook says it, so the note still tells Claude to tell the person (taskbranch.keep_current)
     # a chat's branch: the new thread's own note says to bring it up to GitHub's first (thread_branch)
-    nxt = gitwho.new_work(
+    nxt = taskbranch.new_work(
         lv,
-        gitwho.read_checkout_state(cwd, sid, finished=listprogress.thread_finished),
+        taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished),
         chat or default,
         fetch=pull is True and not chat,
     )
@@ -336,7 +336,7 @@ def branch_rules(
         size
         + (new + "don't add it here: " + nxt[:-1] + ", keeping this conversation's context." if new_work else "")
         + stop
-        + (gitwho.keep_current(lv, default, pull, into) if pull is False or (tool and pull) else "")
+        + (taskbranch.keep_current(lv, default, pull, into) if pull is False or (tool and pull) else "")
     )
 
 
@@ -378,33 +378,33 @@ def size_words(lv: str, pr_lines: int | None, tool: bool) -> str:
 def may_pull(p: Project, root: str | None, lv: str | None) -> bool | None:
     """Whether Claude Code's settings let Claude fetch and merge in this repo.
 
-    Read by gitwho.read_git_permissions; the pull step in Setup writes its deny rules there. True when unknown: the note
+    Read by gitallowed.read_git_permissions; the pull step in Setup writes its deny rules there. True when unknown: the note
     then says to merge, and Claude Code still asks. None in a repo with no GitHub, or with the git standard off: nothing
     to fetch, or nothing said about git."""
-    import gitwho
+    import gitallowed, gitwho
 
     if not lv or not gitwho.on_github(p):
         return None
     with agentio.traced("session_event may pull"):
-        return bool(gitwho.read_git_permissions(root).get("pull", True))
+        return bool(gitallowed.read_git_permissions(root).get("pull", True))
     return True
 
 
 def keep_up(w: ChatPlace | None) -> Said | None:
     """Say the keep-current rule at one of its own moments in the chat's place, or None.
 
-    keep_current's rule, said by gitwho.keep_current_now in w (chat_place.where): on a branch, where the git standard is
+    keep_current's rule, said by taskbranch.keep_current_now in w (chat_place.where): on a branch, where the git standard is
     on, Claude does git (not "hand") and Claude Code lets it fetch and merge (may_pull is True; None, a repo with no
     GitHub, has nothing to fetch). Else None: the note on the chat's first message said what's true there."""
     if not w or w.on_default or not w.branch:
         return None
-    import chatbranches, gitwho, repotop
+    import chatbranches, repotop, taskbranch
 
     yes, who = repotop.due().rule("R-branch-current"), who_level(w.folder)
     if not yes or who == "hand" or may_pull(w.project, w.folder, who) is not True:
         return None
 
-    now = gitwho.keep_current_now(
+    now = taskbranch.keep_current_now(
         default_branch.default_of(w.project), chatbranches.pr_base(w.project["key"], w.branch)
     )
     return yes.tell(now)

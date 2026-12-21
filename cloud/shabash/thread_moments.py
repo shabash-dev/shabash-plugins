@@ -29,10 +29,6 @@ PR_SHORT = "PR #{number} opened with {left}. Finish each, or call add_decision w
 # said whether the person approved the plan or not: the hook can't tell which
 PLAN_ENDED = "Plan mode ended: save the plan with save_plan before editing."
 ELSEWHERE = "commit {sha} is on `{default}`; this thread's work goes on {mine}."
-# gh pr create's own flags that take a value, so a value such as `--body -d` is never read as --draft
-CREATE_VALUED = {"-B", "--base", "-b", "--body", "-F", "--body-file", "-H", "--head", "-t", "--title", "-a",
-                 "--assignee", "-l", "--label", "-m", "--milestone", "-p", "--project", "-r", "--reviewer", "-R",
-                 "--repo", "-T", "--template", "--recover"}  # fmt: skip
 # a commit that finished an ask no check of the agent's holds: a small first commit finishes it too
 TICKED = (
     "{ask} is ticked: it has a commit and no check to run. Not finished? Call add_decision with `ask` {ask}, "
@@ -174,30 +170,29 @@ def opens_ready(e: Event) -> bool:
 
     It reads each `gh pr create` in the step.
     """
-    return any(not _draft(words) for words in _creates(e))
+    import tool_call
+
+    return any(not _draft(words[1:]) for words, _ in tool_call.opened_prs(e))
 
 
 def opens_draft(e: Event) -> bool:
     """Whether the step opens a PR as a draft."""
-    return any(_draft(words) for words in _creates(e))
+    import tool_call
+
+    return any(_draft(words[1:]) for words, _ in tool_call.opened_prs(e))
 
 
-def _creates(e: Event) -> list[list[str]]:
-    """List the flags and values of each command the step opens a PR with."""
-    import mergegate
+def readied_in(e: Event) -> list[str | None]:
+    """List the folder of each step that marks a PR ready for review.
 
-    steps = [w for w in mergegate.segment_words(_shell(e)) if w and w[0].endswith("gh")]
-    return [w[3:] for w in steps if w[1:3] == ["pr", "create"]]
-
-
-def marks_ready(e: Event) -> bool:
-    """Whether the step marks a PR ready for review.
-
-    That's `gh pr ready`, never its --undo.
+    That's `gh pr ready`, never its --undo. It's the chat's folder when only the shell knew it, as for a PR it opens
+    (tool_call.pr_folder).
     """
-    import mergegate
+    import ghsteps, mergegate
 
-    return any(w[0] == "ready" and not _undo(w[1:]) for w, _ in mergegate.pr_steps(_shell(e)))
+    steps = mergegate.pr_steps(_shell(e), e.get("cwd"))
+    ready = [folder for w, folder in steps if w[0] == "ready" and not _undo(w[1:])]
+    return [e.get("cwd") if folder == ghsteps.NOWHERE else folder for folder in ready]
 
 
 def _draft(words: list[str]) -> bool:
@@ -205,7 +200,9 @@ def _draft(words: list[str]) -> bool:
 
     They're `gh pr create`'s own words (after `create`).
     """
-    return _flag_on(words, "--draft", "-d", CREATE_VALUED)
+    import tool_call
+
+    return _flag_on(words, "--draft", "-d", tool_call.CREATE_VALUED)
 
 
 def _undo(words: list[str]) -> bool:
@@ -218,30 +215,12 @@ def _undo(words: list[str]) -> bool:
 def _flag_on(words: list[str], long: str, short: str, valued: set[str]) -> bool:
     """Whether a command's words turn one of its on and off flags on, as gh reads them.
 
-    gh reads flags with github.com/spf13/pflag: on alone, or by a value after its `=` (--draft=false, -d=1), short
-    flags joined in one word (-fd), and the last one given wins. A word that's the value of a flag in valued is never
-    a flag itself.
+    They're on alone or by a value after their `=` (--draft=false, -d=1), and the last one given wins.
     """
-    import mergegate
+    import mergegate, tool_call
 
-    on, rest = False, iter(words)
-    for word in rest:
-        if word == "--":  # what follows is never a flag
-            break
-        name, eq, value = word.partition("=")
-        flags = [name]
-        if not word.startswith("--"):
-            flags = [f"-{letter}" for letter in name[1:]] if word.startswith("-") else []
-        takes = next((n for n, flag in enumerate(flags) if flag in valued), None)
-        if takes is not None:  # the rest of the word is its value, or the next word when nothing is left
-            on = on or short in flags[:takes]
-            if takes == len(flags) - 1 and not eq:
-                next(rest, "")
-        elif flags and flags[-1] in (long, short):
-            on = not eq or value.lower() not in mergegate.ADMIN_OFF
-        else:
-            on = on or short in flags
-    return on
+    given = [value for name, value in tool_call.gh_flags(words, valued) if name in (long, short)]
+    return bool(given) and (given[-1] is None or given[-1].lower() not in mergegate.ADMIN_OFF)
 
 
 def made_ready(e: Event, home: str, sid: str) -> Said | None:

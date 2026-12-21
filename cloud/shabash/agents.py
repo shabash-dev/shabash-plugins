@@ -124,7 +124,6 @@ class Profile:
         "missing_command",
         "subagent_lookups",
         "deny_fields",
-        "has_review_agent",
         "writes_lists_unasked",
     )
 
@@ -204,7 +203,6 @@ class Profile:
     deny_fields: (
         tuple[Literal["permissionDecision", "decision"], str, Literal["permissionDecisionReason", "reason"]] | None
     )
-    has_review_agent: bool
     writes_lists_unasked: bool
 
     def __init__(self, **fields: object) -> None:
@@ -364,7 +362,6 @@ class Profile:
 #                     person asks (Codex: developers.openai.com/codex/subagents)
 #   deny_fields       the keys of its own refusal beside Claude Code's (decision key, its word, reason key), or None
 #                     where Claude Code's answer or Cursor's (hook_format) is all it reads (agentio.decide)
-#   has_review_agent  it runs Shabash's reviewer agent, so a repo's review-first block holds it (choices.resolve_choices)
 #   writes_lists_unasked  it writes the task's file under ~/.shabash without asking the person, so a chat without
 #                     Shabash's tools is told to save a task there (chat_tools.without); Codex would ask each time
 # each agent's file, in kinds.AGENTS' order: a new agent is its file here and its id there (test_agents checks they agree).

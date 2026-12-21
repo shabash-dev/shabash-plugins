@@ -13,7 +13,7 @@ import kinds  # the hook events' names
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    from gitwho import GitCheckout
+    from taskbranch import GitCheckout
     from records_carried import ListFile
     from records_thread import Project
     from records_session import StoreThread
@@ -106,7 +106,7 @@ class NewBranch:
         made: bool,
         title: str,
     ) -> None:
-        import chatbranches, choices, gitwho, listprogress
+        import chatbranches, choices, gitwho, listprogress, taskbranch
 
         p, root, _branch, _on_main = w
         self.w, self.lv, self.mine, self.name, self.made = w, lv, mine, name, made
@@ -125,9 +125,9 @@ class NewBranch:
         self.chat, self.new_chat = (
             (None, False) if self.direct else chatbranches.keep_chat_branch(p["key"], root, home_chat, tid, title)
         )
-        self.co = gitwho.read_checkout_state(cwd, sid, finished=listprogress.thread_finished)
-        # at the chat's first thread nothing uncommitted here is its own (gitwho.new_work's first)
-        how = gitwho.new_work(
+        self.co = taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished)
+        # at the chat's first thread nothing uncommitted here is its own (taskbranch.new_work's first)
+        how = taskbranch.new_work(
             lv, self.co, self.chat or self.default, fetch=self.fetch and not self.chat, first=self.new_chat
         )
         self.how = how.replace("<branch>", name).replace("<folder>", name)
@@ -163,7 +163,7 @@ class NewBranch:
 
     def chat_route_note(self, home: str, chat: str) -> ThreadBranch:
         """Say that the thread's work goes into the chat's own branch, and how that branch is brought here."""
-        import gitwho, threadfiles
+        import gitwho, taskbranch, threadfiles
 
         p, root, branch, _on_main = self.w
         lv, mine, name, goes, github, co = self.lv, self.mine, self.name, self.goes, self.github, self.co
@@ -172,7 +172,7 @@ class NewBranch:
         else:
             first = chat_branch_current(lv, chat, self.fetch)
         if threadfiles.is_recorded_list(home, mine["path"]) and not (
-            co and (co.get("busy") or co.get("dirty") or gitwho.has_unseen_changes(co))
+            co and (co.get("busy") or co.get("dirty") or taskbranch.has_unseen_changes(co))
         ):
             # a recorded thread's agent is told what it acts on alone: the branch, where its PR goes (in a repo with no
             # GitHub, where it merges: gitwho.on_github), the git steps that make it, its first draft PR in a team's
@@ -336,7 +336,7 @@ def chat_branch_made(
     into. github: the repo has GitHub to push to (gitwho.on_github); in one with none, the branch stays here, where its
     threads merge into it, and is never pushed. lead: the words before the commands, "" for a recorded thread's note,
     whose commands say where it starts."""
-    if not default:  # never a guessed name (gitwho.new_work)
+    if not default:  # never a guessed name (taskbranch.new_work)
         return f"First make this chat's branch `{chat}` from the repo's main branch (ask the person which it is if unsure). "
     base = f"origin/{default}" if fetch else default
     make = f"`git fetch`, then `git branch {chat} {base}`" if fetch else f"`git branch {chat} {base}`"
@@ -407,11 +407,11 @@ def _said(branch: str | None, note: str, line: str | None = None) -> ThreadBranc
 def _checkout_here(cwd: str | None, sid: str | None) -> GitCheckout:
     """Return the checkout this chat is in, and whether its folder holds another chat's unfinished work.
 
-    As gitwho.folder_state gives it. checklist answers whether that work is finished, because gitwho can't read
+    As taskbranch.folder_state gives it. checklist answers whether that work is finished, because gitwho can't read
     lists."""
-    import gitwho, listprogress
+    import listprogress, taskbranch
 
-    return gitwho.read_checkout_state(cwd, sid, finished=listprogress.thread_finished) or {}
+    return taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished) or {}
 
 
 def task_branch(p: Project, c: ListFile, root: str, branch: str | None) -> str | None:
@@ -464,7 +464,7 @@ def task_branch_note(
     For a session that joined the task from main, say: go to it as far as the person's "Who does git" allows; a worktree
     when someone else is in this checkout. Only a branch that still exists here or on origin. "" when the work is on
     this branch, or has none."""
-    import gitwho
+    import taskbranch
 
     b = task_branch(p, c, root, branch)
     if not b:
@@ -485,7 +485,7 @@ def task_branch_note(
             say
             + f": switch to it (`git switch {b}`) before changing files, and if this checkout's uncommitted changes aren't this task's, ask the person first."
         )
-    if gitwho.has_unseen_changes(co):
+    if taskbranch.has_unseen_changes(co):
         return (
             say
             + f": run `git status` here first, and if it shows uncommitted changes that aren't this task's, ask the person before you switch to it (`git switch {b}`)."
@@ -708,10 +708,10 @@ def merged_next(
     default branch. fetch: Claude may fetch here (work_level.may_pull)."""
     if lv is None:
         return "."
-    import gitwho
+    import taskbranch
 
     co = None if lv == "hand" else _checkout_here(cwd, sid)  # the person does git: no checkout of theirs is asked
-    how = gitwho.new_work(lv, co, chat or default, fetch=fetch and not chat, merged=True)
+    how = taskbranch.new_work(lv, co, chat or default, fetch=fetch and not chat, merged=True)
     first = chat_branch_current(lv, chat, fetch) if chat else ""
     # after the fetch's own sentence, new_work's clause starts one too: it can be two sentences itself (a checkout
     # with uncommitted changes), so a "Then" before it read "Then This checkout has..."
