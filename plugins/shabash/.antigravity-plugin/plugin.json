@@ -3,11 +3,11 @@
   "name": "shabash",
   "displayName": "Shabash Standup & Session Search",
   "description": "Free daily standup and brag doc from your Claude Code and Codex sessions. Search, resume and export old sessions, and check what your agent finished.",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Write my standup from my sessions",
-    "Find my old session about",
+    "Find my old session about the login bug",
     "Write my brag doc for this month"
   ],
   "author": {

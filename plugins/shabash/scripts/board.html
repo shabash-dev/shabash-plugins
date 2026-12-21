@@ -103,7 +103,7 @@ window.addEventListener("message",e=>{
   }
   if(m.method==="ui/notifications/tool-result")accept(m.params?.structuredContent);
 });
-const init=send("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"Shabash",version:"0.4.3"},appCapabilities:{}},true);
+const init=send("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"Shabash",version:"0.4.4"},appCapabilities:{}},true);
 accept(window.openai?.toolOutput);
 window.addEventListener("openai:set_globals",e=>accept(e.detail?.globals?.toolOutput));
 </script></html>
