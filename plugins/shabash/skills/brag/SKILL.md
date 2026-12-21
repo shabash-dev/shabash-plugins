@@ -20,7 +20,8 @@ description: Write the user's brag document from their Claude Code or Codex sess
 2. Write it as a list of accomplishments, biggest first, grouped by project:
    - One bullet per thread, not per commit or session. Group related commits and sessions.
    - Lead each bullet with the result for the team, users or company ("checkout now retries failed payments"), then how, in a few words.
-   - A commit means it shipped or landed. Sessions with no commits were explored or are in progress: put those under "In progress" at the end.
+   - A commit means the work was committed on the branch that's checked out, which may not have merged. Don't write "shipped", "landed" or "released" unless they told you so: say what the work does, and ask them which of it has shipped.
+   - Sessions with no commits were explored or are in progress: put those under "In progress" at the end.
    - Keep their words for what things are called. Don't invent numbers or impact the history doesn't show. Where impact would help, write `[add: how many users / how much time saved]` for them to fill in.
    - Nothing private: don't quote their prompts, and leave out file paths, session ids and anything that looks like a key or password.
 

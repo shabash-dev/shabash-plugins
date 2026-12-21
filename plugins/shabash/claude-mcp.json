@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "shabash-board": {
-      "command": "python3",
-      "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/scripts/board.py"]
-    }
-  }
-}

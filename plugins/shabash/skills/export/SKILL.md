@@ -17,7 +17,7 @@ description: Export a Claude Code session as a clean, shareable document (markdo
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/work.py" export SESSION_ID
    ```
 
-   It prints up to 60,000 characters; add `--max-chars 200000` for a long session. If you can't run commands here, or it finds no history, say in one line that this works in Claude Code or Codex on the computer where they use it, and stop.
+   It prints up to 60,000 characters; add `--max-chars 200000` for a long session. It gives at most 4,000 characters of each message, whatever the limit, and says under a message when it cut it: tell the user which ones, and never guess at what the missing part said. If you can't run commands here, or it finds no history, say in one line that this works in Claude Code or Codex on the computer where they use it, and stop.
 
    If `${CLAUDE_PLUGIN_ROOT}` above wasn't filled in (the command would start `/scripts/`), the script is `scripts/work.py` two folders above this SKILL.md: use that path. In Codex, add `--codex` before the command, like `python3 <plugin folder>/scripts/work.py --codex threads`; anywhere else, add it only when they ask about their Codex sessions.
 

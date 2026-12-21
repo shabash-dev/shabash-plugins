@@ -439,6 +439,9 @@ def message_text(row: JsonLine) -> str:
     return "\n".join(p for p in parts if p.strip())
 
 
+MESSAGE_CHARS = 4000  # the most of one message an export gives, as the README says
+
+
 def export(sid: str, limit: int) -> None:
     path = transcript_path(sid)
     if not path:
@@ -461,7 +464,9 @@ def export(sid: str, limit: int) -> None:
         if not text or text.startswith("<"):
             continue  # tool results and system notes come back as user lines; they aren't the conversation
         folder, first, last = folder or row.get("cwd"), first or row.get("timestamp"), row.get("timestamp")
-        block = f"### {who}\n{cut(text, 4000)}\n"
+        block = f"### {who}\n{cut(text, MESSAGE_CHARS)}\n"
+        if len(text) > MESSAGE_CHARS:
+            block += f"(this message is cut at {MESSAGE_CHARS:,} of its {len(text):,} characters)\n"
         if total + len(block) > limit:
             out.append(f"… the rest is cut here, after {total} characters (--max-chars raises it)")
             break
