@@ -5,8 +5,10 @@ They say it in Setup or Settings (shabash.config.json → consent.reports).
 A crash is kept as its error's type (KeyError, never its message), the frames of Shabash's own code it went through,
 innermost first (the file inside Shabash, the line, the function; a frame outside Shabash's code is left out), when,
 and which part failed: the engine, a hook or the window. That's one line in ~/.shabash/crash-inbox.jsonl (0600) and
-nothing else: the engine (reports.py) gathers the lines, adds the versions and this install's random id, and sends
-them through Shabash's server. The fields are supabase/functions/reports/schema.json's, and so are the patterns and
+the version of the code that failed (code_version), and nothing else: the engine (reports.py) gathers the lines, adds
+macOS's version and this install's random id, and sends them through Shabash's server. The version is written with the
+crash, never added when it's gathered: a hook's crash waits in the inbox until the engine's next pass, and a crash in
+the engine's own quit is gathered by the next engine that starts, maybe after an update. The fields are supabase/functions/reports/schema.json's, and so are the patterns and
 the signature's recipe below (tests/test_reports.py checks they agree).
 
 Standard library only, and nothing of Shabash's imported but base, flags, levers and own: the hooks carry a copy
@@ -37,9 +39,29 @@ FILE_PATTERN = (
 )
 FN_PATTERN = r"[A-Za-z0-9_$<>.-]+"
 TYPE_PATTERN = r"[A-Za-z_][A-Za-z0-9_.]*"
+VERSION_PATTERN = r"[0-9]+(\.[0-9]+){0,3}([-+][0-9A-Za-z.]+)?"
+VERSION_MAX = 40
+UNKNOWN_VERSION = "0"  # the schema's way to say a version isn't known: it fits VERSION_PATTERN and no build is 0
 NAME_MAX = 120  # characters in a file, function or error type
 FRAMES_MAX = 30
 SIGNATURE_FRAMES = 8
+
+
+def code_version() -> str:
+    """Return the version of the Shabash build this file came from, or 0 when it can't be read.
+
+    0 is UNKNOWN_VERSION. In the app it's the VERSION file mac/build.sh writes beside the compiled engine (0.1.539), which
+    hookfiles.copy_compiled_engine copies with it into ~/.shabash/bin, so a hook's crash names the build the hook came
+    from. In a checkout it's mac/VERSION with +source; a plugin copy outside a checkout has no version to read.
+    """
+
+    path = os.path.join(CODE, "VERSION") if COMPILED else os.path.join(base.root_of(CODE), "mac", "VERSION")
+    try:
+        with own.open_text(path) as fh:  # Shabash's own build's version
+            v = fh.read().strip() + ("" if COMPILED else "+source")
+    except OSError:
+        return UNKNOWN_VERSION  # not written by this build, or no checkout around this copy: not known, said as 0
+    return v if len(v) <= VERSION_MAX and re.fullmatch(VERSION_PATTERN, v) else UNKNOWN_VERSION
 
 
 def is_reporting_on() -> bool:
@@ -183,7 +205,7 @@ def write_crash(c: Crash) -> bool:
         pass  # no inbox yet: this line starts it
     except OSError:
         base.log_failure("crashes.inbox_size")  # anything else is a failure, said; the same fallback follows
-    line = json.dumps({"at": now_utc(), **c}, separators=(",", ":")) + "\n"
+    line = json.dumps({"at": now_utc(), "app_version": code_version(), **c}, separators=(",", ":")) + "\n"
     fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         base.write_end(fd, p, line.encode())  # one write, so two hooks failing at once don't interleave their lines

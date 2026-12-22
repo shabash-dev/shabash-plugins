@@ -12,6 +12,7 @@ import os, json  # datetime and subprocess load where they're used: after most t
 import agentio, agents, base, flags, own, reads  # the hooks' shared modules, most of them copies of the engine's
 from base import find_value_at
 import kinds  # the hook events' names
+import said_record  # the record note_said keeps
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -38,53 +39,51 @@ def _last_said(turn: TurnFacts) -> str:
     return turn.get("queued_at") or turn.get("said_at") or ""
 
 
-SAID = "said"  # the folder of note_said's records, one a chat
-
-
 def note_said(e: Event, kind: str, home: str, sid: str) -> None:
     """Keep when the person last wrote in this session, for the app to sort and close sessions by.
 
-    It's in said/<chat> (live._typed reads it): {"at", "words": how the message starts, "due": a prompt came and
-    whose it is isn't known yet}.
+    It's in said/<chat> (said_record, read by live._typed): {"at", "words": how the message starts, "due": a prompt
+    came and whose it is isn't known yet, by an ID of that prompt's own}.
 
     Claude Code runs the prompt hook for other sessions' messages, job notices and wake-ups too, and writes the prompt
     in its transcript after the hook, so a prompt is only marked due here and read at the next tool step (before it
     runs, where the step hook sees it), and at every Stop (person_said). With no transcript to read (Codex, Cursor and
     the others, a cloud session) it's known at the prompt: any but one an agent hands on (fixcheck.typed) or a send of
     Shabash's. "at" is "" once a transcript had no message of the person's.
+
+    The transcript is read outside the record's lock, and what was read is written only when the record is still the
+    one the read began from (a compare-and-swap, as git update-ref's <oldvalue> and an HTTP If-Match): when another
+    hook wrote meanwhile, the record stays or turns due, and the next step or Stop reads it again.
     """
     if not sid or os.path.basename(sid) != sid or e.get("agent_id"):
         return
-    import levers
-
     # unkept: the app goes by the last one kept, or by the chat's latest prompt
     with agentio.traced("session_event said at"):
-        os.makedirs(os.path.join(home, SAID), exist_ok=True)
-        # one lock for the whole change, else a "due" another hook writes between the read and the write is lost. The
-        # session's own: a long turn's transcript is read under it, and no other session's hooks wait on that. Hidden,
-        # so the app doesn't read it as a session's record
-        with own.held(os.path.join(home, SAID, f".{sid}.lock"), levers.THREAD_LOG_WAIT_SECONDS):
-            _keep_last(e, kind, home, sid)
+        if kind == kinds.PROMPT:
+            mine = own_transcript(e)
+            said_record.change(home, sid, lambda had: {**had, "due": said_record.due_id()} if mine else {**had, **_said_at_prompt(e)})  # fmt: skip
+            return
+        began = said_record.kept(home, sid)
+        if not own_transcript(e) or not (kind == kinds.STOP or began.get("due")):
+            return
+        now = _settled(began, turn_of(e, home, sid))
+        said_record.change(home, sid, lambda had: now if had == began else {**had, "due": had.get("due") or said_record.due_id()})  # fmt: skip
 
 
-def _keep_last(e: Event, kind: str, home: str, sid: str) -> None:
-    p = os.path.join(home, SAID, sid)
-    had = own.read_dict(p) or {}
-    now = had
-    if kind == kinds.PROMPT:
-        now = {**had, "due": True} if own_transcript(e) else {**had, **_said_at_prompt(e)}
-    elif own_transcript(e) and (kind == kinds.STOP or had.get("due")):
-        turn = turn_of(e, home, sid)
-        at = _last_said(turn)
-        if at:
-            now = {"at": at, "words": turn.get("words") or ""}
-        elif "tools" in turn:  # else it couldn't be read: still due
-            # an app running Claude Code through its SDK never marks whose a message is: the latest prompt stands there
-            now = {**({} if turn.get("scripted") else {"at": ""}), **had}
-            now.pop("due", None)
-    if now != had:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        own.write_json(p, now)
+def _settled(had: dict[str, object], turn: TurnFacts) -> dict[str, object]:
+    """Return the said record once the transcript is read, or the record kept when it couldn't be.
+
+    A read record holds the person's last message.
+    """
+    at = _last_said(turn)
+    if at:
+        return {"at": at, "words": turn.get("words") or ""}
+    if "tools" not in turn:  # it couldn't be read: still due
+        return had
+    # an app running Claude Code through its SDK never marks whose a message is: the latest prompt stands there
+    now = {**({} if turn.get("scripted") else {"at": ""}), **had}
+    now.pop("due", None)
+    return now
 
 
 def _said_at_prompt(e: Event) -> dict[str, object]:
@@ -562,9 +561,9 @@ def log_said(e: Event, home: str, sid: str) -> None:
     cur = chat_marks.current_task(home, sid)
     if not (cur and cur.thread_id):
         return
-    import openedchats, threadlog, time
+    import openedchats, logshapes, threadlog, time
 
-    by = threadlog.SHABASH if openedchats.is_marked_prompt(said) else threadlog.YOU
+    by = logshapes.SHABASH if openedchats.is_marked_prompt(said) else logshapes.YOU
     threadlog.note_event(home, cur.thread_id, {"by": by, "kind": "prompt", "sid": sid, "t": int(time.time() * 1000)})
     import listread, listwrite
 

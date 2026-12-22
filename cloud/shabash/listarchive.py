@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime, os
-import base, belowfiles, listindex, listread, threaddocs
+import base, belowfiles, checkshots, listindex, listread, threaddocs
 from checklist_text import MERGED_LINE
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -72,8 +72,9 @@ def _put_away(company: str, c: ListFile, pr: Mapping[str, object] | None) -> Lis
 def _move_doc(was: str, now: str) -> None:
     """Move the files kept beside a list along with it: each copied to its new place, the old removed.
 
-    Its spec, its plan, its PR's description and the agent's notes (MOVED_WITH), for archive_list. A file that can't be
-    read is left; a failure is said in errors.log."""
+    Its spec, its plan, its PR's description and the agent's notes (MOVED_WITH), then its checks' screenshots as one
+    folder (checkshots.move_shots), for archive_list. A file that can't be read is left; a failure is said in
+    errors.log."""
     for src, dst in (
         (threaddocs.build_sibling_path(was, x), threaddocs.build_sibling_path(now, x)) for x in threaddocs.MOVED_WITH
     ):
@@ -89,3 +90,7 @@ def _move_doc(was: str, now: str) -> None:
             belowfiles.unlink_below(listindex.ROOT, src)
         except OSError:  # the file stays by the old path, or both copies stay: the archived list is found either way
             base.log_failure("listarchive._move_doc")
+    try:
+        checkshots.move_shots(was, now)
+    except OSError:  # its checks' pictures stay by the old path: the archived list shows none, nothing else is lost
+        base.log_failure("listarchive._move_doc shots")

@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 NOTICE_RE = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
 NOTICE_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 NOTICE_STATUS = re.compile(r"<status>([^<]*)</status>")
+NOTICE_CALL = re.compile(r"<tool-use-id>([^<]+)</tool-use-id>")
+NOTICE_SUMMARY = re.compile(r"<summary>(.*?)</summary>", re.S)
+EXIT_0 = re.compile(r"\(exit code 0\)\s*$")  # how a notice's summary ends for a command that exited 0
 # a notice's status that says the job is still going; any other status ends it. Seen in real transcripts:
 # completed and failed; killed and stopped also end it. None still-running was seen; "running" is kept as one so a
 # progress notice, if Claude Code sends one, doesn't end a job early
@@ -128,6 +131,26 @@ def read_task_notices(r: Mapping[str, object]) -> str:
         p = a.get("prompt")
         return p if said and isinstance(p, str) else ""
     return ""
+
+
+def notice_ends(notices: str) -> list[tuple[str, str, bool]]:
+    """List each job the notices in a text say is over, with its tool call and whether it exited 0.
+
+    Each is (job ID, the tool call's ID or "" when the notice names none, exited 0). The text is read_task_notices'
+    (the notices Claude Code itself writes). A notice whose status says the job still runs (JOB_STILL_RUNNING) ends
+    nothing. Only "completed" with a summary ending "(exit code 0)" exited 0: Claude Code also says completed for a
+    grep's exit 1 (seen 82 times in 150 of this Mac's transcripts).
+    """
+    out: list[tuple[str, str, bool]] = []
+    for block in NOTICE_RE.findall(notices):
+        jid, status = NOTICE_ID.search(block), NOTICE_STATUS.search(block)
+        said = status.group(1).strip().lower() if status else ""
+        if not jid or not status or said in JOB_STILL_RUNNING:
+            continue
+        call, summary = NOTICE_CALL.search(block), NOTICE_SUMMARY.search(block)
+        passed = said == "completed" and summary is not None and bool(EXIT_0.search(summary.group(1)))
+        out.append((jid.group(1).strip(), call.group(1).strip() if call else "", passed))
+    return out
 
 
 def job_change(r: Mapping[str, object]) -> tuple[str, str] | None:

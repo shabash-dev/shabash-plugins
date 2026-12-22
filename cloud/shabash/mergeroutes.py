@@ -120,7 +120,11 @@ def _t3(tool: str, inp: Mapping[str, object]) -> Route | None:
             " --auto" if inp.get("auto") is True else ""
         )  # GitHub waits, as asked
         return (
-            REFUSED.format(verb="merge", route="merge through T3 Code's tool", instead=f"gh pr merge {n}{repo} {how}"),
+            REFUSED.format(
+                verb="merge",
+                route="merge through T3 Code's tool",
+                instead=f"gh pr merge {n}{repo} {how} {_pin(_sha(inp.get('expectedHeadSha')))}",
+            ),
             MERGED_LINE,
             (_owner_name(named),),
         )
@@ -206,7 +210,9 @@ def _refused(tool: str, inp: Mapping[str, object], names: Names) -> tuple[Route,
     n = inp.get("pullNumber") or inp.get("pull_number") or "<number>"
     repo = f"{inp['owner']}/{inp['repo']}" if inp.get("owner") and inp.get("repo") else ""
     how = (f"-R {repo} " if repo else "") + _how(str(inp.get("merge_method") or ""))
-    why = REFUSED.format(verb="merge", route="merge through GitHub's MCP tool", instead=f"gh pr merge {n} {how}")
+    why = REFUSED.format(
+        verb="merge", route="merge through GitHub's MCP tool", instead=f"gh pr merge {n} {how} {_pin()}"
+    )
     return ((why, MERGED_LINE, (_owner_name(repo),)),)
 
 
@@ -337,12 +343,13 @@ def _call(words: list[str], line: str = "", names: tuple[str, ...] = ()) -> Rout
     merged = [m for m in ones if m[2] != "ccr/ready_for_review" and restpr.may_be(method, "PUT")]
     readied = [m for m in ones if m[2] == "ccr/ready_for_review"]
     how = _how(next((w.split("=", 1)[1] for w in rest if w.startswith("merge_method=")), ""))
+    sha = next((w.split("=", 1)[1] for w in rest if w.startswith("sha=")), None)  # the REST merge's own pin
     n = next((m[1] for m in merged or readied if m[1].isdigit()), "<number>")
     filled = ("",) if "$" in text or "`" in text else ()  # a word the shell fills in may name another repo
     if merged:
         auto = " --auto" if merged[0][2] == "ccr/auto_merge" else ""
         return (
-            REFUSED.format(verb="merge", route=route, instead=f"gh pr merge {n}{auto} {how}"),
+            REFUSED.format(verb="merge", route=route, instead=f"gh pr merge {n}{auto} {how} {_pin(sha)}"),
             MERGED_LINE,
             _repos(merged, line, names) + filled,
         )
@@ -353,13 +360,15 @@ def _call(words: list[str], line: str = "", names: tuple[str, ...] = ()) -> Rout
     query = text if any(map(_may_be_graphql, ends)) else ""
     if merges:  # gh api and curl post once fields or data are given
         return (
-            REFUSED.format(verb="merge", route=route, instead="gh pr create, then gh pr merge <its number> --merge"),
+            REFUSED.format(
+                verb="merge", route=route, instead=f"gh pr create, then gh pr merge <its number> --merge {_pin()}"
+            ),
             MERGED_LINE,
             _repos(merges, line, names) + filled,
         )
     if any(x in query for x in MERGES):
         return (
-            REFUSED.format(verb="merge", route=route, instead=f"gh pr merge <the PR's number> {how}"),
+            REFUSED.format(verb="merge", route=route, instead=f"gh pr merge <the PR's number> {how} {_pin()}"),
             MERGED_LINE,
             ("",),
         )
@@ -388,6 +397,22 @@ def _repos(ends: list[re.Match[str]], line: str = "", names: tuple[str, ...] = (
     found = [(IN_REPO.search(t), t) for t in texts]
     said = [m[1] if m and "/.." not in t and "%" not in t else "" for m, t in found]
     return tuple(dict.fromkeys(r if r in GIVEN else _owner_name(r) for r in said))
+
+
+def _sha(given: object) -> str | None:
+    """Return the head a refused merge already named, so the merge Shabash suggests keeps it.
+
+    T3 Code's merge names it as expectedHeadSha."""
+    return given if isinstance(given, str) and given else None
+
+
+def _pin(head: str | None = None) -> str:
+    """Give the flag that pins the suggested merge to the commit its checks passed on.
+
+    That's head when the refused call named one; gitwho.head_pin words it."""
+    import gitwho
+
+    return gitwho.head_pin(head)
 
 
 def _how(method: str) -> str:

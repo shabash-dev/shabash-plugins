@@ -279,13 +279,14 @@ def _marks(home: str, sid: str) -> Iterator[tuple[int, str, str, bool]]:
     Each is (when, the chat, the thread's ID as it is now, whether it was only filed), from marks/<chat>.jsonl:
     named by the chat's ID (chat_marks.keep_mark).
     """
+    resolve = threadid.load_resolver()
     for m in _lines(os.path.join(home, "marks", sid + ".jsonl")):
         tid, t = m.get("id"), m.get("t")
         if isinstance(tid, str):  # a mark's time, in ms, as keep_mark writes it: a number
             yield (
                 int(t) if isinstance(t, (int, float)) else 0,
                 sid,
-                threadid.resolve_any_id(tid) or tid,
+                resolve(tid) or tid,
                 bool(m.get("asked")),
             )
 
@@ -482,11 +483,12 @@ def _replay(home: str, d: ThreadStore) -> ThreadStore:
         names = []
     chats = [n[: -len(".jsonl")] for n in names if n.endswith(".jsonl")]  # each file is named by its chat's ID
     _take(d, [m for sid in chats for m in _marks(home, sid)])
+    resolve = threadid.load_resolver()
     for c in _lines(os.path.join(home, "commit-marks.jsonl")):
         cid, branch, csid = c.get("id"), c.get("branch"), c.get("sid")
         repo = c.get("repo")  # none: made in no repo Shabash knows (record_commit)
         if isinstance(cid, str) and isinstance(branch, str) and isinstance(repo, str):
-            _set_branch(d["threads"].setdefault(threadid.resolve_any_id(cid) or cid, {}), branch, repo)
+            _set_branch(d["threads"].setdefault(resolve(cid) or cid, {}), branch, repo)
             if isinstance(csid, str):
                 _ran_on(d, csid, branch)
     for tid, number in prmarks.by_thread(home).items():  # the one reader of pr-marks.jsonl, `unfiled` lines applied

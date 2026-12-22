@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import json, os
 
-import base, own, programpaths, programruns, threadid, threadlog, threadrecord
+import base, own, programpaths, programruns, threadid, logshapes, threadlog, threadrecord
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     # commit's one parent, the files it changed, each by its path from the top, and whether a pass may be carried to
     # it at all (not when it changes a submodule)
     Changed = Tuple[str, str, list[str], bool]
-    Asks = Tuple[threadlog.Event, Optional[Changed]]  # a commit's FIELDS, and what it changed
+    Asks = Tuple[logshapes.Event, Optional[Changed]]  # a commit's FIELDS, and what it changed
 
 # what a typed thread's commit has more, in its stamp and its log line
 FIELDS = ("ask", "touches", "outside", "brought")
@@ -90,7 +90,7 @@ def read_commit_fields(home: str, tid: str | None, sid: str, folder: str | None,
     work: commit_stamps.carried), which no pass is carried to. Raises OSError (git, or a log that can't be read).
     """
     events = threadlog.read_events(home, tid) if tid else []
-    if not folder or not threadlog.is_typed(events):
+    if not folder or not logshapes.is_typed(events):
         return {}, None
     parents = read_git(folder, "rev-list", "--parents", "-n", "1", sha)
     raw = read_git(folder, "diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha)
@@ -103,7 +103,7 @@ def read_commit_fields(home: str, tid: str | None, sid: str, folder: str | None,
 
     changed, gitlink = _files(raw)
     got = rewrites.count_commit_lines(folder, sha, len(changed))
-    lines: threadlog.Event = {"added": got[0], "removed": got[1]} if got else {}
+    lines: logshapes.Event = {"added": got[0], "removed": got[1]} if got else {}
     if carried:
         return {"outside": False, "brought": True, **lines}, None
     record = threadrecord.fold_events(events)
@@ -115,8 +115,8 @@ def read_commit_fields(home: str, tid: str | None, sid: str, folder: str | None,
     hit = {ask for ask, among in declared.items() if any(_within(n, f) for n in changed for f in among)}
     covered = [f for among in declared.values() for f in among]
     started = [e["ask"] for e in events if e["kind"] == "started" and e.get("sid") == sid]
-    out: threadlog.Event = {
-        "touches": sorted(hit, key=lambda i: threadlog.parse_number(i, "R") or 0),
+    out: logshapes.Event = {
+        "touches": sorted(hit, key=lambda i: logshapes.parse_number(i, "R") or 0),
         "outside": any(said.values()) and any(not any(_within(n, f) for f in covered) for n in changed),
         **lines,
     }
@@ -126,7 +126,7 @@ def read_commit_fields(home: str, tid: str | None, sid: str, folder: str | None,
     return out, ((top, one[0], changed, not gitlink) if one else None)
 
 
-def list_unstarted_asks(events: list[threadlog.Event]) -> list[str]:
+def list_unstarted_asks(events: list[logshapes.Event]) -> list[str]:
     """List a task's steps in order while none of them is started, or nothing once one is.
 
     The asks of a typed thread (its log's events), each still to do: none started, with a commit, ticked or
@@ -160,7 +160,7 @@ def _files(raw: str) -> tuple[list[str], bool]:
     return names, gitlink
 
 
-def _held(events: list[threadlog.Event]) -> dict[str, bool]:
+def _held(events: list[logshapes.Event]) -> dict[str, bool]:
     """Map each commit in a task's log to whether it's still the task's.
 
     By its sha, for each commit the log has a line for. It's the thread's now when its last line isn't `taken`.
@@ -219,10 +219,11 @@ def _in_force(
     them under thread tid, in sha order.
     """
     out: list[Mapping[str, object]] = []
+    resolve = threadid.load_resolver()
     for sha in sorted(s for s in shas if isinstance(s, str) and s and not held.get(s) and s not in but):
         m = last(sha)
         mid = m.get("id")
-        if isinstance(mid, str) and mid and threadid.resolve_any_id(mid) == tid and not m.get("unfiled"):
+        if isinstance(mid, str) and mid and resolve(mid) == tid and not m.get("unfiled"):
             out.append(m)
     return out
 
@@ -270,9 +271,9 @@ def _strings(x: object) -> list[str]:
     return []
 
 
-def _line(m: Mapping[str, object]) -> threadlog.Event:
+def _line(m: Mapping[str, object]) -> logshapes.Event:
     """A commit's line from its stamp, by Shabash, which saw the stamp and not who made the commit."""
-    line: threadlog.Event = {"by": threadlog.SHABASH, "kind": "commit", "sha": base.ensure_text(m.get("sha"))}
+    line: logshapes.Event = {"by": logshapes.SHABASH, "kind": "commit", "sha": base.ensure_text(m.get("sha"))}
     for k in ("subject", "sid", "branch", "repo", "copy_of"):
         line[k] = base.maybe_text(m.get(k))
     ask, touches, outside, brought = (m.get(k) for k in FIELDS)
@@ -290,7 +291,7 @@ def _line(m: Mapping[str, object]) -> threadlog.Event:
     return line
 
 
-def list_missed_commit_lines(home: str, tid: str, events: list[threadlog.Event]) -> list[threadlog.Event]:
+def list_missed_commit_lines(home: str, tid: str, events: list[logshapes.Event]) -> list[logshapes.Event]:
     """List the commit lines an old task's log lacks, made from the stamps of its commits.
 
     One for each commit stamped for thread tid that has no line in its log (events), as _missed finds them, from
@@ -323,9 +324,9 @@ def made_good(home: str, tid: str, but: Collection[str] = ()) -> int:
     """
     try:
         events = threadlog.read_events(home, tid)
-        missed = _missed(home, tid, _held(events), but) if threadlog.is_typed(events) else []
+        missed = _missed(home, tid, _held(events), but) if logshapes.is_typed(events) else []
 
-        def make(log: int) -> threadlog.Event | None:
+        def make(log: int) -> logshapes.Event | None:
             held = _held(threadlog.read_open_events(log))  # the log as it is while it's this writer's alone
             return next((_line(m) for m in missed if not held.get(base.ensure_text(m.get("sha")))), None)
 

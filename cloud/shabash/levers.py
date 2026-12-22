@@ -180,7 +180,8 @@ CI_WATCH_MOST_MINUTES = 60
 # in the app), no longer every minute, so a cloud session's status shows on the next of those, at most this late after.
 CLOUD_TAKE_SECONDS = 30
 # The most cloud events a take keeps to file when Shabash's hook here doesn't take them (cloudinbox.UNFILED): past it
-# the oldest go. Each event carries its session's whole list, so a session's newest files what its older ones did.
+# the oldest go that hold no commits and no spec or plan (the server's own trim rule, 101), as each event carries its
+# session's whole list and its newest files what its older ones did; then, past it still, the oldest of those.
 UNFILED_AT_MOST = 1000
 # Codex cloud tasks read when Shabash opens or Refresh is pressed (codexcloud.py): page size for `codex cloud list`;
 # Shabash follows cursors until the list is exhausted.
@@ -281,14 +282,14 @@ PR_TITLE_WORDS_MAX = 10  # a PR's title
 ASKS_EVER_MAX = 99
 # every word Shabash's hooks and helper send an agent over a recorded thread of three asks, from its first prompt to
 # its last Stop (the step plan's section 4; tests/test_words_sent.py): an old thread's were about 1,500. What fills
-# the 860: main's note to delete a merged branch at the merge moment (gitwho.DELETE_MERGED); save_plan's ask to start
+# the 880: main's note to delete a merged branch at the merge moment (gitwho.DELETE_MERGED); save_plan's ask to start
 # the plan reader (planread.ASK, 25 words); the line on keeping the chat short (prompt_note.lookups_part, rule
 # R-lean-chat, 36 words once a chat on its first prompt), where a fix of one ask must stay under half a whole
 # three-ask change; each block the person adds, told once a chat before it refuses a step (rulebook.HOLDS); and the
 # note to take turns on the Mac's shared lock before a session's first test run (loadcheck.share_note, rule
-# R-share-load, 46 words once a session), since several sessions' runs at once heat the Mac and slow each other:
-# 835 with every block on, and no more than before with none
-THREAD_WORDS_MAX = 860
+# R-share-load, 72 words once a session, with the time limit to give the step and what exit 75 means), since several
+# sessions' runs at once heat the Mac and slow each other: 868 with every block on, and no more than before with none
+THREAD_WORDS_MAX = 880
 # the most characters a list's Owner, Company or Short line holds (checklist_text.OWNER, COMPANY and SHORT read no more,
 # each by its own pattern), so a name an agent sends longer is refused, not cut (callrefusals.list_missing)
 HEADER_CHARS = 60
@@ -312,10 +313,14 @@ PLAN_LINES = 150
 # The most standards a plan names, best first: save_plan answers with each one's whole text, and six of them (about
 # 1,500 tokens) are the few a change is built to, not a second copy of the guide.
 PLAN_STANDARDS_MAX = 6
-# The size is a soft rule, never exact and never a stop on merging: a PR of any size opens on Claude's own reason, an `Over the size: <why>` line in its description at least
-# SIZE_REASON_CHARS long (sizegate.passes), and its merge is never held for its size. The prompt note warns from
-# SIZE_NEAR_BUDGET_MIN of the size, so the split is planned before the branch is over (work_level.over_budget).
-SIZE_REASON_CHARS, SIZE_NEAR_BUDGET_MIN = 20, 0.75
+# A P1 hold lets the work past on the agent's own reason, a line `<label>: <why>` with the why at least this long
+# (rulebook.reason_given): the size's `Over the size:` in a PR's description (sizegate.passes), an agent's `Same folder:`
+# in its prompt (before_tool._agent_folder). Long enough to be a reason, never a word typed to get past.
+REASON_CHARS = 20
+# The size is a soft rule, never exact and never a stop on merging: a PR of any size opens on Claude's own reason
+# (REASON_CHARS), and its merge is never held for its size. The prompt note warns from SIZE_NEAR_BUDGET_MIN of the
+# size, so the split is planned before the branch is over (work_level.over_budget).
+SIZE_NEAR_BUDGET_MIN = 0.75
 # A PR this many times its size budget is far past reviewable: merging it isn't a real finish, so it's never "ready"
 # on Today (rowreview.rank_of; the page's bigPR files it last in its rank).
 READY_PR_BUDGETS_AT_MOST = 10
@@ -468,6 +473,14 @@ REPOS_NAMED_MAX = 8
 PLAN_FILES_MAX = 200
 PLAN_FILE_BYTES_MAX = 200_000
 
+# ---------- A check's screenshots (checkshots.py) ----------
+# The pictures and videos an agent saves of one check, shown under it on the Testing tab: at most this many a check,
+# in name order (a phone, a tablet and a desktop width, light and dark, is 6), and each at most this big (a minute of
+# screen recording at 1080p is about 30 MB). One past either isn't shown, so a folder an agent fills by mistake can't
+# slow the drawer.
+CHECK_SHOTS_AT_MOST = 12
+CHECK_SHOT_BYTES_MAX = 50 * 1024 * 1024
+
 # ---------- Tickets ----------
 
 # A guessed ticket prefix counts once PR titles use it with this many different numbers (so "run-13" isn't a ticket).
@@ -486,10 +499,12 @@ TRACKER_PROJECT_PAGES_AT_MOST = 8
 # ---------- Checklists (listindex.py, listread.py, listwrite.py) ----------
 
 # How long an agent's heavy job (a test run, a build, a headless browser) waits for its turn on the Mac's shared lock
-# before lockf gives up with exit code 75 (loadcheck.share_note, rule R-share-load): long enough for a few other
-# sessions' runs to go first; a job still waiting then is more likely behind one that hung, and the agent hears so
-# rather than waiting with no end (standards/concurrency.md: a wait has a limit)
-HEAVY_LOCK_WAIT_SECONDS = 1800
+# before lockf gives up with exit code 75 (loadcheck.share_note, rule R-share-load), and the agent hears so rather
+# than waiting with no end (standards/concurrency.md: a wait has a limit). The wait and the job run inside one step of
+# the agent's, which has its own time limit (Claude Code's: 2 minutes unless the step asks for more, 10 at most), and a
+# wait the agent cuts off never reaches exit 75. Five minutes leaves the job five in a 10-minute step; a turn still
+# taken then is run again. At 30 minutes no wait could end in 75.
+HEAVY_LOCK_WAIT_SECONDS = 300
 # How long a writer of a company's checklist index waits for another to let go of its lock. A writer holds it for a
 # few milliseconds; past the wait the write is refused, with the error said, and never made without the lock, which
 # could undo another writer's: a refused write is said, where one made over another's would be lost without a

@@ -6,7 +6,7 @@ It reads the check's results, the task's commits and its PR's CI jobs.
 from __future__ import annotations
 
 import os
-import callwords, kinds, recordlines, threadlog
+import callwords, kinds, recordlines, logshapes
 
 TYPE_CHECKING = False  # true only for a type checker: the imports below are for hints, and typing isn't loaded
 if TYPE_CHECKING:
@@ -31,7 +31,7 @@ def list_checks(
     held: dict[str, list[records_task.Check]] = {}
     for cid in recordlines.sort_by_id({*log.checks, *log.moved_checks}):
         stands = log.results.get(cid)
-        c: threadlog.PlanCheck | threadlog.MovedCheck = log.checks.get(cid) or log.moved_checks[cid]
+        c: logshapes.PlanCheck | logshapes.MovedCheck = log.checks.get(cid) or log.moved_checks[cid]
         # a commit the check ran on changed nothing since, though its line came later: a claim's does (claims)
         ran_on = stands[-1][1].get("sha") if stands else None
         its = by_ask.get(c.get("ask") or "", [])
@@ -53,8 +53,8 @@ def list_checks(
 
 
 def _check(
-    c: threadlog.PlanCheck | threadlog.MovedCheck,
-    stands: list[tuple[int, threadlog.Event]],
+    c: logshapes.PlanCheck | logshapes.MovedCheck,
+    stands: list[tuple[int, logshapes.Event]],
     closed: bool,
     changed: int,
     makers: Mapping[int, str],

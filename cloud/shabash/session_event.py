@@ -44,7 +44,7 @@ import base
 # the hook's parts, one concern each: this file is its main() and the events it answers alone. A module is compiled
 # once and kept between runs; the file a hook starts as is compiled on every run
 import after_tool, chat_branch, chat_place, cleanup_ask, day_start, event_log, mark_box, prompt_note
-import standing_rules, step_folder, turns  # compact_note, parks and stop_sends load for the events that use them: most are tool steps
+import said_record, standing_rules, step_folder, turns  # compact_note, parks and stop_sends load for the events that use them: most are tool steps
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
 
@@ -103,8 +103,7 @@ def _asking(mark: str, kind: str, e: Event, rec: Mapping[str, object], home: str
     """
 
     def ask(had: set[str]) -> set[str]:
-        unnamed = not _asker(e) and e.get("hook_event_name") == kinds.NOTIFICATION
-        return had if unnamed and had and rec.get("type") == "permission_prompt" else had | {_asker(e)}
+        return had if had and _repeats_request(e) else had | {_asker(e)}
 
     with agentio.traced("session_event asking"):  # the event is logged all the same
         if kind == kinds.NOTIFICATION and kinds.is_asking_notice(rec.get("type"), rec.get("msg")):
@@ -211,16 +210,17 @@ def agent_started(e: Event) -> None:
     That's at SubagentStart: agentwork writes it down with its thread, and it's told before its first step:
     Claude Code hands this context to the agent alone.
 
-    Shabash's plan reader is also told first which files to read, and its start is kept in the thread's log
-    (planread). agentwork's note still goes with it, since an agent of the reader's name may be the person's own (rule
-    3: the one-branch note), and when planread has nothing to say it goes alone, as for any agent.
+    Shabash's plan reader is told instead which files to read, and its start is kept in the thread's log (planread):
+    it can only read, and agentwork's note is about changing, committing and pushing files. When planread has nothing
+    to say (Plan checks off, so Shabash asked for no reader), an agent of the reader's name may be the person's own,
+    and gets agentwork's note as any agent does (rule 3: the one-branch note).
     """
     import agentwork, planread  # only for an agent's start and stop
 
     home = flags.find_data_home()
     note = agentwork.started(e, home)
     reader = planread.started(e, home) if planread.is_reader(e) else None
-    said = "\n\n".join(x for x in (reader, note) if x)
+    said = reader or note
     if said:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": said}}))
 
@@ -352,6 +352,8 @@ def main() -> None:
         return ANSWERED_ALONE[kind](e)
     if kind not in kinds.FILED_EVENTS:
         return
+    if _repeats_request(e) and own.is_path_there(_mark_of(flags.find_data_home(), agentio.session_id(e)) or ""):
+        return  # its PermissionRequest was logged and marked the session asking: this is the same question again
     # whether Shabash sent this prompt: a chat it opened, by its session ID
     try:
         ours = openedchats.on_event(kind, agentio.session_id(e), e.get("prompt"))
@@ -386,6 +388,18 @@ def _chat_of(e: Event, home: str) -> tuple[str, str | None]:
     sid = agentio.session_id(e)
     e["cwd"] = chat_place.chat_cwd(e.get("cwd"), home, sid, keep=not _asker(e))
     return sid, _mark_of(home, sid)
+
+
+def _repeats_request(e: Event) -> bool:
+    """Return whether an event is the permission notice that repeats a PermissionRequest.
+
+    Claude Code fires PermissionRequest, naming the agent that asks, then a Notification of type permission_prompt
+    naming none, for the one dialog. Once the request marked the session asking, the notice adds nothing (_asking)."""
+    return (
+        e.get("hook_event_name") == kinds.NOTIFICATION
+        and not _asker(e)
+        and e.get("notification_type") == "permission_prompt"
+    )
 
 
 def _mark_of(home: str, sid: str) -> str | None:
@@ -586,7 +600,7 @@ def _rules_due_again(e: Event, home: str, sid: str) -> None:
 def _prune_chat_records(home: str) -> None:
     """Take out each chat's records once they're past their keep window: once a chat, at its start.
 
-    The record the app sorts by (turns.SAID) is kept as long as its thread is listed, so a chat left open and quiet
+    The record the app sorts by (said_record.SAID) is kept as long as its thread is listed, so a chat left open and quiet
     keeps it. Keep going's run records go by the same window: a run's count and scope (sends/: sends_path,
     scope_path) and its turn's marks (going/: event_log.going_path, moved_path, turns.sent_turn_path), each rewritten
     at every send, so a chat inside the window keeps them as they are."""
@@ -603,7 +617,7 @@ def _prune_chat_records(home: str) -> None:
         "going",  # event_log.going_path, stop_sends.moved_path, turns.sent_turn_path
     ):
         standing_rules.prune(os.path.join(home, kind), levers.CHAT_RECORDS_KEPT_DAYS)
-    standing_rules.prune(os.path.join(home, turns.SAID), levers.THREAD_QUIET_DAYS)
+    said_record.prune_said(home, levers.THREAD_QUIET_DAYS)
 
 
 def _compacted_note(e: Event, home: str, sid: str) -> None:

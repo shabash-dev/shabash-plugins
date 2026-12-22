@@ -5,7 +5,7 @@ threadrecord.fold_events works the task's record out from what's gathered here.
 
 from __future__ import annotations
 
-import threadlog
+import logshapes
 
 TYPE_CHECKING = False  # true only for a type checker: the imports below are for hints, and typing isn't loaded
 if TYPE_CHECKING:
@@ -19,14 +19,42 @@ NOT_DONE = ("Not doing", "Not a bug")  # a decision's result that closes an ask;
 DONE = "Done"  # a decision's result for an ask whose work was live before the task: done, with no commit of its own
 
 
+def commit_of(e: logshapes.Event, original: dict[str, str], taken: set[str]) -> tuple[str, bool]:
+    """Say which of a task's commits a line is about, and whether the line brings it back.
+
+    The line is a `commit` one, read by what a commit's stamp means: -> (the sha that commit was first stamped under
+    in this log, whether this line brings back one that had left).
+
+    The one rule for a thread's commits, which threadrecord.fold_events follows. Kept across a log's lines:
+    original, each copy's first original, and taken, the commits that left.
+
+    A line stamps its sha for this thread. With copy_of, a rebase replaced that commit with this one: the same commit
+    under a new ID, whether or not the log has the original's own line (a line left out, or a stamp from before the
+    log), so a copy of one never stamped here is this thread's commit, under the copy's ID. With taken, the commit
+    was stamped again for another thread and left this one, under whichever of its IDs the line names. Any later
+    line for it that isn't taken (a stamp again, a copy: rewrites stamps a copy only for the thread whose stamp is
+    in force) says it is this thread's again.
+    """
+    sha, of = e["sha"], e.get("copy_of")
+    first = original.get(of or sha, of or sha)
+    if e.get("taken"):
+        taken.add(first)
+        return first, False
+    if of:
+        original[sha] = first
+    back = first in taken
+    taken.discard(first)
+    return first, back
+
+
 def sort_by_id(ids: Iterable[str]) -> list[str]:
-    return sorted(ids, key=lambda i: threadlog.parse_number(i, i[:1]) or 0)
+    return sorted(ids, key=lambda i: logshapes.parse_number(i, i[:1]) or 0)
 
 
 class _Commits:
     """The commits a task's log names, each with the asks it counts for.
 
-    They're fold_events's, by the sha first stamped (threadlog.commit_of), and
+    They're fold_events's, by the sha first stamped (commit_of), and
     each ask has the place in the log of the line that last changed it.
 
     A rebase's copy (copy_of) is a change to every ask its original names, and so is a commit that left for another
@@ -46,8 +74,8 @@ class _Commits:
         self.born: dict[str, int] = {}
         self.claimed: dict[tuple[str, str], int] = {}  # the place of the last decision naming each commit and ask
 
-    def take(self, e: threadlog.Event, place: int) -> None:
-        first, back = threadlog.commit_of(e, self.original, self.taken)
+    def take(self, e: logshapes.Event, place: int) -> None:
+        first, back = commit_of(e, self.original, self.taken)
         if e.get("taken"):
             return
         if first not in self.kept:  # a merge or a carried commit is one from its first line: a copy is its original
@@ -159,40 +187,40 @@ class TaskLines:
             "before": "",
             "after": "",
         }
-        self.sized: threadlog.Event = {}  # every `sized` line's fields, each as last given
-        self.asks: dict[str, threadlog.Event] = {}  # each ask's last `ask` line
+        self.sized: logshapes.Event = {}  # every `sized` line's fields, each as last given
+        self.asks: dict[str, logshapes.Event] = {}  # each ask's last `ask` line
         self.questions: dict[str, records_task.Question] = {}
-        self.checks: dict[str, threadlog.PlanCheck] = {}  # every check a plan saved
+        self.checks: dict[str, logshapes.PlanCheck] = {}  # every check a plan saved
         self.planned: set[str] = set()  # the asks a saved plan names
-        self.results: dict[str, list[tuple[int, threadlog.Event]]] = {}  # each check's results that stand, with places
+        self.results: dict[str, list[tuple[int, logshapes.Event]]] = {}  # each check's results that stand, with places
         self.makers: dict[int, str] = {}  # who made each result, by its line's `n`: a carried one's maker is its run's
-        self.closed: dict[str, threadlog.Event] = {}  # the first decision that closed each ask or check: it's final
-        self.answered: dict[str, threadlog.Event] = {}  # the first decision that says Answered or Done, by its ask
-        self.decisions: list[threadlog.Event] = []
+        self.closed: dict[str, logshapes.Event] = {}  # the first decision that closed each ask or check: it's final
+        self.answered: dict[str, logshapes.Event] = {}  # the first decision that says Answered or Done, by its ask
+        self.decisions: list[logshapes.Event] = []
         self.started: set[str] = set()
         # each ask whose last word was Not finished, with the place it was started again at, None until it is: only
         # work after that place finishes it
         self.unfinished: dict[str, int | None] = {}
         self.unfinished_why: dict[str, str] = {}  # and that word's why
-        self.changed: dict[str, threadlog.Event] = {}  # the last decision with no result that names each ask
+        self.changed: dict[str, logshapes.Event] = {}  # the last decision with no result that names each ask
         self.ids: set[str] = set()  # every ID a line gave
-        self.plan: threadlog.Event | None = None
+        self.plan: logshapes.Event | None = None
         self.plans: list[int] = []
         self.approved: int | None = None
         self.yes_words = ""
         # each reader's `reading` line, by its agent's ID and the plan it read: a reader resumed for a later plan is
         # a second start
-        self.reading: dict[tuple[str, int], threadlog.Event] = {}
-        self.reads: list[threadlog.Event] = []
+        self.reading: dict[tuple[str, int], logshapes.Event] = {}
+        self.reads: list[logshapes.Event] = []
         self.grown = False  # a `grown` line: the change passed levers.PLAN_LINES with asks no plan had
         self.commits = _Commits()
         # a moved thread's last `moved` line, its asks and checks by ID, the moved asks a later line has named (each
         # by the ordinary rules from then), and its follow-ups taken up, by their places
-        self.moved: threadlog.Moved | None = None
-        self.moved_asks: dict[str, threadlog.MovedAsk] = {}
-        self.moved_checks: dict[str, threadlog.MovedCheck] = {}
+        self.moved: logshapes.Moved | None = None
+        self.moved_asks: dict[str, logshapes.MovedAsk] = {}
+        self.moved_checks: dict[str, logshapes.MovedCheck] = {}
         self.ordinary: set[str] = set()
-        self.taken: dict[int, threadlog.Event] = {}
+        self.taken: dict[int, logshapes.Event] = {}
         self.lines_decided: set[int] = set()  # the places of its steps taken off that a decision names
         self.merged_in: int | None = None
         self.pr_url: str | None = None
@@ -203,7 +231,7 @@ class TaskLines:
         # each PR's review comments, by its number: its last `reviewed` line's, as GitHub last gave them
         self.reviewed: dict[int, list[ReviewComment]] = {}
 
-    def moved_in(self, e: threadlog.Moved) -> None:
+    def moved_in(self, e: logshapes.Moved) -> None:
         """Start the record from what an old task's files said, when it was moved into the log.
 
         It's a `moved` line: the old thread's asks, checks and questions, where every later line starts from.
@@ -219,11 +247,11 @@ class TaskLines:
         self.moved_checks = {c["id"]: c for c in e.get("checks", [])}
         for a in e.get("asks", []):
             if a["id"] not in self.asks:  # as an ask line would say it, by the move
-                said: threadlog.Event = {"n": e["n"], "at": e["at"], "by": e["by"], "kind": "moved", "id": a["id"]}
+                said: logshapes.Event = {"n": e["n"], "at": e["at"], "by": e["by"], "kind": "moved", "id": a["id"]}
                 self.asks[a["id"]] = {**said, "text": a["text"], **({"type": a["type"]} if "type" in a else {})}
         for c in e.get("checks", []):
             # its result, made at the move: older than any later commit that names its ask, and newer than none
-            r: threadlog.Event = {"n": e["n"], "at": e["at"], "by": c.get("by") or e["by"], "check": c["id"]}
+            r: logshapes.Event = {"n": e["n"], "at": e["at"], "by": c.get("by") or e["by"], "check": c["id"]}
             self.results[c["id"]] = [(self.place, {**r, "passed": c["result"] == "passed"})] if "result" in c else []
         for q in e.get("questions", []):
             answer = "" if q["done"] else None  # its answer, when it has one, is inside its words
@@ -240,14 +268,14 @@ class TaskLines:
             x["id"] for part in (e.get("asks", []), e.get("checks", []), e.get("questions", [])) for x in part
         )
 
-    def old(self, e: threadlog.Event) -> None:
+    def old(self, e: logshapes.Event) -> None:
         """Apply what a line does to a task moved in from before the record.
 
         A `moved` line starts it (again), a `taken_up` one takes a follow-up, and any line that names a moved ask puts
         it under the ordinary rules.
         """
         self.ordinary.update(a for a in self.names(e) if a in self.moved_asks)
-        if threadlog.is_moved(e):
+        if logshapes.is_moved(e):
             self.moved_in(e)
         elif e["kind"] == "taken_up":
             self.taken.setdefault(e["follow_up"], e)
@@ -275,7 +303,7 @@ class TaskLines:
         """
         return {*self.moved_asks, *(e["ask"] for e in self.taken.values() if e.get("ask"))}
 
-    def names(self, e: threadlog.Event) -> list[str | None]:
+    def names(self, e: logshapes.Event) -> list[str | None]:
         """List the asks a log line names.
 
         From such a line on, a moved ask leaves the old list's state: an ask line rewording it, a start, a commit, a
@@ -290,11 +318,11 @@ class TaskLines:
             return [(self.checks.get(e["check"]) or self.moved_checks.get(e["check"]) or {}).get("ask")]
         return []
 
-    def answer(self, q: str | None, e: threadlog.Event) -> None:
+    def answer(self, q: str | None, e: logshapes.Event) -> None:
         if q in self.questions:
             self.questions[q]["answer"], self.questions[q]["by"] = e["text"], e["by"]
 
-    def saved(self, e: threadlog.Event) -> None:
+    def saved(self, e: logshapes.Event) -> None:
         """Take in a saved plan, with its checks, decisions and risks.
 
         It's a `plan` line.
@@ -312,7 +340,7 @@ class TaskLines:
             was = self.checks.get(c["id"])
             self.checks[c["id"]] = {**was, **c, "ask": was["ask"], "whose": was["whose"]} if was else c
 
-    def decided(self, e: threadlog.Event) -> None:
+    def decided(self, e: logshapes.Event) -> None:
         self.decisions.append(e)
         self.answer(e.get("question"), e)
         ask, result = e.get("ask"), e.get("result")
@@ -334,7 +362,7 @@ class TaskLines:
         elif result and e.get("check"):
             self.closed.setdefault(e["check"], e)
 
-    def ran(self, e: threadlog.Event) -> None:
+    def ran(self, e: logshapes.Event) -> None:
         """Take in a check's result, or an Undo that takes one back.
 
         It's a `result` line.
@@ -351,7 +379,7 @@ class TaskLines:
         if theirs:
             del stands[theirs[-1]]
 
-    def size(self, e: threadlog.Event) -> None:
+    def size(self, e: logshapes.Event) -> None:
         """Take in what kind of work the task is and where its PR goes.
 
         It's a `sized` line.
@@ -361,12 +389,12 @@ class TaskLines:
         """
         work = self.sized.get("work")
         if work is None or e.get("work", work) == work or not self.commits.named():
-            given: threadlog.Event = {**e}
+            given: logshapes.Event = {**e}
             if "route" in self.sized:
                 given.pop("route", None), given.pop("scope", None)
             self.sized.update(given)
 
-    def looked(self, e: threadlog.Event) -> None:
+    def looked(self, e: logshapes.Event) -> None:
         """Take in a plan's reader starting, or what it found.
 
         A `reading` line (the first for each agent and plan is kept) or a `read` one (each kept).
@@ -376,7 +404,7 @@ class TaskLines:
         else:
             self.reads.append(e)
 
-    def on_github(self, e: threadlog.Event) -> None:
+    def on_github(self, e: logshapes.Event) -> None:
         """Take in what GitHub said of a PR: its page and whether it merged, or its review comments.
 
         It's a `pr` line (the PR merged in, and its page) or a `reviewed` one (the comments, the last kept).
@@ -393,7 +421,7 @@ class TaskLines:
             self.pr_url = e.get("url") or self.pr_url
             self.prs[e["number"]] = self.prs.get(e["number"]) or e.get("url")
 
-    def described(self, e: threadlog.Event) -> None:
+    def described(self, e: logshapes.Event) -> None:
         """Take the line that names the task or gives its product spec.
 
         Each spec part a save gives replaces that part; one it leaves out stays."""
@@ -410,7 +438,7 @@ class TaskLines:
             "after": e.get("after", had["after"]),
         }
 
-    def asked(self, e: threadlog.Event) -> None:
+    def asked(self, e: logshapes.Event) -> None:
         """Keep a question, reworded or new: a reworded one keeps its answer."""
         was = self.questions.get(e["id"])
         said, by = (was["answer"], was["by"]) if was else (None, None)
@@ -425,7 +453,7 @@ class TaskLines:
         }
         self.questions[e["id"]] = q
 
-    def went_on(self, e: threadlog.Event) -> None:
+    def went_on(self, e: logshapes.Event) -> None:
         """Keep an ask started, or the plan the person approved and how the message taken as their yes starts."""
         if e["kind"] == "started":
             self.started.add(e["ask"])
@@ -446,7 +474,7 @@ class TaskLines:
         since = self.unfinished[ask]
         return since is not None and (self.commits.made_since(ask, since) or self.by_pr_at.get(ask, 0) > since)
 
-    def take(self, e: threadlog.Event) -> None:
+    def take(self, e: logshapes.Event) -> None:
         self.place += 1
         self.old(e)
         kind = e["kind"]
@@ -480,7 +508,7 @@ class TaskLines:
             self.grown = True
 
 
-def gather_lines(events: Iterable[threadlog.Event]) -> tuple[TaskLines, set[str]]:
+def gather_lines(events: Iterable[logshapes.Event]) -> tuple[TaskLines, set[str]]:
     """Return the log's lines taken in order, and the projects its commits were made in, by key."""
     log = TaskLines()
     projects: set[str] = set()  # where the default files are read

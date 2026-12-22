@@ -214,20 +214,41 @@ class held:
 
     Waited for at most wait seconds (base.lock_within): raises TimeoutError past it, OSError when the lock can't be
     opened, and then the block never runs.
+
+    A lock file its holder took away (remove_with_lock) is opened again, within the same wait: a waiter that took the
+    lock of the removed file would hold it beside one holding the new file at that path (systemd's make_lock_file
+    checks st_nlink after its lock the same way).
     """
 
     def __init__(self, lock: str, wait: float) -> None:
         self.lock, self.wait, self.fd = lock, wait, -1
 
     def __enter__(self) -> None:
-        fd = os_open(self.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        if not base.lock_within(fd, self.wait):
-            os.close(fd)
-            raise TimeoutError(f"the lock stayed held: {self.lock}")
+        end = time.monotonic() + self.wait
+        while True:
+            fd = os_open(self.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            if not base.lock_within(fd, max(0.0, end - time.monotonic())):
+                os.close(fd)
+                raise TimeoutError(f"the lock stayed held: {self.lock}")
+            if os.fstat(fd).st_nlink:
+                break
+            os.close(fd)  # its holder took the file away: the lock is the one at the path now
         self.fd = fd
 
     def __exit__(self, *_: object) -> None:
         os.close(self.fd)  # and its lock
+
+
+def remove_with_lock(lock: str, wait: float, *paths: str) -> None:
+    """Delete files a lock guards, then the lock file itself, while holding that lock.
+
+    It's for records that end with what they record (a session's, at its end), so neither they nor their lock file is
+    left behind. A writer waiting on the lock meanwhile opens the path again (held) and finds the records gone. A file
+    already gone is fine. Raises as held does, and OSError when one can't be deleted.
+    """
+    with held(lock, wait):
+        for p in (*paths, lock):
+            base.remove_if_there(_mine(p))  # never written, or already gone: nothing to take away
 
 
 def write_json(path: str, value: object) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import base, endsteps, levers, listindex, listread, threadid, threadlog
+import base, endsteps, levers, listindex, listread, threadid, logshapes, threadlog
 from checklist_text import REVIEW_HEAD, SEEDED, TEST_LINE, item_line, STEP_ID, repo_list
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -34,13 +34,13 @@ def log_steps(c: ListFile | None) -> None:
     if len(tids) != 1:
         return
 
-    def steps(of: ListFile | None) -> list[threadlog.Step] | None:
+    def steps(of: ListFile | None) -> list[logshapes.Step] | None:
         """Return a list's steps as its log keeps them; None for no list, a draft, or a list put away.
 
         Each is {"text", "id"?, "done"}, with the spec id at the end of its words when it has one."""
         if not of or of.get("archived") or of.get("seeded"):
             return None
-        out: list[threadlog.Step] = []
+        out: list[logshapes.Step] = []
         for i in of["items"]:
             m = STEP_ID.search(i["text"].rstrip())
             out.append(

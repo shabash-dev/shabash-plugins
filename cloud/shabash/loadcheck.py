@@ -26,7 +26,8 @@ and `npx` taken off, and each line handed to `bash -c` or `eval` read too):
 
 Left alone: a command already under `lockf` (its first word is lockf, so the job after it isn't read), and a watcher
 (a word that starts with --watch), which would hold the lock until stopped. Said once a session (fixcheck.once), so
-it's read and not tuned out; guidance only, never a hold (trust rule 3): the step runs either way. Hook-only."""
+it's read and not tuned out, and once for each subagent, whose context is its own; guidance only, never a hold (trust
+rule 3): the step runs either way. Hook-only."""
 
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
 
 LOCKF = "/usr/bin/lockf"  # BSD lockf(1): on every Mac, not on Linux, where a cloud session runs alone on its machine
 LOCK = "heavy.lock"  # in the data folder: one turn for every session on this Mac, whatever its repo or agent
-TOLD = "heavy-told"  # ~/.shabash/heavy-told/<session>.jsonl: the session was told (fixcheck.once)
+TOLD = "heavy-told"  # ~/.shabash/heavy-told/<session>.jsonl: who in the session was told (fixcheck.once, told_key)
 
 RUNNERS = frozenset(
     "pytest py.test jest vitest mocha ava rspec phpunit tox nox ctest xcodebuild webpack gradle gradlew mvn mvnw "
@@ -141,17 +142,29 @@ def share_note(yes: Yes, lock: str) -> Said:
     wait = levers.HEAVY_LOCK_WAIT_SECONDS
     return yes.tell(
         "Shabash: other sessions on this Mac run tests, builds and headless browsers too. Take turns: start each "
-        f"with `{LOCKF} -k -t {wait} {shlex.quote(lock)} <command>`, which waits up to {wait // 60} minutes "
-        "(exit 75). Leave servers and watch modes out. Don't mention this note unless asked."
+        f"with `{LOCKF} -k -t {wait} {shlex.quote(lock)} <command>`, which waits up to {wait // 60} minutes for its "
+        "turn, and give the step a time limit that covers the wait and the job. Exit 75 means the turn was still "
+        "taken: run it again. Leave servers and watch modes out. Don't mention this note unless asked."
     )
+
+
+def told_key(e: Event) -> str:
+    """Name who in a session hears the note: the session's own agent, or one of its subagents.
+
+    A subagent's steps carry its session's id and its own agent_id (Claude Code), and it reads none of the session's
+    context: a note said once a session reached only whichever of them ran a heavy job first, while the helpers that
+    run tests side by side heard nothing."""
+    agent = e.get("agent_id")
+    return f"agent {agent}" if isinstance(agent, str) and agent else "told"
 
 
 def note(e: Event, home: str, sid: str) -> Said | None:
     """Return the note for a session's first heavy shell step outside the shared lock, else None.
 
     The note is share_note, rule R-share-load: on for everyone, as R-wait-own is, since a heavy job at the same time
-    as others slows everyone on the Mac. Once a session (fixcheck.once, kind TOLD). Said only where LOCKF is
-    installed: a cloud session on Linux has no lockf, and no other session on its machine to take turns with."""
+    as others slows everyone on the Mac. Once for each context of a session (fixcheck.once, kind TOLD, told_key). Said
+    only where LOCKF is installed: a cloud session on Linux has no lockf, and no other session on its machine to take
+    turns with."""
     if e.get("tool_name") != "Bash" or not os.access(LOCKF, os.X_OK):
         return None
     cmd = agentio.tool_input(e).get("command")
@@ -159,6 +172,6 @@ def note(e: Event, home: str, sid: str) -> Said | None:
         return None
     import fixcheck, rulebook
 
-    if not fixcheck.once(home, TOLD, sid, "told"):
+    if not fixcheck.once(home, TOLD, sid, told_key(e)):
         return None
     return share_note(rulebook.get_always_yes("R-share-load"), lock_path(home))

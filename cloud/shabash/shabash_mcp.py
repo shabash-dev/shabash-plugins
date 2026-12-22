@@ -67,7 +67,7 @@ BOX = os.path.join(HOME, "checklists", "_now")
 LISTS = os.path.join(HOME, "checklists")
 VERSION = "2"
 import kinds  # AGENTS: the agents an entry can name
-import threadlog  # STEP_CODE: the files, names and tests each ask of a plan names
+import logshapes  # STEP_CODE: the files, names and tests each ask of a plan names
 
 AGENT = sys.argv[sys.argv.index("--agent") + 1] if "--agent" in sys.argv[:-1] else "codex"
 if AGENT not in kinds.AGENTS:
@@ -433,7 +433,7 @@ TOOLS += [
             "repo's top, and its own plan, which its step opens to on the thread's Work tab",
             "additionalProperties": {
                 "type": "object",
-                "required": ["folders", *threadlog.STEP_CODE],
+                "required": ["folders", *logshapes.STEP_CODE],
                 "properties": {
                     "folders": _texts("The folders its work is in"),
                     "files": _texts("Each file it changes or adds, from the repo's top (web/export/csv.py)"),

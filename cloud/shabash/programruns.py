@@ -46,17 +46,17 @@ if TYPE_CHECKING:
 
 
 def run_captured(
-    argv: Sequence[str], why: str | None, timeout: float, cwd: str | None = None
+    argv: Sequence[str], why: str | None, timeout: float, cwd: str | None = None, *, input: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run a program, recorded first, and capture its output as text.
 
     argv never goes through a shell, and record_run records it. It's the hooks' one way of asking git or ps a
-    question.
+    question. input: text for its stdin, as for git's --stdin.
 
     Raises what subprocess.run raises (OSError, TimeoutExpired).
     """
     done: subprocess.CompletedProcess[str] = run_process(
-        argv, why, cwd=cwd, capture_output=True, text=True, timeout=timeout
+        argv, why, cwd=cwd, capture_output=True, text=True, input=input, timeout=timeout
     )
     return done
 

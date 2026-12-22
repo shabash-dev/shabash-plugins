@@ -10,7 +10,9 @@ as cwd the agent's own folder, on its own branch made from the chat's commit:
   commit, and whether it works on a branch of its own (`on: own`, its folder Claude Code's for it, see _own_folder)
   or one it was given (`on: given`, with the thread that branch is linked to). Its own branch's work is its chat's
   thread's, whatever the chat moves on to; a commit on any other branch counts for the thread that branch is linked
-  to: an agent sent to review another thread's PR commits there for that thread.
+  to: an agent sent to review another thread's PR commits there for that thread. An agent in a folder shared with its
+  chat is told, every time, that the chat's other agents may be changing files there too (SHARED), so it never undoes a
+  file it didn't change, and commits only the paths it changed.
 - SubagentStop: an agent in a folder of its own with changes it never committed is held back once to commit them.
   Then its branch and last commit are written down.
 - The chat's Stop (left): each agent whose last line is a stop (a start after it is the agent resumed, working
@@ -20,7 +22,9 @@ as cwd the agent's own folder, on its own branch made from the chat's commit:
   landed, so a squash merge that deletes its branch doesn't bring it back. Which thread it's for is the
   chat's to say, not Shabash's: the thread the chat was on when it sent the agent can be another's, as a builder
   sent for one thread while the chat is on another. Work on a given branch, or on a branch linked to a thread when it
-  stopped, is that branch's thread's, and asks the chat for nothing.
+  stopped, is that branch's thread's, and asks the chat for nothing. So is work the chat ships as a PR of its own rather than
+  merging it into the thread's branch: the branch the agent stopped on has a PR, by the PR's stamp (prmarks: gh
+  opened it, or the app filed it by its branch), so it's that PR's task.
 
 Only where the git standard is on (work_level.git_level), for a chat on a thread; elsewhere a workflow's agent has its
 folder and chat written down (`worktree`), so the list shows the folder under its chat, and nothing is asked. One line
@@ -55,6 +59,12 @@ if TYPE_CHECKING:
 FILE = "agents.jsonl"
 # the worktree Claude Code makes for a workflow's agent, named by the run and a number: wf_c053727c-bd6-14
 WORKFLOW_FOLDER = re.compile(r"wf_[0-9a-f]+-[0-9a-f]+-\d+")
+# said to every agent in a folder shared with its chat: agents sent together start milliseconds apart, so whether
+# others are there yet says nothing about whether they will be
+SHARED = (
+    "Other agents of the chat may be changing files in this folder too: change only your own files, and never "
+    "checkout, restore, reset, stash or clean a file you didn't change, since that throws away theirs"
+)
 
 
 def _git(root: str, *a: str) -> tuple[int, str]:
@@ -104,7 +114,7 @@ def on_own(start: Mapping[str, object]) -> bool:
     return start["on"] == "own" if "on" in start else _own_folder(start.get("folder"), start.get("agent"))
 
 
-def _commits(root: str) -> bool:
+def commits_here(root: str) -> bool:
     """Whether the person's settings, as they are now, have a chat's agents commit in this repo.
 
     Not with Git reminders off, nor where the person does git themselves (whogate.py)."""
@@ -127,7 +137,7 @@ def started(e: Event, home: str) -> str | None:
     w = chat_place.place_or_copy(str(folder), None, home) if sid and agent and folder else None
     if not w:
         return None
-    if not tid or not _commits(w.folder):
+    if not tid or not commits_here(w.folder):
         # nothing is asked of it, but a workflow's folder doesn't say which chat it's from: the list reads it here
         if WORKFLOW_FOLDER.fullmatch(os.path.basename(os.path.normpath(str(folder)))):
             _write(home, {"event": "worktree", "sid": sid, "agent": str(agent), "folder": folder, "root": w.folder})
@@ -163,14 +173,17 @@ def started(e: Event, home: str) -> str | None:
     elif given and given != tid:
         how = (
             f"This folder is the chat's own, shared with it, on `{w.branch}`, another thread's branch: commit the files "
-            f"you change here yourself (`git add` only those), since the chat can't commit on another thread's "
-            f"branch. That work counts for the thread `{w.branch}` belongs to"
+            f"you change here yourself, since the chat can't commit on another thread's branch. `git add` only the "
+            f"paths you changed and commit them by name (`git commit -- <paths>`), so you never commit another agent's "
+            f"half-finished edit. That work counts for the thread `{w.branch}` belongs to"
         )
     else:
         how = (
             "This folder is the chat's own, shared with it: change the files you're asked to and leave committing to "
             f"the chat, which commits on {into}"
         )
+    if not own_folder:
+        how += f". {SHARED}"
     return (
         f"Shabash: you're an agent working for a thread of the chat that sent you, and a thread is one branch and one "
         f"PR. {how}. Don't push, open a PR, or switch this folder's branch."
@@ -190,7 +203,7 @@ def finished(e: Event, home: str) -> str | None:
     # in a folder shared with its chat, uncommitted changes may be the chat's: never the agent's to commit
     own_folder = on_own(start)
     code, dirty = _git(folder, "status", "--porcelain") if own_folder else (0, "")
-    if code == 0 and dirty and not e.get("stop_hook_active") and _commits(str(start["root"])):
+    if code == 0 and dirty and not e.get("stop_hook_active") and commits_here(str(start["root"])):
         return (
             "your changes in this folder aren't committed, and the chat that sent you brings your commits onto its "
             "thread's branch. Commit them here (`git add` the files, then `git commit`), and finish. Don't push."
@@ -358,7 +371,8 @@ def left(home: str, sid: str) -> list[Left]:
     branch after (a squash merge, a rebase, a merge undone) is its thread's, and git may hold no commit of it to find.
     Work whose commits were changed on the way before any Stop saw them land is still said to be left.
     An agent still working (its last line a start: sent again after it stopped) isn't judged yet. An agent on a given
-    branch, or stopped on a thread's branch, isn't either: its commits are that branch's thread's (on_own). A thread's
+    branch, or stopped on a thread's branch, isn't either: its commits are that branch's thread's (on_own). Nor is one
+    stopped on a branch with a PR of its own (ChatAgents.has_pr): the chat shipped that work as its own task. A thread's
     branch is one the index links to a thread that no agent worked on in a folder of its own (_agents_own)."""
     seen = ChatAgents(home, sid)
     out: list[Left] = []
@@ -372,7 +386,7 @@ def left(home: str, sid: str) -> list[Left]:
 class ChatAgents:
     """This chat's agents as their lines record them, read once for left."""
 
-    __slots__ = ("home", "sid", "starts", "sent_from", "agents", "last", "landed", "ours", "threads")
+    __slots__ = ("home", "sid", "starts", "sent_from", "agents", "last", "landed", "ours", "threads", "prs")
 
     def __init__(self, home: str, sid: str) -> None:
         import chat_marks
@@ -394,6 +408,21 @@ class ChatAgents:
         self.landed = {(m.get("agent"), m.get("head")) for m in recs if m.get("event") == "landed"}
         self.ours = {t for _, t in chat_marks.session_tasks(home, sid)}  # the threads this chat has been on
         self.threads: dict[str, dict[str, str]] = {}  # each repo's threads' branches, from one read of its index
+        self.prs: set[tuple[str, str]] | None = None  # (repo, branch) of each PR stamped, read when first asked
+
+    def has_pr(self, repo: str, branch: str) -> bool:
+        """Whether a PR from this branch in this repo is stamped, by its repo key and branch name.
+
+        The stamps are prmarks' lines. A PR's stamp names the branch it's from, its ID in git and on GitHub, whichever thread it's filed under."""
+        if self.prs is None:
+            import prmarks
+
+            self.prs = {
+                (str(x["repo"]), str(x["branch"]))
+                for x in prmarks.read_lines(self.home)
+                if x.get("repo") and x.get("branch") and x.get("number")
+            }
+        return (repo, branch) in self.prs
 
     def left_by(self, m: dict[str, object]) -> Left | None:
         """Return the work one agent left on no thread's branch, by its last line, or None."""
@@ -408,6 +437,8 @@ class ChatAgents:
         stop_at = base.maybe_text(m.get("branch"))
         if stop_at and stop_at != s.get("branch") and stop_at in threads[repo]:
             return None  # it switched to a thread's branch (a PR it reviewed): its work counts for that thread
+        if stop_at and self.has_pr(repo, stop_at):
+            return None  # the chat shipped its branch as a PR of its own: that PR's task, never one to merge into the chat's
         head = base.maybe_text(m.get("head"))
         made = bool(head) and head != self.sent_from.get(m["agent"])
         # its last commit is on a thread's branch, or where they merge on: the chat's branch, the default branch

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime, re
-import endsteps, kinds, listindex, listread, threaddocs, threadlog
+import endsteps, kinds, listindex, listread, threaddocs, logshapes
 from checklist_text import waits_until
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -38,7 +38,7 @@ def has_unfinished_list(company: str, thread: str) -> bool:
 def is_yours(c: ListFile, i: ListStep) -> bool:
     """Whether step i of list c is the person's: a recorded question by its flag, else a You step."""
 
-    return bool(i.get("person")) if c.get("recorded") else threadlog.is_persons_step(i["text"])
+    return bool(i.get("person")) if c.get("recorded") else logshapes.is_persons_step(i["text"])
 
 
 def is_work_finished(c: ListFile | None) -> bool:

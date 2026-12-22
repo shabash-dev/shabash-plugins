@@ -240,9 +240,9 @@ def _ask_id(v: object) -> str | None:
     """Return an ask's ID as the record gives it, from an ID as a call or its line names it.
 
     R3 for R3, or for an old S3; None for anything else."""
-    import threadlog
+    import logshapes
 
-    n = threadlog.parse_number(v, "S") or threadlog.parse_number(v, "R")
+    n = logshapes.parse_number(v, "S") or logshapes.parse_number(v, "R")
     return None if n is None else f"R{n}"
 
 
@@ -1141,10 +1141,17 @@ def merge_agents(e: Event, home: str, sid: str, rec: dict[str, object]) -> Said 
     after either, and with Auto-continue off, the row says it's stuck. Not while a merge of that work is stopped on
     conflicts (_clashes: git's own record, never Claude's word): the turn ends with that for the person. It names no
     thread: which one each agent was sent for is the chat's to say (agentwork.left).
+
+    Never while the chat has background work in flight (the Stop's background_tasks, Claude Code's own list): the
+    chat is paused, not done, and an agent that stopped to wait on a command of its own is still in that list, its
+    command or itself, and resumes later in the same folder. Claude Code wakes the chat when that work ends, and
+    that Stop judges the work then. A Stop without the list (Codex, Cursor, an older Claude Code) has no agent_id
+    for an agent anyway, or nothing Shabash can tell a paused agent by.
     """
     import agentwork, fixcheck, repotop
 
-    left = agentwork.left(home, sid) if sid and not e.get("agent_id") else []
+    paused = bool(e.get("background_tasks"))
+    left = agentwork.left(home, sid) if sid and not e.get("agent_id") and not paused else []
     if not left:
         return None
     if _clashes(left):

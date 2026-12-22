@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import re
 
-import agentio, base, chat_marks, flags, listread, rulebook, threaddocs, threadlog, threadrecord, callrefusals
+import agentio, base, chat_marks, flags, listread, rulebook, threaddocs, logshapes, threadlog, threadrecord, callrefusals
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -99,13 +99,13 @@ def asked(record: records_task.Record, agent: str, home: str) -> str:
     return f" {ASK}" if due else ""
 
 
-def _place(where: str, record: records_task.Record) -> Optional[threadlog.Unclear]:
+def _place(where: str, record: records_task.Record) -> Optional[logshapes.Unclear]:
     """Return the ask or plan part a place the reader named stands for, or None when the plan hasn't it.
 
     It's read by its ID: an ask of the record (S2 is R2) or a part this thread's plan has. None is for an S
     number past its asks, or a heading of another kind of work.
     """
-    n = threadlog.parse_number(where, "S")
+    n = logshapes.parse_number(where, "S")
     if n is not None:
         rid = f"R{n}"
         return {"ask": rid} if any(a["id"] == rid for a in record["asks"]) else None
@@ -124,7 +124,7 @@ def _word(words: str) -> Optional[str]:
     where = where.strip()
     if not (words.endswith(")") and head.strip() and where):
         return None
-    return where if threadlog.parse_number(where, "S") is not None or where.lower() in HEADINGS else None
+    return where if logshapes.parse_number(where, "S") is not None or where.lower() in HEADINGS else None
 
 
 def _cant(words: str) -> bool:
@@ -150,7 +150,7 @@ def answer(text: str) -> list[str]:
     return lines[first:]
 
 
-def said(text: str, record: records_task.Record) -> tuple[kinds.ReadResult, list[threadlog.Unclear]]:
+def said(text: str, record: records_task.Record) -> tuple[kinds.ReadResult, list[logshapes.Unclear]]:
     """Judge from a reader's answer whether the plan is clear, and list each place that isn't.
 
     The places go by the record's IDs. The answer is one of:
@@ -167,7 +167,7 @@ def said(text: str, record: records_task.Record) -> tuple[kinds.ReadResult, list
     no form it gives, `S1` with no colon) makes the whole answer none, fails closed, whatever else it says. No word of
     the answer is kept.
     """
-    named: list[threadlog.Unclear] = []
+    named: list[logshapes.Unclear] = []
     restated: set[str] = set()
     other = False
     for line in answer(text):
@@ -208,10 +208,10 @@ def _record(home: str, tid: Optional[str]) -> Optional[records_task.Record]:
     except OSError:
         base.log_failure(f"planread: thread {tid}'s log")
         return None
-    return threadrecord.fold_events(log) if threadlog.is_typed(log) else None
+    return threadrecord.fold_events(log) if logshapes.is_typed(log) else None
 
 
-def _write(home: str, tid: str, make: Callable[[records_task.Record], Optional[threadlog.Event]]) -> None:
+def _write(home: str, tid: str, make: Callable[[records_task.Record], Optional[logshapes.Event]]) -> None:
     """Add a line to a task's log, made from its record as it is at that moment.
 
     The record is as the log is once this writer holds it (threadlog.append_made), so two readers starting or
@@ -247,11 +247,11 @@ def started(e: Event, home: str) -> Optional[str]:
     if any(r["plan"] == record["plans"][-1] for r in record["reads"]):
         return ALREADY
 
-    def reading(now: records_task.Record) -> Optional[threadlog.Event]:
+    def reading(now: records_task.Record) -> Optional[logshapes.Event]:
         n = now["plans"][-1]
         if any(r["plan"] == n for r in now["reads"]) or any(u["agent"] == agent and u["plan"] == n for u in now["unanswered"]):  # fmt: skip
             return None
-        return {"by": threadlog.SHABASH, "kind": "reading", "plan": n, "agent": agent, "sid": sid}
+        return {"by": logshapes.SHABASH, "kind": "reading", "plan": n, "agent": agent, "sid": sid}
 
     _write(home, tid, reading)
     return f"Shabash: read only these two files: {c['path']} and {threaddocs.plan_path(c['path'])}."
@@ -272,12 +272,12 @@ def finished(e: Event, home: str) -> None:
         record = _record(home, tid)
         if tid and record and _open(record, agent):
 
-            def read(now: records_task.Record) -> Optional[threadlog.Event]:
+            def read(now: records_task.Record) -> Optional[logshapes.Event]:
                 start = _open(now, agent)
                 if start is None:
                     return None
                 found, unclear = said(text, now)
-                line: threadlog.Event = {"by": threadlog.SHABASH, "kind": "read", "plan": start["plan"], "agent": agent, "found": found}  # fmt: skip
+                line: logshapes.Event = {"by": logshapes.SHABASH, "kind": "read", "plan": start["plan"], "agent": agent, "found": found}  # fmt: skip
                 if unclear:
                     line["unclear"] = unclear
                 return line
@@ -286,7 +286,7 @@ def finished(e: Event, home: str) -> None:
             return
 
 
-def _open(record: records_task.Record, agent: str) -> Optional[threadlog.Event]:
+def _open(record: records_task.Record, agent: str) -> Optional[logshapes.Event]:
     """Return the line for the plan a reader is still reading, or None when it has none.
 
     It's the reader's latest `reading` line in this record with no `read` line yet, by its agent's ID (a reader

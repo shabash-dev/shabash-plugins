@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import datetime, os, re
 import base, belowfiles, endsteps, flags, kinds, levers, listchecks, listindex, own, threaddocs, threadid
-import taskcommits, threadlog, threadrecord
+import taskcommits, logshapes, threadlog, threadrecord
 from checklist_text import (
     CARRIES_ON,
     COMPANY,
@@ -244,7 +244,7 @@ def _own_thread(p: str) -> str | None:
     return threadid.resolve_only_id(tids)
 
 
-def _events(p: str) -> list[threadlog.Event]:
+def _events(p: str) -> list[logshapes.Event]:
     """Return the log of the thread whose own list p is; empty when there's none or it can't be read.
 
     Empty for a list that is no one thread's own, a thread with no log, or a log that can't be read, such as a link
@@ -301,7 +301,7 @@ def _read_file_now(p: str, outside: taskcommits.Outside) -> ListFile | None:
         return None
 
     events = _events(p)
-    if threadlog.is_typed(
+    if logshapes.is_typed(
         events
     ):  # a recorded (typed or moved) thread's list, from its record (threadrecord.fold_events)
         return from_record(threadrecord.fold_events(events, outside=outside), p, text, st.st_mtime)
@@ -470,7 +470,7 @@ def from_record(record: records_task.Record, p: str, text: str, mtime: float) ->
     return out
 
 
-def _spec_shown(spec: threadlog.Spec) -> ListSpec | None:
+def _spec_shown(spec: logshapes.Spec) -> ListSpec | None:
     """Return a recorded thread's spec as the Work tab shows it, or None when it says nothing.
 
     Its picture's boxes (start, before, after) are there only when save_task gave them."""
@@ -513,7 +513,7 @@ def _ids_on(text: str) -> set[str]:
     return {g.group(1) for t in said if (g := STEP_ID.search(t.rstrip()))}
 
 
-def taken_off(text: str, events: Iterable[threadlog.Event]) -> list[str]:
+def taken_off(text: str, events: Iterable[logshapes.Event]) -> list[str]:
     """Return the steps of an unrecorded thread taken off its list unticked, in their words as last kept.
 
     Such a thread is a chat whose helper isn't ready, or a cloud session. Read from its log's `steps` lines (log_steps
@@ -556,7 +556,7 @@ def spec_of(text: str) -> ListSpec | None:
     return out if out["problem"] or out["success"] or out["non_goals"] else None
 
 
-def _from_text(p: str, text: str, st: os.stat_result, events: Iterable[threadlog.Event] = ()) -> ListFile:
+def _from_text(p: str, text: str, st: os.stat_result, events: Iterable[logshapes.Event] = ()) -> ListFile:
     """Return the list at p read from its text, st its file's stat.
 
     An unrecorded thread's, its steps taken off read by spec id from its log's events (taken_off), or one that is no

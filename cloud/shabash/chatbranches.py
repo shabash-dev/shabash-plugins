@@ -173,8 +173,8 @@ def asks_said(company: str, sid: str) -> list[dict[str, str]]:
     Each ask is linked to what did it: {"ask", "to": what the check wrote, a thread's ID as it is now, an old ID's
     replacement, else its words: answered, gap, not doing}. [] when the chat was never checked."""
 
-    got = chat_asks(company, sid)
-    return [{"ask": ask, "to": threadid.resolve_any_id(to) or to} for ask, to in (got["asks"] if got else [])]
+    got, resolve = chat_asks(company, sid), threadid.load_resolver()
+    return [{"ask": ask, "to": resolve(to) or to} for ask, to in (got["asks"] if got else [])]
 
 
 def chat_of_branch_id(company: str, branch: str | None) -> str | None:

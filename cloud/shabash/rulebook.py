@@ -43,6 +43,8 @@ from __future__ import annotations
 import agents  # where each agent's hooks carry a note at an event it lacks
 from kinds import AGENTS  # the agents Shabash works with, in their one home
 import flags
+import levers
+import re
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
@@ -178,6 +180,7 @@ R-right-base | P1 | list_made command | threadgate:held | threadgate | block:rig
 R-agent-commits | P1 | command | threadgate:held | threadgate | block:own-branch | claude | An agent sent for a thread with a branch doesn't commit on the default branch
 R-agent-work | P1 | agent_starts agent_stops | agentwork:started | - | switch:git_standards | claude | An agent commits in its folder; its chat merges it
 R-agent-pushes | P1 | command | threadgate:held | threadgate | block:who-does-git | claude | An agent's push and PR are its chat's
+R-agent-folder | P1 | command | before_tool:_agent_folder | before_tool | always | claude | An agent sent to work beside its chat has a worktree of its own
 R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | always | all | A recorded thread's list, spec and plan are written by Shabash
 R-plan-first | P1 | command | before_tool:_plan_first | before_tool | switch:design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
 R-plan-approved | P1 | command | before_tool:_plan_first | before_tool | block:plan-approval | all | A task's plan waits for the person's yes before its edits
@@ -263,7 +266,7 @@ R-main-checks | pr | Run {checks_main} before you merge a PR into the default br
 E11 | - | No keys, tokens or passwords in commits.
 R-force-push R-rebase-pushed | push | No force-push, or rebase of commits already on GitHub.
 R-bring-in-choice | local | Bring the default branch in by {bring_in}.
-R-merge-checks R-merge-admin | pr | Merge a PR once its checks pass on GitHub, never with `--admin`.
+R-merge-checks R-merge-admin | pr | Merge a PR once its checks pass on GitHub, naming the commit they passed on (`--match-head-commit`), never with `--admin`.
 R-merge-routes | pr | Open and merge PRs with `gh pr` only.
 R-merge-person | pr | A teammate approves a PR before it merges into the default branch.
 R-one-branch | local | Each task has its own branch, made before its first commit.
@@ -473,3 +476,13 @@ def get_always_yes(id: str) -> Yes:
     if rule.control != (ALWAYS,):
         raise ValueError(f"{id} is on only with {' or '.join(rule.control)}: ask repotop.due() or Due")
     return Yes(rule)
+
+
+def reason_given(label: str, text: str) -> bool:
+    """Whether text has a line of its own that starts with the label and gives a long enough reason.
+
+    It's a line of its own, `<label>: <why>`, with the why at least levers.REASON_CHARS long, quotes and spaces at its
+    ends not counted: the size's `Over the size:` (sizegate.passes), an agent's `Same folder:` (before_tool).
+    """
+    lines = re.finditer(rf"^{re.escape(label)}: ([^\n]*)", text, re.M)
+    return any(len(m.group(1).strip().strip("'\"").strip()) >= levers.REASON_CHARS for m in lines)

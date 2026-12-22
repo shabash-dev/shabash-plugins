@@ -90,6 +90,7 @@ HELD_BY_RULE = {
     "R-thread-files": "Held a hand edit to a task's list, spec or plan: Shabash writes those",
     "R-settings-files": "Held an edit to Claude Code's settings in a chat Shabash opened",
     "R-docs-copy": "Held a write outside the docs copy this chat makes",
+    "R-agent-folder": "Held an agent sent to work in this session's folder: it gets a worktree",
 }
 
 # Let through: what a merge passed

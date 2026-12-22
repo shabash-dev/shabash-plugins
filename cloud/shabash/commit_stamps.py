@@ -11,7 +11,7 @@ from base import json_records, maybe_text, ensure_text
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
-    import subprocess, threadlog
+    import subprocess, logshapes
     from commit_asks import Asks, Changed
     from records_carried import ListFile
     from session_types import Event, ChatPlace, ScriptedCommits
@@ -203,7 +203,7 @@ def stamp_commit(
     stored: list[tuple[str | None, str | None]] = []  # (branch, thread id) of each commit, as stamped
     stamped: list[tuple[str, str | None, str | None]] = []  # (short sha, task, thread id) of each, for the line
     logged: list[Logged] = []  # each as its thread's log gets it (log_commits)
-    by_ask: dict[str, threadlog.Event] = {}  # each commit's asks, for a typed thread (commit_asks.read_commit_fields)
+    by_ask: dict[str, logshapes.Event] = {}  # each commit's asks, for a typed thread (commit_asks.read_commit_fields)
     changed: dict[str, Changed] = {}  # and what it changed, for a pass to be carried to it (check_runs.carry_passes)
     for h, subj, br in got:
         t, i = (own.get(br) or (None, None)) if own is not None else linked.get(br) or (task, mid)
@@ -217,7 +217,7 @@ def stamp_commit(
         base.append_lines(os.path.join(home, "commit-marks.jsonl"), [{**mark, **by_ask[sha]}])
     store_commits(home, stored, w.project["key"] if w else None)
     # by the agent this event is from; a subagent's says which one made it
-    more: threadlog.Event = {"agent": maybe_text(e.get("agent_id"))}
+    more: logshapes.Event = {"agent": maybe_text(e.get("agent_id"))}
     again = made.quiet
     log_commits(
         home, sid, agents.find_agent(e), logged, more, again, by_ask=by_ask, changed=changed, rerun=rerun, amends=amends
@@ -379,9 +379,9 @@ def log_commits(
     sid: str,
     who: str,
     made: list[Logged],
-    more: threadlog.Event,
+    more: logshapes.Event,
     again: bool = False,
-    by_ask: dict[str, threadlog.Event] | None = None,
+    by_ask: dict[str, logshapes.Event] | None = None,
     changed: dict[str, Changed] | None = None,
     rerun: list[tuple[str, str, int]] | None = None,
     amends: dict[str, str] | None = None,
@@ -425,19 +425,19 @@ def commit_line(
     who: str,
     sid: str,
     commit: tuple[str, str, str | None, str | None],
-    more: threadlog.Event,
-    asks: threadlog.Event,
+    more: logshapes.Event,
+    asks: logshapes.Event,
     copy_of: str | None,
-) -> threadlog.Event:
+) -> logshapes.Event:
     """Return one commit's line for its thread log.
 
     commit: (sha, subject, branch, repo key). copy_of: the commit an amend replaced, so the thread reads the amend as
     the same commit under a new ID, as a rebase's copy."""
-    import threadlog
+    import logshapes
 
     sha, subject, branch, repo = commit
-    e: threadlog.Event = {
-        "by": threadlog.name_agent(who),
+    e: logshapes.Event = {
+        "by": logshapes.name_agent(who),
         "kind": "commit",
         "sha": sha,
         "subject": subject,
@@ -465,11 +465,11 @@ def note_taken(
 
     stamps: the commit's stamps, the one just written last; the latest earlier one that names a thread is the one told.
     That thread is added to wrote, so its files are written again."""
-    import threadlog
+    import logshapes, threadlog
 
     was = [t for t in (chat_marks.thread_of(m.get("id")) for m in stamps[:-1]) if t]
     if was and was[-1] != tid:
-        taken: threadlog.Event = {"by": threadlog.name_agent(who), "kind": "commit", "sha": sha, "taken": True}
+        taken: logshapes.Event = {"by": logshapes.name_agent(who), "kind": "commit", "sha": sha, "taken": True}
         threadlog.note_event(home, was[-1], {**taken, "sid": sid})
         wrote.setdefault(was[-1], [])
 
@@ -525,7 +525,7 @@ def claim_waiting(home: str, sid: str) -> list[str]:
     import datetime
 
     at = datetime.datetime.now().isoformat(timespec="seconds")
-    by_ask: dict[str, threadlog.Event] = {}
+    by_ask: dict[str, logshapes.Event] = {}
     for m in waiting:
         keep = {k: m[k] for k in ("sha", "subject", "cwd", "branch", "repo") if m.get(k)}
         cwd = maybe_text(m.get("cwd"))
@@ -596,13 +596,14 @@ def stamp_pr(home: str, sid: str, e: Event, head: str | None = None) -> list[PrS
             home, sid, e, ran, url, bool(paired and tool_call.create_flag(words, tool_call.REPO)), github
         )
         branch = branch_said or (w.branch if paired and w and here else None)
+        shas: list[str] | None = None  # the PR's commits, once GitHub is asked; else the branch's own, from git
         if not paired or (w and not here and not branch) or tool_call.expanded(branch):
             got = pr_head(url, d, deadline)
             if not got:
                 continue  # unread: no stamp, so the app files it by GitHub's head once it lists it (review.stamp_by_branch)
             # its branch and the ID its own description carries, from GitHub, when the command can't pair them
-            branch, carried = got[0], carried or got[1]
-        mine = pr_thread(home, sid, w, carried, branch)
+            branch, carried, shas = got[0], carried or got[1], got[2]
+        mine = pr_thread(home, sid, w, carried, branch, shas)
         number = int(url.rsplit("/", 1)[1])
         out.append(
             pr_stamp(number, url, sid, mine, branch, w, d, datetime.datetime.now().isoformat(timespec="seconds"))
@@ -612,9 +613,9 @@ def stamp_pr(home: str, sid: str, e: Event, head: str | None = None) -> list[PrS
             shabash_line.say(pr_line(number, thread_name(mine[1], mine[0]), w, mine[1], base))
     import prmarks, threadstore
 
-    import threadlog
+    import logshapes
 
-    prmarks.stamp_prs(out, home, by=threadlog.name_agent(agents.find_agent(e)))
+    prmarks.stamp_prs(out, home, by=logshapes.name_agent(agents.find_agent(e)))
 
     for r in out:  # each thread's PR, in the store by its ID
         if tid := r.get("id"):
@@ -652,12 +653,12 @@ def repo_place(home: str, repo: str, github: chat_place.OnGitHub) -> ChatPlace |
 
 
 def pr_thread(
-    home: str, sid: str, w: ChatPlace | None, carried: str | None, branch: str | None
+    home: str, sid: str, w: ChatPlace | None, carried: str | None, branch: str | None, shas: list[str] | None = None
 ) -> tuple[str, str] | None:
     """Return the task and thread a new PR is for, or None when nothing names one.
 
     The ID its description carries wins when it's one of the repo's threads, whoever opened it. Else its branch's thread
-    (branch_thread), else the chat's own branch's (chat_pr_thread). A branch that says neither gets no thread, never
+    (branch_thread; shas: the PR's commits, when GitHub was asked), else the chat's own branch's (chat_pr_thread). A branch that says neither gets no thread, never
     the task the chat is on: its row finds its thread by its branch instead."""
     t = (
         next((x for x in w.project.get("threads") or [] if isinstance(x, dict) and x.get("id") == carried), None)
@@ -666,7 +667,7 @@ def pr_thread(
     )
     if t:
         return (str(t.get("name") or carried), str(carried))
-    return branch_thread(home, w, branch) or chat_pr_thread(home, sid, w, branch)
+    return branch_thread(home, w, branch, shas) or chat_pr_thread(home, sid, w, branch)
 
 
 def pr_stamp(
@@ -712,8 +713,8 @@ def pr_line(number: int, name: str, w: ChatPlace | None, tid: str, base: str | N
     return chat_lines.PR_LINKED.format(number=number, task=name)
 
 
-def pr_head(url: str, cwd: str, deadline: float) -> tuple[str, str | None] | None:
-    """Return the branch GitHub says a PR is from and the thread ID its description carries.
+def pr_head(url: str, cwd: str, deadline: float) -> tuple[str, str | None, list[str]] | None:
+    """Return a PR's branch, the thread its description names and its commits, as GitHub says.
 
     Read through the person's own gh. None when it can't say by deadline (mergestage.gh_read says why, kept in the
     hook's trace), and with GitHub off, which is the person's choice and no trouble to keep."""
@@ -725,16 +726,19 @@ def pr_head(url: str, cwd: str, deadline: float) -> tuple[str, str | None] | Non
     if not gh:
         out, why = None, "gh isn't saved in Setup"
     else:
-        out, why = mergestage.gh_read(gh, ["pr", "view", url, "--json", "headRefName,body"], cwd, deadline)
+        out, why = mergestage.gh_read(gh, ["pr", "view", url, "--json", "headRefName,body,commits"], cwd, deadline)
     try:
         pr = json.loads(out or "")
     except ValueError:  # nothing read, or not GitHub's JSON: as unread
         pr, why = None, why or "gh's answer wasn't JSON"
-    head = str(pr.get("headRefName") or "") if isinstance(pr, dict) else ""
+    pr = pr if isinstance(pr, dict) else {}
+    head = str(pr.get("headRefName") or "")
     if not head:
         agentio.trace(f"pr head unread for {url}: {why or 'no branch in the answer'}")
         return None
-    return head, threadid.in_pr(pr.get("body")) if isinstance(pr, dict) else None
+    commits = pr.get("commits")
+    shas = [str(c["oid"]) for c in commits if isinstance(c, dict) and c.get("oid")] if isinstance(commits, list) else []
+    return head, threadid.in_pr(pr.get("body")), shas
 
 
 def chat_pr_thread(home: str, sid: str, w: ChatPlace | None, branch: str | None) -> tuple[str, str] | None:
@@ -754,7 +758,8 @@ def chat_pr_thread(home: str, sid: str, w: ChatPlace | None, branch: str | None)
     import threadid
 
     # each branch's thread by its ID as it is now, as the session gate reads the same map
-    if tid in {threadid.resolve_any_id(o) for o in listindex.threads_of_branches(w.project["key"]).values()}:
+    resolve = threadid.load_resolver()
+    if tid in {resolve(o) for o in listindex.threads_of_branches(w.project["key"]).values()}:
         return None  # a thread with a branch of its own lands by its own PR into the chat's branch, never this one
     return (now.name, tid)
 
@@ -773,28 +778,26 @@ def linked_thread(w: ChatPlace | None, branch: str | None) -> tuple[str, str] | 
     return (str((t["name"] if t else None) or tid), tid)
 
 
-def branch_thread(home: str, w: ChatPlace | None, branch: str | None) -> tuple[str, str] | None:
+def branch_thread(
+    home: str, w: ChatPlace | None, branch: str | None, shas: list[str] | None = None
+) -> tuple[str, str] | None:
     """Return the task and thread a branch belongs to, or None.
 
-    The thread its list is linked to in the checklist index (linked_thread), else the one its stamped commits
-    (commit-marks.jsonl, by branch and repo) name, never on the repo's default branch: every task's work lands there, so
-    one task's commits on it say nothing of the next. None when neither says, or when that thread's list is put away
-    in done/: a merged thread takes no new PR or commit."""
+    The thread its list is linked to in the checklist index (linked_thread), else the one thread its own commits'
+    stamps name (own_work; shas: a PR's commits, as GitHub lists them), never on the repo's default branch: every
+    task's work lands there, so one task's commits on it say nothing of the next. None when neither says, or when that
+    thread's list is put away in done/: a merged thread takes no new PR or commit."""
     if not w or not branch:
         return None
     got = linked_thread(w, branch)
-    if not got and branch != default_branch.default_of(w.project):
-        stamps = [
-            m
-            for m in chat_marks.jsonl(os.path.join(home, "commit-marks.jsonl"))
-            if m.get("branch") == branch and m.get("repo") == w.project["key"] and m.get("id") and m.get("task")
-        ]
-        # the branch's stamps, when they name one thread; two threads' commits name none (its row asks), never the
-        # newest
-        ids = {chat_marks.thread_of(m["id"]) for m in stamps if not m.get("carried")}
-        got = (
-            (str(stamps[-1]["task"]), str(chat_marks.thread_of(stamps[-1]["id"]))) if stamps and len(ids) == 1 else None
-        )
+    if not got:
+        # two threads' commits name none (its row asks), never the newest
+        named = {
+            str(chat_marks.thread_of(m.get("id"))): m
+            for m in own_work(Stamps(home), w, branch, shas)
+            if m.get("task") and chat_marks.thread_of(m.get("id"))
+        }
+        got = next(((str(m["task"]), tid) for tid, m in named.items()), None) if len(named) == 1 else None
     import listread
 
     c = listread.find_list(w.project["key"], thread=got[1]) if got else None
@@ -941,21 +944,35 @@ def others_work(stamps: Stamps, w: ChatPlace, tid: str) -> bool:
     return other
 
 
+def own_work(
+    stamps: Stamps, w: ChatPlace | None, branch: str | None, shas: list[str] | None = None
+) -> list[dict[str, object]]:
+    """Return the stamps of a branch's own work, matched to its commits by ID, newest commit first.
+
+    The commits are shas (a PR's, as GitHub lists them), else the branch's own as git here has them: those its default
+    branch doesn't have, merges left out (_own_commits). A branch's name is never the match: a name used again for new
+    work would take the old branch's stamps. Each commit's stamp in force is its newest line; one taken back (unfiled),
+    one carried from other work (a cherry-pick, a rebase) and one made on another branch are left out: a branch made
+    from another feature branch (stacked PRs) lists that branch's commits as its own too, and they were stamped on it.
+    A stamp with no branch counts. [] on the default branch, with no place or branch, or when git can't say."""
+    if not w or not branch or branch == default_branch.default_of(w.project):
+        return []
+    if shas is None:
+        shas = _own_commits(w._replace(branch=branch), merges=False) or []
+    out: list[dict[str, object]] = []
+    for ms in stamps.of(shas).values():
+        m = ms[-1] if ms else None
+        if m and not m.get("unfiled") and not m.get("carried") and m.get("branch") in (None, branch):
+            out.append(m)
+    return out
+
+
 def two_threads(stamps: Stamps, w: ChatPlace) -> list[str]:
     """Return the threads whose own work the branch's commits are, when there is more than one.
 
-    Commits stamped with two threads' IDs, merges of the default branch and carried commits (a cherry-pick, a rebase)
-    left out. Such a branch is linked to neither; its row asks which thread, never one picked. [] for one thread or
-    none, or when git can't say."""
-    ahead = _own_commits(w, merges=False)
-    # made on this branch: a branch made from another feature branch (stacked PRs) lists that branch's commits as its
-    # own too, and they were stamped on it. A stamp with no branch counts
-    ids = {
-        str(chat_marks.thread_of(m.get("id")))
-        for ms in stamps.of(ahead or []).values()
-        for m in ms
-        if not m.get("carried") and chat_marks.thread_of(m.get("id")) and m.get("branch") in (None, w.branch)
-    }
+    Read from own_work. Such a branch is linked to neither; its row asks which thread, never one picked. [] for one
+    thread or none, or when git can't say."""
+    ids = {str(t) for m in own_work(stamps, w, w.branch) if (t := chat_marks.thread_of(m.get("id")))}
     return sorted(ids) if len(ids) > 1 else []
 
 

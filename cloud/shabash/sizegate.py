@@ -34,8 +34,8 @@ if TYPE_CHECKING:
     from rulebook import Said
 
 # Claude's own reason, enough for a PR of any size (passes)
-REASON = re.compile(r"^Over the size: ([^\n]*)", re.M)
-REASON_LINE = "Over the size: <why this work can't be split>"
+REASON_LABEL = "Over the size"
+REASON_LINE = f"{REASON_LABEL}: <why this work can't be split>"
 
 
 def held(e: Event, home: str) -> Said | None:
@@ -191,12 +191,11 @@ def unread_words(given: str) -> str:
 def passes(text: str) -> bool:
     """Whether a PR's description gives a long enough reason for being over the size.
 
-    It's Claude's `Over the size: <why>` line in text, at least levers.SIZE_REASON_CHARS long, quotes and
-    spaces at its ends not counted, which lets a PR of any size through.
+    It's Claude's `Over the size: <why>` line in text (rulebook.reason_given), which lets a PR of any size through.
     """
-    import levers
+    import rulebook
 
-    return any(len(r.group(1).strip().strip("'\"").strip()) >= levers.SIZE_REASON_CHARS for r in REASON.finditer(text))
+    return rulebook.reason_given(REASON_LABEL, text)
 
 
 def refused(head: str, base: str, n: int, limit: str, unread: str) -> str:

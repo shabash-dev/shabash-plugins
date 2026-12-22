@@ -35,6 +35,8 @@ any error is written down and means no opinion.
                               so is changing Claude Code's chat records, where the commit checks read what ran
   a chat Shabash opened       never opens Claude Code's settings files, and one opened to write one file writes only it
                               (chatlock.py)
+  an agent Claude Code sends  a helper sent to work while its chat does, in the chat's own folder, that can change
+                              files, unless its prompt says why (`Same folder:`): _agent_folder; Git reminders
   an edit of a tracked file   with Plan before coding on, in a recorded change past levers.PLAN_LINES while an open ask has
                               no saved plan, or in a recorded question, until it is sized again; with the
                               plan-approval block, in a recorded fix or change until the person approved its last
@@ -51,10 +53,11 @@ chat's note-given record.
 
 from __future__ import annotations
 
-import json, os, subprocess, sys, time
+import json, os, sys, time  # subprocess loads in shared_checkout_answer, the one place that runs one
 
 TYPE_CHECKING = False  # typing is for the type checker only: this runs on every step Claude takes
 if TYPE_CHECKING:
+    import subprocess
     from chat_place import OnGitHub
     from session_types import Event
     from typing import Callable, Mapping
@@ -160,10 +163,10 @@ def commit_count(e: Event) -> None:
         import step_folder
 
         step_folder.keep(e)
-    with agentio.traced("before_tool commit count"):  # the step runs; its commits go unstamped, as before
+    with agentio.traced("before_tool reflog entry"):  # the step runs; its commits go unstamped, as before
         import reflog_commits
 
-        reflog_commits.keep_count(e)
+        reflog_commits.keep_newest(e)
 
 
 def check_starts(e: Event) -> None:
@@ -186,7 +189,9 @@ def check_starts(e: Event) -> None:
         if not agents.says_ran(agents.find_agent(e)):
             return
 
-        cwd = os.path.join(str(e.get("cwd") or ""), str(agentio.tool_input(e).get("workdir") or ""))  # OpenCode's own
+        import agent_shared
+
+        cwd = agent_shared.step_folder(str(e.get("cwd") or ""), agentio.tool_input(e).get("workdir"))  # OpenCode's own
         folder = whogate.last_folder(cmd, cwd)
         check_runs.keep_step_start(flags.find_data_home(), agentio.session_id(e), e.get("tool_use_id"), folder)
 
@@ -205,6 +210,8 @@ def shared_checkout_answer(e: Event) -> dict[str, object] | None:
     The guard lives in the repo so it can identify that repo's main worktree from its git common dir. Call that copy
     from the workspace Codex is actually using; a global hook's own __file__ can't identify the workspace.
     """
+    import subprocess  # lazy: start-up, for its SubprocessError: ~4 ms on every step otherwise
+
     cwd = e.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         return None
@@ -353,8 +360,9 @@ def _last_holds(
 ) -> tuple[Said, str | None] | None:
     """Return the first of the holds that come after the git steps' that stops this step, or None.
 
-    In order: a chat Shabash opened never opens Claude Code's settings files (chatlock.py), a tracked file's edit
-    before its thread's plan (_plan_first), then a commit's (_commit_holds).
+    In order: a chat Shabash opened never opens Claude Code's settings files (chatlock.py), a helper agent sent into
+    the chat's own folder (_agent_folder), a tracked file's edit before its thread's plan (_plan_first), then a
+    commit's (_commit_holds).
     """
     if _opened_chats():
         import chatlock
@@ -362,6 +370,9 @@ def _last_holds(
         why = chatlock.refusal(e, tool, inp, e.get("cwd"))
         if why:
             return why, None
+    if tool == "Agent":
+        why = _agent_folder(e, home, inp)
+        return (why, None) if why else None
     why = _plan_first(e, home, tool, inp)
     if why:
         return why, chat_lines.HELD_PLAN
@@ -637,11 +648,14 @@ OWN_REFUSED = "this changes {what} ({where}), which only you set, in Shabash. Go
 # the records approve_plan reads as the person's yes (callrefusals.refuse_approval): an agent that writes a later message time,
 # or an `approved` line in a task's log, could approve its own plan. (folder, what its files hold)
 def _own_records() -> list[tuple[str, str]]:
-    import threadlog, turns
+    import said_record, threadlog
 
     home = flags.find_data_home()
     return [
-        (os.path.join(home, turns.SAID), "when you last sent a message, which Shabash reads as your yes to a plan"),
+        (
+            os.path.join(home, said_record.SAID),
+            "when you last sent a message, which Shabash reads as your yes to a plan",
+        ),
         (os.path.join(home, threadlog.FOLDER), "a task's record, where Shabash keeps your yes to its plan"),
     ]
 
@@ -742,17 +756,18 @@ THREAD_FILES_REFUSED = (
 def recorded_file(path: str, home: str) -> bool:
     """Whether a file is one Shabash writes from a task's record.
 
-    That's the list, `.spec.md` or `.plan.md` of a thread its log makes typed (threadlog.is_typed), the thread found
+    That's the list, `.spec.md` or `.plan.md` of a thread its log makes typed (logshapes.is_typed), the thread found
     by the index (listindex.threads_of_file). Never an old thread's files, a list's `.notes.md`, a chat's `.asks.md`
     or `.said.md`, or the mailbox: the index files none of those under a typed thread. A log or index that can't be
     read is said in errors.log and the file let through.
     """
-    import base, listindex, threaddocs, threadid, threadlog
+    import base, listindex, threaddocs, threadid, logshapes, threadlog
 
     doc = next((s for s in threaddocs.DOC_FILES if path.endswith(s)), None)
     try:
         tids = listindex.threads_of_file(path[: -len(doc)] + ".md" if doc else path)
-        return any(threadlog.is_typed(threadlog.read_events(home, threadid.resolve_any_id(t))) for t in tids)
+        resolve = threadid.load_resolver()
+        return any(logshapes.is_typed(threadlog.read_events(home, resolve(t))) for t in tids)
     except OSError:
         base.log_failure(f"before_tool.recorded_file {os.path.basename(path)}")
         return False
@@ -831,6 +846,56 @@ PLAN_APPROVAL_WAIT = (
     "turn; change it with save_plan on their notes, and once they say yes, call approve_plan. A new file isn't held."
 )
 PLAN_FIRST_AGENT = " You were sent by a chat: stop and tell it this."  # a subagent has no session to save a plan with
+
+
+# the reason that lets an agent work in its chat's own folder: a line of its own in the agent's prompt (rulebook.reason_given)
+SAME_FOLDER = "Same folder"
+
+
+def _agent_folder(e: Event, home: str, inp: Mapping[str, object]) -> Said | None:
+    """Say why Claude Code's Agent call is held for sending a helper into the chat's own folder, or None.
+
+    One writer per folder: a helper that works while its chat works, in the same checkout, can lose the chat's edits
+    (its `git checkout -- <file>`) and leave changes that block the chat's commits. Held when all of these hold:
+
+      it works at the same time as its chat: not sent with run_in_background false. Claude Code sends a subagent to
+      the background unless told to wait (code.claude.com/docs/en/sub-agents), and the flag is seldom sent at all
+      it can change files: its type isn't one agent_claude.IN_CHATS_FOLDER names; a type not named, or none, can
+      it has no worktree of its own: no isolation "worktree"
+      its prompt gives no `Same folder: <why>` line (rulebook.reason_given), the P1 way past
+      Claude Code's chat, in a ticked repo on a branch, where its agents commit (agentwork.commits_here), with the rule on
+
+    The words say to send it with isolation "worktree", where it commits on a branch of its own, and how to wait
+    for it or say why it shares the folder. Only Claude Code's: no other agent's hook says a helper's settings before it
+    starts.
+    """
+    import agent_claude, rulebook
+
+    if agentio.profile(e).id != "claude" or e.get("cloud"):
+        return None
+    if inp.get("run_in_background") is False or inp.get("isolation") == "worktree":
+        return None
+    if inp.get("subagent_type") in agent_claude.IN_CHATS_FOLDER:
+        return None
+    prompt = inp.get("prompt")
+    if isinstance(prompt, str) and rulebook.reason_given(SAME_FOLDER, prompt):
+        return None
+    with agentio.traced("before_tool agent_folder"):  # never in the way: written down, and the call goes on
+        import agentwork, chat_place, repotop
+
+        place = chat_place.place_or_copy(str(e.get("cwd") or ""), None, home)
+        if not place or place.branch is None or not agentwork.commits_here(place.folder):
+            return None
+        yes = repotop.due(place.folder).rule("R-agent-folder")
+        if yes:
+            return yes.refuse(
+                'send this agent with `isolation: "worktree"`. It works while you do, in your folder, where its git '
+                "steps can undo your edits and its changes can block your commits. In a worktree it commits on a "
+                "branch of its own, which you merge into yours once it's done. To wait for it instead, send it with "
+                "`run_in_background: false`. If it has to work in this folder, add a line "
+                f"`{SAME_FOLDER}: <why it can't work in a worktree>` to its prompt and send it again."
+            )
+    return None
 
 
 def _plan_first(e: Event, home: str, tool: str, inp: Mapping[str, object]) -> Said | None:
@@ -1074,7 +1139,7 @@ def _sized_change(home: str, sid: str, tid: str, first: "Yes | None", approve: "
     Thread tid, grown past levers.PLAN_LINES with no work kind, waits like any change's: a list kept the file's way
     moved in first (oldthreads.move_thread, as the app's open does for an old one), then Shabash's `sized` line with work change. Then what it waits for (_waits), or None when it
     couldn't be moved (a list no one thread's own, Shabash's draft) and so stays the file's way, never held."""
-    import chat_marks, listread, oldthreads, threadlog, threadrecord
+    import chat_marks, listread, oldthreads, logshapes, threadlog, threadrecord
 
     record = threadrecord.fold_events(threadlog.read_events(home, tid))
     c = None if record["typed"] else listread.by_id(tid)
@@ -1083,14 +1148,14 @@ def _sized_change(home: str, sid: str, tid: str, first: "Yes | None", approve: "
         oldthreads.move_thread(c["path"], tid, {tid: mine})
         record = threadrecord.fold_events(threadlog.read_events(home, tid))
 
-    def sized(log: int) -> "threadlog.Event | None":
+    def sized(log: int) -> "logshapes.Event | None":
         """Return the line that records the task as a change, or None when it has a work kind by now.
 
         It's the `sized` line, decided once the log is this hook's alone: two hooks write it once.
         """
         now = threadrecord.fold_events(threadlog.read_open_events(log))
         return (
-            {"by": threadlog.SHABASH, "kind": "sized", "work": "change"}
+            {"by": logshapes.SHABASH, "kind": "sized", "work": "change"}
             if now["typed"] and now["work"] is None
             else None
         )
@@ -1121,7 +1186,7 @@ def _grown(home: str, tid: str, folder: str) -> bool:
     up to 5 in a repo with no GitHub copy. A line that can't be written is written down and the step is held all
     the same; the next edit counts again. Files git doesn't track yet aren't in the count until they're added.
     """
-    import chat_place, chatbranches, gates, levers, threadlog
+    import chat_place, chatbranches, gates, levers, logshapes, threadlog
 
     w = chat_place.where(folder, home)
     into = chatbranches.chat_branch(w.project["key"], tid) if w else None
@@ -1136,7 +1201,7 @@ def _grown(home: str, tid: str, folder: str) -> bool:
         return False
     try:
         threadlog.append_event(
-            home, tid, {"by": threadlog.SHABASH, "kind": "grown", "lines": n, "limit": levers.PLAN_LINES}
+            home, tid, {"by": logshapes.SHABASH, "kind": "grown", "lines": n, "limit": levers.PLAN_LINES}
         )
     except (OSError, ValueError):
         agentio.trace("before_tool plan_first: the grown line")

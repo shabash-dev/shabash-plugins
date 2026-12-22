@@ -10,9 +10,20 @@ agent's file imports this one and no other agent's. The hooks and the PR receipt
 
 from __future__ import annotations
 
+import os
+
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
 if TYPE_CHECKING:
     from typing import Mapping
+
+
+def step_folder(cwd: str, workdir: object) -> str:
+    """Return the folder a tool step ran in: its workdir read from the session's folder, or that folder.
+
+    OpenCode's bash and Codex's shell tools take a workdir, whole or from the session's folder (OpenCode tool/bash.ts:
+    params.workdir || Instance.directory); a step that names none runs in the session's folder.
+    """
+    return os.path.join(cwd, workdir) if isinstance(workdir, str) and workdir else cwd
 
 
 def never_said(_e: Mapping[str, object]) -> bool | None:
@@ -83,11 +94,12 @@ CLAUDE_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
     # Claude Code about to compact the chat: what its summary keeps, each thread's list, spec and plan and the person's
     # decisions (compact_note)
     "PreCompact": [(None, "session_event.py")],
-    # the steps Shabash holds: a merge before its checks, a commit on another thread's branch (before_tool.py)
-    # and a chat Shabash opened reading Claude Code's settings files (chatlock.py)
+    # the steps Shabash holds: a merge before its checks, a commit on another thread's branch (before_tool.py), a chat
+    # Shabash opened reading Claude Code's settings files (chatlock.py) and a helper agent sent into the chat's own
+    # folder (Claude Code's Agent tool: before_tool._agent_folder)
     "PreToolUse": [
         (
-            "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*merge_pull_request|mcp__t3-code__pull_request_(create|update|merge)",
+            "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|mcp__.*merge_pull_request|mcp__t3-code__pull_request_(create|update|merge)",
             "before_tool.py",
         )
     ],

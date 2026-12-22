@@ -1,13 +1,13 @@
 {
   "name": "shabash",
   "displayName": "Shabash Standup & Session Search",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Write your daily standup and brag doc from your Claude Code and Codex sessions. Find, resume and export old sessions, stop Claude Code deleting them after 30 days, and check what your agent finished.",
   "author": {
     "name": "Shabash",
     "url": "https://shabash.tech"
   },
-  "homepage": "https://shabash.tech/?utm_source=claude_plugin&utm_medium=plugin&utm_campaign=shabash_plugin",
+  "homepage": "https://shabash.tech/",
   "keywords": [
     "standup",
     "daily standup",

@@ -16,7 +16,7 @@ TYPE_CHECKING = False  # never true when it runs: the hook starts on every promp
 if TYPE_CHECKING:
     from typing import Literal, Mapping, Optional
 
-    import threadlog
+    import logshapes
     from records_session import LeftOpen, TookMark
     from records_carried import ListFile
 
@@ -103,15 +103,15 @@ def with_record(
     return out
 
 
-def named_line(sid: str, rec: TookMark) -> threadlog.Event:
+def named_line(sid: str, rec: TookMark) -> logshapes.Event:
     """Return a mark as its thread's named line: its name, its short name and the chat.
 
     The line is threadlog's `named` kind."""
-    import threadlog
+    import logshapes
 
-    e: threadlog.Event = {
+    e: logshapes.Event = {
         "at": rec["at"],
-        "by": threadlog.name_agent(agentio.caller()),
+        "by": logshapes.name_agent(agentio.caller()),
         "kind": "named",
         "title": rec["task"],
         "short": rec.get("short"),
@@ -321,10 +321,10 @@ def joined_notes(home: str, rec: TookMark, before: list[tuple[str, str | None]])
     The notes are threaddocs.NOTES; taken up for the first time (no task it was on before is this thread: before) and
     the file is there, looked up by name and never opened; for the note to Claude (list_note). None otherwise: an old
     thread, a thread the chat was on already, no notes written."""
-    import belowfiles, listindex, listread, threaddocs, threadlog
+    import belowfiles, listindex, listread, threaddocs, logshapes, threadlog
 
     tid = chat_marks.thread_of(rec.get("id"))
-    if not tid or any(t == tid for _, t in before) or not threadlog.is_typed(threadlog.read_events(home, tid)):
+    if not tid or any(t == tid for _, t in before) or not logshapes.is_typed(threadlog.read_events(home, tid)):
         return None
     c = listread.by_id(tid)
     p = threaddocs.notes_path(c["path"]) if c else None

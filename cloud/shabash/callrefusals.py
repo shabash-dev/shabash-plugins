@@ -6,7 +6,7 @@ answers with.
 
 from __future__ import annotations
 
-import base, callwords, ghrepo, kinds, levers, planrefusals, recordlines, threadlog
+import base, callwords, ghrepo, kinds, levers, planrefusals, recordlines, logshapes
 
 TYPE_CHECKING = False  # true only for a type checker: the imports below are for hints, and typing isn't loaded
 if TYPE_CHECKING:
@@ -123,7 +123,7 @@ def refuse_task(args: Mapping[str, object], record: Record, facts: Facts, out: l
     A `work` that isn't one of the three, or another once a plan is saved or an ask has a commit; no asks, more open
     after the call than levers.ASKS_MAX or more ever than levers.ASKS_EVER_MAX; an ask with no text (a saved one sent
     by its ID alone is kept), too many words (levers.ASK_WORDS_MAX) or a type that isn't a step's kind (Research
-    alone, for a question), or whose words start as a person's step (threadlog.is_persons_step); a question with no
+    alone, for a question), or whose words start as a person's step (logshapes.is_persons_step); a question with no
     question mark or no pick; no `task`; a name of the wrong type or longer than its readers take, `repos` that aren't
     plain folder names. An ask's text, or a `task` or `short` that renames the thread, that holds code (refuse_code_words: a
     backtick, a path, a file the repo has).
@@ -167,9 +167,9 @@ def refuse_task(args: Mapping[str, object], record: Record, facts: Facts, out: l
             )
         if a.get("type") not in types:
             out.append(f"{name}'s type isn't {callwords.name_choices(types)}")
-        if threadlog.is_persons_step(callwords.read_said(a.get("text"))):  # the list would read it as the person's step
+        if logshapes.is_persons_step(callwords.read_said(a.get("text"))):  # the list would read it as the person's step
             out.append(f"{name} starts You:, which is a question for the person: send it in questions")
-        if threadlog.is_tried_step(
+        if logshapes.is_tried_step(
             callwords.read_said(a.get("text"))
         ):  # its step, ticked, would read as a tried check (checklist_text.TEST_BOX)
             out.append(
@@ -273,9 +273,9 @@ def refuse_approval(args: Mapping[str, object], record: Record, facts: Facts, ou
 def pr_address(got: object) -> tuple[int, str] | None:
     """Return the number and address of a PR named by its page on GitHub, or None for anything else.
 
-    The address is the PR's own page, as threadlog.PR_ADDRESS reads it: its owner/name and number, in any repo."""
+    The address is the PR's own page, as logshapes.PR_ADDRESS reads it: its owner/name and number, in any repo."""
     url = got.strip() if isinstance(got, str) else ""
-    m = threadlog.PR_ADDRESS.match(url)
+    m = logshapes.PR_ADDRESS.match(url)
     return (int(m.group(2)), url) if m else None
 
 
@@ -293,7 +293,7 @@ def _pr_named(got: object, record: Record, facts: Facts) -> str | None:
         return "PR number isn't one of the thread's PRs: give a number, or the PR's link"
     n, url = at
     had = record["pr_pages"].get(n) or ("" if n in record["prs"] else None)
-    if had is not None and not threadlog.same_pr(had, url, ghrepo.names_now(base.data_home())):
+    if had is not None and not logshapes.same_pr(had, url, ghrepo.names_now(base.data_home())):
         return f"PR {url} has the number of the thread's PR {had or f'#{n}'}: name that one by its number"
     why = None if had is not None else facts["claim"]()
     return f"PR {url} isn't one of the thread's PRs: {why}" if why else None
@@ -373,7 +373,7 @@ def _decision(args: Mapping[str, object], record: Record, facts: Facts, out: lis
     Research; Done as _said_done says; a result that isn't one of them, or with no ask or check; Not finished for a
     check.
     """
-    about = [k for k in threadlog.DECISION_NAMES if callwords.list_given(args.get(k))]
+    about = [k for k in logshapes.DECISION_NAMES if callwords.list_given(args.get(k))]
     out += callwords.find_extra_fields("add_decision", "", "the call", args)
     if not callwords.read_said(args.get("text")):
         out.append("text (your answer)" if "question" in about else "text")

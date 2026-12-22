@@ -563,8 +563,9 @@ def trim_log(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: 
     return False
 
 
-# the files (device, inode) a wait past its limit is still parked on, in this process: at most one each
-_LATE: dict[tuple[int, int], bool] = {}
+# the files (device, inode) a wait past its limit is still parked on, in this process, at most one each, with the
+# event set as that wait ends
+_LATE: dict[tuple[int, int], threading.Event] = {}
 
 
 def lock_within(fd: int, seconds: float) -> bool:
@@ -576,8 +577,9 @@ def lock_within(fd: int, seconds: float) -> bool:
     woken as its holder lets go, on a thread of its own beside the limit (a flock can't be given one). Past the
     limit that thread is parked: it takes the lock when it comes and lets it go at once, on its own copy of fd,
     which it closes, so nothing it holds outlives the other's hold. While one is parked on a file, a call for that
-    file's lock that can't have it at once says False without waiting: the lock has already stayed held past a
-    whole limit, and the parked threads stay one a file.
+    file's lock that can't have it at once waits, within its own limit, for the parked thread to end, and then
+    waits as any other: the parked one holds the lock for a moment as the holder lets go, and a call that met it
+    then and gave up said a free lock stayed held. The parked threads stay one a file.
     """
     import fcntl  # lazy: start-up, a process that writes no record never needs them
 
@@ -589,8 +591,11 @@ def lock_within(fd: int, seconds: float) -> bool:
             return False
     st = os.fstat(fd)
     key = (st.st_dev, st.st_ino)
-    if key in _LATE:
-        return False
+    done = _LATE.get(key)  # a parked wait's: set as it ends, once the holder let go and it passed through the lock
+    if done is not None:
+        end = time.monotonic() + seconds
+        # timer: L the caller's limit beside the parked wait ending
+        return done.wait(seconds) and lock_within(fd, max(0.0, end - time.monotonic()))
     mine = os.dup(fd)  # the same open file, so its lock is fd's, on an fd the caller never closes or reuses
     state, turn, done = {"held": False, "late": False, "ended": False}, threading.Lock(), threading.Event()
 
@@ -617,7 +622,7 @@ def lock_within(fd: int, seconds: float) -> bool:
     with turn:
         state["late"] = not state["held"] and not state["ended"]
         if state["late"]:
-            _LATE[key] = True
+            _LATE[key] = done
         return state["held"]
 
 

@@ -255,7 +255,9 @@ class _Named:
 
 
 # (kind, pattern, replacement). Replacement is a placeholder for the whole match, KEEP (keep group 1, replace the
-# rest), or a function of the match returning KEEP, or None to leave the match alone.
+# rest), or a function of the match returning KEEP, or None to leave the match alone. A pattern that opens with a
+# lookbehind or \b is searched only where its start is (runsub.Starts' second pattern, such as a key's prefix): re
+# alone runs it at every character, 80 ms for each of these on 2 MB of transcript.
 PATTERNS: list[tuple[str, runsub.Matcher, Replacement]] = [
     (
         "private_key",
@@ -264,7 +266,7 @@ PATTERNS: list[tuple[str, runsub.Matcher, Replacement]] = [
         ),
         "[redacted private key]",
     ),
-    ("anthropic", re.compile(P + r"sk-ant-[A-Za-z0-9_\-]{16,}"), KEY),
+    ("anthropic", runsub.Starts(re.compile(P + r"sk-ant-[A-Za-z0-9_\-]{16,}"), re.compile(r"sk-ant-")), KEY),
     # a real OpenAI key is random: it has a digit and a capital letter (sk-learn-pipeline-v2 is a library, not a key)
     (
         "openai",
@@ -273,54 +275,120 @@ PATTERNS: list[tuple[str, runsub.Matcher, Replacement]] = [
         ),
         KEY,
     ),
-    ("stripe", re.compile(P + r"(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{10,}|whsec_[0-9A-Za-z]{20,})"), KEY),
-    ("twilio", re.compile(P + r"SK[0-9a-fA-F]{32}\b"), KEY),
-    ("mailgun", re.compile(P + r"key-[0-9a-f]{32}\b"), KEY),
-    ("aws_key_id", re.compile(P + r"(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b"), KEY),
-    ("github", re.compile(P + r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})"), KEY),
-    ("gitlab", re.compile(P + r"gl(?:pat|ptt|dt|rt|cbt|oas|soat|ft)-[A-Za-z0-9_\-]{20,}"), KEY),
-    ("huggingface", re.compile(P + r"hf_[A-Za-z0-9]{30,}"), KEY),
-    ("sendgrid", re.compile(P + r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}"), KEY),
+    (
+        "stripe",
+        runsub.Starts(
+            re.compile(P + r"(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{10,}|whsec_[0-9A-Za-z]{20,})"),
+            re.compile(r"(?:sk|rk)_(?:live|test)_|whsec_"),
+        ),
+        KEY,
+    ),
+    ("twilio", runsub.Starts(re.compile(P + r"SK[0-9a-fA-F]{32}\b"), re.compile(r"SK")), KEY),
+    ("mailgun", runsub.Starts(re.compile(P + r"key-[0-9a-f]{32}\b"), re.compile(r"key-")), KEY),
+    (
+        "aws_key_id",
+        runsub.Starts(
+            re.compile(P + r"(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b"),
+            re.compile(r"AKIA|ASIA|AGPA|AIDA|AROA|ANPA"),
+        ),
+        KEY,
+    ),
+    (
+        "github",
+        runsub.Starts(
+            re.compile(P + r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})"),
+            re.compile(r"gh[pousr]_|github_pat_"),
+        ),
+        KEY,
+    ),
+    (
+        "gitlab",
+        runsub.Starts(
+            re.compile(P + r"gl(?:pat|ptt|dt|rt|cbt|oas|soat|ft)-[A-Za-z0-9_\-]{20,}"),
+            re.compile(r"gl(?:pat|ptt|dt|rt|cbt|oas|soat|ft)-"),
+        ),
+        KEY,
+    ),
+    ("huggingface", runsub.Starts(re.compile(P + r"hf_[A-Za-z0-9]{30,}"), re.compile(r"hf_")), KEY),
+    (
+        "sendgrid",
+        runsub.Starts(re.compile(P + r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}"), re.compile(r"SG\.")),
+        KEY,
+    ),
     (
         "slack_webhook",
         re.compile(r"(https?://hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9/_\-]{8,}", re.I),
         KEEP,
     ),
-    ("slack", re.compile(P + r"(?:xox[abposre]-[A-Za-z0-9\-]{10,}|xapp-\d-[A-Za-z0-9\-]{10,})"), KEY),
-    ("google", re.compile(P + r"AIza[0-9A-Za-z_\-]{35}\b"), KEY),
-    ("supabase", re.compile(P + r"(?:sb_secret_[A-Za-z0-9_\-]{10,}|sbp_[A-Za-z0-9]{20,})"), KEY),
-    ("linear", re.compile(P + r"lin_(?:api|oauth)_[A-Za-z0-9]{20,}"), KEY),
-    ("npm", re.compile(P + r"npm_[A-Za-z0-9]{36}\b"), KEY),
+    (
+        "slack",
+        runsub.Starts(
+            re.compile(P + r"(?:xox[abposre]-[A-Za-z0-9\-]{10,}|xapp-\d-[A-Za-z0-9\-]{10,})"),
+            re.compile(r"xox[abposre]-|xapp-"),
+        ),
+        KEY,
+    ),
+    ("google", runsub.Starts(re.compile(P + r"AIza[0-9A-Za-z_\-]{35}\b"), re.compile(r"AIza")), KEY),
+    (
+        "supabase",
+        runsub.Starts(
+            re.compile(P + r"(?:sb_secret_[A-Za-z0-9_\-]{10,}|sbp_[A-Za-z0-9]{20,})"), re.compile(r"sb_secret_|sbp_")
+        ),
+        KEY,
+    ),
+    (
+        "linear",
+        runsub.Starts(re.compile(P + r"lin_(?:api|oauth)_[A-Za-z0-9]{20,}"), re.compile(r"lin_(?:api|oauth)_")),
+        KEY,
+    ),
+    ("npm", runsub.Starts(re.compile(P + r"npm_[A-Za-z0-9]{36}\b"), re.compile(r"npm_")), KEY),
     # services whose key says whose it is by how it starts: OpenRouter, xAI, Groq, Atlassian (Jira), DigitalOcean,
     # Shopify, PyPI, Sentry, Google sign-in, Replicate, Figma, Notion and Databricks
     (
         "service",
-        re.compile(
-            P + r"(?:sk-or-v1-[0-9a-f]{40,}|xai-[A-Za-z0-9]{40,}|gsk_[A-Za-z0-9]{40,}|AT[AC]TT3[A-Za-z0-9_\-=]{40,}"
-            r"|do[opr]_v1_[0-9a-f]{40,}|shp(?:at|ca|pa|ss)_[0-9A-Fa-f]{32,}|pypi-AgE[A-Za-z0-9_\-]{40,}"
-            r"|sntry[su]_[A-Za-z0-9_\-+/=]{40,}|ya29\.[A-Za-z0-9_\-]{20,}|GOCSPX-[A-Za-z0-9_\-]{20,}"
-            r"|r8_[A-Za-z0-9]{30,}|figd_[A-Za-z0-9_\-]{30,}|ntn_[A-Za-z0-9]{40,}|dapi[0-9a-f]{32}\b)"
+        runsub.Starts(
+            re.compile(
+                P + r"(?:sk-or-v1-[0-9a-f]{40,}|xai-[A-Za-z0-9]{40,}|gsk_[A-Za-z0-9]{40,}|AT[AC]TT3[A-Za-z0-9_\-=]{40,}"
+                r"|do[opr]_v1_[0-9a-f]{40,}|shp(?:at|ca|pa|ss)_[0-9A-Fa-f]{32,}|pypi-AgE[A-Za-z0-9_\-]{40,}"
+                r"|sntry[su]_[A-Za-z0-9_\-+/=]{40,}|ya29\.[A-Za-z0-9_\-]{20,}|GOCSPX-[A-Za-z0-9_\-]{20,}"
+                r"|r8_[A-Za-z0-9]{30,}|figd_[A-Za-z0-9_\-]{30,}|ntn_[A-Za-z0-9]{40,}|dapi[0-9a-f]{32}\b)"
+            ),
+            re.compile(
+                r"sk-or-v1-|xai-|gsk_|AT[AC]TT3|do[opr]_v1_|shp|pypi-AgE|sntry|ya29\.|GOCSPX-|r8_|figd_|ntn_|dapi"
+            ),
         ),
         KEY,
     ),
-    ("jwt", re.compile(P + r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), KEY),
+    (
+        "jwt",
+        runsub.Starts(
+            re.compile(P + r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), re.compile(r"eyJ")
+        ),
+        KEY,
+    ),
     # user:password@ in a URL (redis://:password@ has no user): the password goes, the rest stays readable. One with a /
     # in it counts too, but not a port and path with an @ further on (http://localhost:3000/@me)
     (
         "url_password",
-        re.compile(
-            r"(?<=[a-z0-9+.\-])(://[^\s:/@]*:)(?:[^\s@/]{3,}|(?![0-9]+/|[$<{\[])[^\s@]{3,200})(?=@)",
-            re.I,
+        runsub.Starts(
+            re.compile(
+                r"(?<=[a-z0-9+.\-])(://[^\s:/@]*:)(?:[^\s@/]{3,}|(?![0-9]+/|[$<{\[])[^\s@]{3,200})(?=@)",
+                re.I,
+            ),
+            re.compile("://"),
         ),
         KEEP,
     ),
     # a Sentry DSN's key: https://<key>@o1.ingest.sentry.io/1 keeps the host and project
     (
         "sentry_dsn",
-        re.compile(r"(\bhttps?://)[A-Za-z0-9]{6,}(?::[A-Za-z0-9]+)?(?=@[A-Za-z0-9.\-]*\bsentry\.io\b)", re.I),
+        runsub.Starts(
+            re.compile(r"(\bhttps?://)[A-Za-z0-9]{6,}(?::[A-Za-z0-9]+)?(?=@[A-Za-z0-9.\-]*\bsentry\.io\b)", re.I),
+            re.compile("https?://", re.I),
+        ),
         KEEP,
     ),
-    ("bearer", re.compile(r"(\b[Bb]earer\s+)[A-Za-z0-9_\-.=+/]{16,}"), KEEP),
+    ("bearer", runsub.Starts(re.compile(r"(\b[Bb]earer\s+)[A-Za-z0-9_\-.=+/]{16,}"), re.compile("[Bb]earer")), KEEP),
     # Authorization: Basic <base64 of user:password>
     (
         "basic_auth",

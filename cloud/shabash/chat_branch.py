@@ -219,9 +219,9 @@ def commitless(home: str, c: ListFile, tid: str | None, w: ChatPlace | None, lv:
         return ""
     if not tid or c.get("ignored") or c.get("proof") or has_own_work(home, tid):
         return ""
-    import base, threadlog
+    import base, logshapes, threadlog
 
-    if threadlog.is_typed(
+    if logshapes.is_typed(
         threadlog.read_events(home, chat_marks.thread_of(tid))
     ):  # its list is Shabash's, from its record
         how = f"save_task again with `id` `{tid}` and `ignored` true"
@@ -756,7 +756,7 @@ def into_main(lv: str | None, p: Mapping[str, object], tid: str | None, default:
     # the merge is said whether the PR opens now or opened at an earlier message: a turn that ended before its checks
     # passed is sent back to it at the next one
     merge = (
-        "Once its checks pass, merge it (`gh pr merge --merge`). "
+        f"Once its checks pass, merge it (`{gitwho.MERGE}`). "
         if chosen["main"]
         else "Once it's up to date and its checks pass, stop there: the person reviews and merges it. "
     )

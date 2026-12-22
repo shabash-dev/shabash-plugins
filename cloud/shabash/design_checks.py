@@ -7,7 +7,6 @@ what the agent saves through the helper, so no note about them is the agent's he
 
 from __future__ import annotations
 
-import hashlib
 import os  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import agentio, chat_lines, levers, shabash_line  # the hooks' shared modules, most of them copies of the engine's
 
@@ -205,6 +204,7 @@ def asks_at_stop(e: Event, home: str, sid: str, at_tick: bool = False) -> Said |
     if not found:
         return None
     import base, chatbranches
+    import hashlib  # lazy: start-up, ~2 ms on every step otherwise
 
     company, chat, rec, ids = found
     got = chatbranches.chat_asks(company, chat)

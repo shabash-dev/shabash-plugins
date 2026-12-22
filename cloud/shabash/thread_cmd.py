@@ -495,7 +495,10 @@ TO_MERGE = (
 # /merge where that merge is the person's (the facts' merge_yours): mergestage holds one of Claude's
 MERGE_YOURS = (
     TO_MERGE + ". Merging this PR is the person's, so don't merge it: once its checks pass, "
-    "tell them it's ready, with its link and the command to run (`gh pr merge{pr}`), and stop there."
+    "tell them it's ready, with its link and the command to run (`gh pr merge{pr} "
+    + gitwho.head_pin()
+    + "`), and stop "
+    "there."
 )
 # each command's steps, as docs/THREAD-COMMANDS.md gives them; the words Claude acts on. {create} and {pr} follow `gh pr
 # create` and the other `gh pr` verbs: "" where gh's own pick of a repo is the one Shabash reads, else the words that name
@@ -523,7 +526,7 @@ STEPS = {
     ),
     "merge": (
         TO_MERGE + ": a "
-        "merge with one failing or running is held. Merge with `gh pr merge{pr} --match-head-commit <the commit they passed on>` "
+        "merge with one failing or running is held. Merge with `gh pr merge{pr} " + gitwho.head_pin() + "` "
         "(`gh pr view{pr} --json headRefOid -q .headRefOid`) using the method the repo allows, pull the "
         "default branch. " + AFTER + "Then delete the branch on GitHub, and stop what this chat "
         "left running. Tell the person it's merged with the PR's link: the thread moves to "
@@ -545,11 +548,18 @@ STEPS = {
 # come from save_plan, the person's results are theirs to give in the app, and a failure is a new ask
 LISTED = "a step on the list"  # what a found problem becomes, on an old thread's list
 ASKED = "an ask (save_task with the thread's `id` and `asks`)"  # and on a recorded thread's
+# what /test asks of a check of something people see on a recorded thread: what the agent saw, kept in the check's own
+# folder beside the list (checkshots.check_folder), which the Testing tab shows under that check. Any agent's own way
+# to take them (a browser tool, screencapture, a simulator), so no agent is left out
+SHOTS = (
+    "For a check of something people see, save screenshots or a short video of it in `<list>.shots/<its ID>/`, "
+    "replacing older ones."
+)
 RECORDED_STEPS = {
     "test": (
         "Read the thread's checks: the ones its plan saved (`<list>.plan.md`, which Shabash writes from save_plan), "
         "if it has one. Run the tests and lint for the changed code {tests}. "
-        f"Run each check you can. {RAN} Say what showed each. Ask the person to try each of theirs, one at a time: "
+        f"Run each check you can. {RAN} {SHOTS} Say what showed each. Ask the person to try each of theirs, one at a time: "
         f"its result is theirs to give in Shabash, never yours to write. Each failure becomes {ASKED}, said rather "
         "than retried quietly."
     ),

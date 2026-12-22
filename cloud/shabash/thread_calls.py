@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import errno, os
 
-import kinds, listindex, listread, threaddocs, threadfiles, threadlog, threadrecord, recordlines, callrefusals
+import kinds, listindex, listread, threaddocs, threadfiles, logshapes, threadlog, threadrecord, recordlines, callrefusals
 import recordchecks, callwords
 from base import append_lines, ensure_list, ensure_object, ensure_text  # an agent's words read through their shape
 
@@ -166,18 +166,18 @@ def person_said_at(home: str, sid: str) -> str:
 def person_said(home: str, sid: str) -> dict[str, str]:
     """Return when the person last sent a message in chat sid, and how it starts.
 
-    It's {"said_at", "words"}, each "" when none is kept, as the hooks keep it (turns.SAID). Claude Code's prompt is only marked due at the prompt and settled from its transcript at the
+    It's {"said_at", "words"}, each "" when none is kept, as the hooks keep it (said_record.SAID). Claude Code's prompt is only marked due at the prompt and settled from its transcript at the
     next step's hook, which no helper call has (Claude Code runs no hook before one): so it's settled here the same
     way first (turns.note_said, from the transcript the hooks last named for the chat), and a yes the person just
     sent counts though the agent's first step after it is this call. Another agent's is kept at its prompt."""
-    import event_log, own, turns
+    import event_log, own, said_record, turns
 
     if not sid or os.path.basename(sid) != sid:
         return {"said_at": "", "words": ""}
     t = event_log.transcript_of(home, sid)
     if t:
         turns.note_said({"session_id": sid, "transcript_path": t, "hook_event_name": "PreToolUse"}, kinds.PRE_TOOL, home, sid)  # fmt: skip
-    kept = own.read_dict(os.path.join(home, turns.SAID, sid)) or {}
+    kept = own.read_dict(os.path.join(home, said_record.SAID, sid)) or {}
     at, words = kept.get("at"), kept.get("words")
     return {"said_at": at if isinstance(at, str) else "", "words": words if isinstance(words, str) else ""}
 
@@ -274,7 +274,7 @@ def take_task(
     errors.log; what the agent is told: the IDs its asks have). Raises Refused, with the line the agent is told, when
     the lines aren't written."""
     args = {"task": rec["task"], **typed}
-    by, words, of = threadlog.name_agent(agent), said("save_task", typed), facts(home, sid, tid, args)
+    by, words, of = logshapes.name_agent(agent), said("save_task", typed), facts(home, sid, tid, args)
     sized: dict[str, object] = {"by": by, "kind": "sized", "work": words["work"], "repos": repos}
     sized.update({k: rec.get(k) for k in SIZED})
 
@@ -372,11 +372,11 @@ class Claim:
     def __init__(self, args: Mapping[str, object]) -> None:
         self.args = args  # the call's words, its commit by whole ID and its PR by address once found
         self.why: str | None = None  # what it's refused for, None when the thread may have it
-        self.line: threadlog.Event | None = None  # its line for the thread's log
+        self.line: logshapes.Event | None = None  # its line for the thread's log
         self.file = ""  # the file of stamps its stamps go to
         self.stamps: list[dict[str, object]] = []
         self.was: str | None = None  # the thread a wrong stamp gave it to
-        self.gone: threadlog.Event | None = None  # that thread's line saying it left
+        self.gone: logshapes.Event | None = None  # that thread's line saying it left
         self.changed: tuple[str, str, list[str], bool] | None = None  # what a commit changed (commit_asks.Changed)
 
     def keep(self) -> None:
@@ -402,7 +402,7 @@ def save(call: str, home: str, sid: str, tid: str, agent: str, args: Mapping[str
     (a plan on a thread moved in with no work, with its `sized` line first) under one hold of the log's lock, then the
     three files written from it. A decision that names a commit or PR the thread doesn't have claims it first (claim, from claims.look, whose words are args): its line and its stamp are saved with the decision. -> the call's
     answer. Raises Refused, with nothing written, when the call lacks something or its line isn't written."""
-    by, words = threadlog.name_agent(agent), said(call, args)
+    by, words = logshapes.name_agent(agent), said(call, args)
     of = facts(home, sid, tid, args, claim.why if claim else None)
     at = callrefusals.pr_address(args.get("pr")) if call == "add_decision" else None
     if at:  # a PR named by its address: the decision keeps its number, and its address with it
@@ -433,7 +433,7 @@ def by_number(args: Mapping[str, object]) -> Mapping[str, object]:
     """Give a call's words with the step its list shows named as the ask it is.
 
     The thread's list numbers each ask's step as the ask is numbered (threadview), so S1 and R1 name one ask."""
-    n = threadlog.parse_number(args.get("ask"), "S")
+    n = logshapes.parse_number(args.get("ask"), "S")
     return args if n is None else {**args, "ask": f"R{n}"}
 
 
@@ -448,7 +448,7 @@ def asks_saved(ids: list[str], work: object, later: bool) -> str:
     change, with Plan before coding on, the size past which its plan comes first (levers.PLAN_LINES), and for every
     change, with the switch on or off, the standards to pick its plan's from (pick_standards). later: filed for
     later, so its start waits and nothing is picked yet."""
-    run = [threadlog.parse_number(i, "R") or 0 for i in ids]
+    run = [logshapes.parse_number(i, "R") or 0 for i in ids]
     span = (
         f"{ids[0]} to {ids[-1]}" if len(ids) > 1 and run == list(range(run[0], run[0] + len(run))) else ", ".join(ids)
     )

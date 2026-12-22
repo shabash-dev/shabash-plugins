@@ -58,6 +58,24 @@ DONE = {lv: LAST_STEP[lv] for lv in reversed(LEVELS)}  # most first: pr, push, l
 # says it in these words: the prompt and Stop notes, the jobs, Codex's note, the task tool
 
 
+# the commit a merge names, so GitHub merges the commit its checks passed on or nothing: `gh pr merge
+# --match-head-commit` (cli.github.com/manual/gh_pr_merge; the REST merge's `sha`, docs.github.com/en/rest/pulls/pulls
+# #merge-a-pull-request) fails if the branch moved, so a push after the checks were read can't merge unchecked.
+# Every merge command Shabash hands an agent names it; where the merge isn't known yet, in these words, and mergegate
+# says the commit itself when it holds a merge that doesn't name it (checks-before-merge)
+CHECKED_HEAD = "<the commit its checks passed on>"
+
+
+def head_pin(head: str | None = None) -> str:
+    """Give the flag that pins a merge to the commit its checks passed on.
+
+    That commit is head when Shabash has it from GitHub, and CHECKED_HEAD's words when it doesn't."""
+    return f"--match-head-commit {head or CHECKED_HEAD}"
+
+
+MERGE = f"gh pr merge --merge {head_pin()}"  # a merge of the folder's branch's PR, as the notes say it
+
+
 def is_finished_by_agent(lv: str | None) -> bool:
     """Whether the agent pushes a finished task itself, rather than leaving that to the person.
 
@@ -143,11 +161,11 @@ def finish_words(
             else "for one into the default branch, Shabash says whether you merge it once its PR is open"
         )
         merge = (
-            "and merge it (`gh pr merge --merge`) once its checks pass"
+            f"and merge it (`{MERGE}`) once its checks pass"
             if chosen["thread"] and chosen["main"]
-            else f"and merge it (`gh pr merge --merge`) once its checks pass if it went into its chat's branch; {main}"
+            else f"and merge it (`{MERGE}`) once its checks pass if it went into its chat's branch; {main}"
             if chosen["thread"]
-            else "and merge it (`gh pr merge --merge`) once its checks pass if it went into the default branch; leave one "
+            else f"and merge it (`{MERGE}`) once its checks pass if it went into the default branch; leave one "
             "into its chat's branch for the person to merge"
             if chosen["main"]
             else "and stop there: the person merges it"
@@ -425,7 +443,7 @@ def merge_words(chosen: dict[str, bool] | None, due: Due) -> str:
     if chosen is None:
         return "merging is the person's."
     thread = (
-        "merge a thread's PR into its chat's branch yourself (`gh pr merge --merge`) once every step of its list is "
+        f"merge a thread's PR into its chat's branch yourself (`{MERGE}`) once every step of its list is "
         "ticked and its checks have passed"
         if chosen["thread"]
         else "leave a thread's PR into its chat's branch for the person to merge once every step of its list is ticked "

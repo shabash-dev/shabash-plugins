@@ -18,11 +18,11 @@ if TYPE_CHECKING:
 def typed(home: str, tid: object) -> bool:
     """Tell whether a thread is a typed one, by its ID, for a mark that may have no list yet.
 
-    Typed means its log has asks (threadlog.is_typed; threadfiles.is_recorded_list asks the same of a list): its list is
+    Typed means its log has asks (logshapes.is_typed; threadfiles.is_recorded_list asks the same of a list): its list is
     then Shabash's to write from the log, so nothing in it is the agent's to tick or write."""
-    import chat_marks, threadlog
+    import chat_marks, logshapes, threadlog
 
-    return threadlog.is_typed(threadlog.read_events(home, chat_marks.thread_of(tid)))
+    return logshapes.is_typed(threadlog.read_events(home, chat_marks.thread_of(tid)))
 
 
 def list_note(took: TookMark, home: str, sid: str) -> str:

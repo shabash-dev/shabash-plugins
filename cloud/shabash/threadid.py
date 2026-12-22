@@ -16,6 +16,10 @@ import json, os, re
 import flags  # the data folder, found the way the hooks find it
 import own  # its own files, never recorded
 
+TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
+if TYPE_CHECKING:
+    from typing import Callable
+
 HEX_DIGITS = 16  # 64 random bits: a clash among a person's threads is never expected (birthday bound ~4 billion)
 # \Z, not $: $ also matches before a last newline, so an ID with one after it read as minted (and named a second file)
 MINTED = re.compile(r"^[a-z0-9][a-z0-9-]*/[0-9a-f]{%d}\Z" % HEX_DIGITS)
@@ -53,7 +57,8 @@ def in_pr(body: object) -> str | None:
     It's in pr_line's form, and resolved when it's an old one. With more than one different ID (a description pasted
     from another PR's), which is meant can't be told.
     """
-    ids = {resolve_any_id(m) for m in PR_LINE.findall(str(body or ""))}
+    resolve = load_resolver()
+    ids = {resolve(m) for m in PR_LINE.findall(str(body or ""))}
     return ids.pop() if len(ids) == 1 else None
 
 
@@ -152,9 +157,23 @@ def old_ids(tid: str) -> list[str]:
 def resolve_any_id(tid: object) -> str | None:
     """Return a task's ID as it is now, or None for anything that isn't text.
 
-    It's an old ID's replacement, else the ID as given.
+    It's an old ID's replacement, else the ID as given. A loop over many IDs takes a load_resolver() once instead.
     """
-    return resolve_id(tid) if isinstance(tid, str) else None
+    return load_resolver()(tid)
+
+
+def load_resolver() -> Callable[[object], str | None]:
+    """Return a function that resolves task IDs against the map as it is now, for a loop over many IDs.
+
+    The map file is looked at once, here, rather than once an ID (a stat each, ~50 µs), the way git reads its index
+    once a command: every ID of one loop is resolved against the same read of the map.
+    """
+    moved = old_to_new()
+
+    def resolve(tid: object) -> str | None:
+        return moved.get(tid, tid) if isinstance(tid, str) else None
+
+    return resolve
 
 
 def resolve_id(tid: str) -> str:

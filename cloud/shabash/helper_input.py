@@ -32,8 +32,10 @@ def read_messages() -> Iterator[bytes]:
             select.select([0], [], [])
             # None is the moment an update has taken the old one away and not yet put the new one there
             # (hookfiles.copy_compiled_engine): this build answers, and the next message finds the new one
-            if own.file_state(program) not in (began, None):
+            now = own.file_state(program)
+            if now not in (began, None):
                 _start_new_build(program)
+                began = now  # it returned, so that build didn't start: the next change to the file is tried, not this one again
         got = os.read(0, READ_BYTES)
         if not got:
             break
@@ -46,7 +48,8 @@ def read_messages() -> Iterator[bytes]:
 def _start_new_build(program: str) -> None:
     """Become the program now at this path, or go on in this build when it can't start.
 
-    The agent is told first that the tools may have changed, so it asks for the new build's list.
+    The agent is told first that the tools may have changed, so it asks for the new build's list. A build that can't
+    start is tried once, as nginx's old master tries a new binary once and keeps serving until the next upgrade signal.
     """
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}) + "\n")
     sys.stdout.flush()

@@ -289,6 +289,7 @@ _FIELDS: dict[str, tuple[type, ...]] = {
     "tool_input": (dict,),
     "workspace": (dict,),
     "workspace_roots": (list,),
+    "background_tasks": (list,),
     "stop_hook_active": (bool,),
     "is_interrupt": (bool,),
     "cloud": (bool,),

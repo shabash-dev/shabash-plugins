@@ -23,13 +23,13 @@ import flags  # the data folder, found the way the hooks find it
 import ghrepo  # a renamed repo's name now: a stamp keeps the address its PR had
 import own  # its own files, never recorded
 import threadid
-import threadlog  # each stamp naming its thread is a `pr` line of its log, and a PR's address
+import logshapes, threadlog  # each stamp naming its thread is a `pr` line of its log, and a PR's address
 
 if TYPE_CHECKING:
     import re
 
 FILE = "pr-marks.jsonl"
-ADDRESS = threadlog.PR_ADDRESS  # a PR's address: its owner/name, then its number
+ADDRESS = logshapes.PR_ADDRESS  # a PR's address: its owner/name, then its number
 # gh opened it where Shabash saw; filed by its branch's link; by its ID line; by the commits made on its branch
 How = Literal["opened", "branch", "line", "commits"]
 HOWS: tuple[How, ...] = get_args(How)
@@ -168,6 +168,7 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
     prs: list[Made] = []
     with own.open_text(p, errors="ignore") as fh:
         lines = list(base.json_records(fh))
+    resolve = threadid.load_resolver()
     for i, m in enumerate(lines):
         n, tid = m.get("number"), m.get("id")
         if not isinstance(n, int) or isinstance(n, bool):
@@ -182,7 +183,7 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
             continue
         sure, tid = (
             m.get("how") in HOWS,
-            str(threadid.resolve_any_id(tid)) if isinstance(tid, str) and 0 < len(tid) <= ID_MAX else None,
+            str(resolve(tid)) if isinstance(tid, str) and 0 < len(tid) <= ID_MAX else None,
         )
         if tid:
             out.setdefault(n, []).append(Stamp(repo, tid, sure, i))
@@ -202,9 +203,29 @@ def of_chat(repo: str | None, sid: str, home: str | None = None) -> list[Made]:
     return [m for m in _read(home)[1] if m.session == sid and not m.thread and m.repo == repo]
 
 
+# the stamps of _read's PRs by (repo key, number), for the list it was built from: kept while _read keeps that list
+_BY_PR: list[tuple[list[Made], dict[tuple[str | None, int], list[Made]]]] = []
+
+
+def _by_pr(home: str | None) -> dict[tuple[str | None, int], list[Made]]:
+    """Return the stamped PRs by repo key and number, built once each time the file is read."""
+    prs = _read(home)[1]
+    if not (_BY_PR and _BY_PR[0][0] is prs):
+        index: dict[tuple[str | None, int], list[Made]] = {}
+        for m in prs:
+            index.setdefault((m.repo, m.number), []).append(m)
+        _BY_PR[:] = [(prs, index)]
+    return _BY_PR[0][1]
+
+
 def sessions_of(repo: str | None, number: object, url: object, home: str | None = None) -> set[str]:
-    """Return the sessions stamped as opening one PR, by its number and address in the repo with key repo."""
-    return {m.session for m in _read(home)[1] if m.session and m.number == number and m.repo == repo and is_at(m, url)}
+    """Return the sessions stamped as opening one PR, by its number and address in the repo with key repo.
+
+    Looked up in an index by (repo, number), as a database answers a lookup by key from an index rather than a scan,
+    so a page of many rows reads each PR's own stamps, not every stamp for each row."""
+    if not isinstance(number, int) or isinstance(number, bool):
+        return set()
+    return {m.session for m in _by_pr(home).get((repo, number), []) if m.session and is_at(m, url)}
 
 
 def of_task(repo: str | None, tid: str, home: str | None = None) -> list[Made]:
@@ -311,7 +332,7 @@ def stamp_prs(recs: Sequence[Mapping[str, object]], home: str | None = None, by:
                 r["id"],
                 {
                     "at": base.ensure_text(r.get("at")),
-                    "by": by or threadlog.SHABASH,
+                    "by": by or logshapes.SHABASH,
                     "kind": "pr",
                     "number": n,
                     "url": base.maybe_text(r.get("url")),

@@ -588,7 +588,7 @@ def open_parts(spec: str | None, plan: str | None) -> list[tuple[str, str]] | No
     None when the doc isn't written. Each is (its part's id, its words). A person's `You:` step and `Test (you)` or
     `Test (team)` lines are left out. A spec step no plan part builds is no longer open work: the plan is the design
     doc, with no build parts, so a task is never held to write one. The plan parts built here are changed in place."""
-    import threadlog  # lazy: start-up, a hook that reads no doc's parts never loads the log reader
+    import logshapes  # lazy: start-up, a hook that reads no doc's parts never loads the log's line shapes
 
     if not _written(spec, plan):
         return None
@@ -603,6 +603,6 @@ def open_parts(spec: str | None, plan: str | None) -> list[tuple[str, str]] | No
         for part in parts
         for ln in part["lines"]
         if ln.get("done") is False
-        and not threadlog.is_persons_step(ln["text"])
+        and not logshapes.is_persons_step(ln["text"])
         and not re.match(r"\s*test\s*\((you|team)", ln["text"], re.I)
     ]

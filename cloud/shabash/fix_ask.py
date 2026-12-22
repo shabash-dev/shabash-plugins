@@ -6,7 +6,7 @@ across branches. Part of the session-event hook (session_event.py).
 
 from __future__ import annotations
 
-import os, json  # datetime and subprocess load where they're used: after most tool calls neither is needed
+import os, json, time  # datetime and subprocess load where they're used: after most tool calls neither is needed
 import base, flags, own, programpaths, programruns  # the hooks' shared modules, most of them copies of the engine's
 import note_text, work_level  # the prompt hook's other parts (session_event.py)
 import agentio
@@ -14,6 +14,7 @@ import chat_lines  # every line the person sees in the chat
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
     from records_prs import GhPR
     from session_types import Event, ChatPlace
 
@@ -33,41 +34,124 @@ def kept_pr(home: str, root: str, branch: str) -> GhPR | None:
     return next((p for p in kept[1] if cistate.is_gh_pr(p) and p.get("headRefName") == branch), None)
 
 
-# what a send about a PR reads of it (as_now): whether it's open and its commit, then what _ready, _running and to_fix
-# read of a kept answer
-NOW_FIELDS = ("state", "isDraft", "headRefOid", "mergeStateStatus", "statusCheckRollup")
+# what a send about a PR reads of it (prs_now): whether it's open and its commit, then what _ready, _running and to_fix
+# read of a kept answer. Asked of GitHub's GraphQL API for every PR at once, each by its repo and number under an alias
+# of its own (GitHub's docs, "Using aliases"; chatmerge_gate._landed reads a chat's branches the same way): one call per
+# PR made the later ones wait on the earlier ones inside the hook's few seconds, so they went unread by network speed
+NOW_FIELDS = (
+    "state isDraft headRefOid mergeStateStatus commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{"
+    "__typename ...on CheckRun{name status conclusion startedAt completedAt detailsUrl"
+    " checkSuite{workflowRun{workflow{name}}}} ...on StatusContext{context state targetUrl createdAt}}}}}}}"
+)
+
+
+def _now_query(n: int) -> str:
+    """Return the one GraphQL query that reads n PRs.
+
+    Each is asked for by its owner, repo name and number, in the variables $o0, $r0, $n0 and so on."""
+    params = "".join(f"${k}{i}:String!," for i in range(n) for k in "or") + ",".join(f"$n{i}:Int!" for i in range(n))
+    each = "".join(
+        f"p{i}:repository(owner:$o{i},name:$r{i}){{pullRequest(number:$n{i}){{{NOW_FIELDS}}}}}" for i in range(n)
+    )
+    return f"query({params}){{{each}}}"
+
+
+# what a check run and a commit status keep, as gh pr view gives them (_checks)
+RUN_FIELDS = ("name", "status", "conclusion", "startedAt", "completedAt", "detailsUrl")
+STATUS_FIELDS = ("context", "state", "targetUrl")
+
+
+def _checks(node: Mapping[str, object]) -> list[dict[str, object]]:
+    """Return a PR's checks on its last commit, each as gh's own PR view gives it.
+
+    That's `gh pr view --json statusCheckRollup`: gh's own flattening of the same GraphQL (cli/cli, api/export_pr.go): a check run with its workflow's name,
+    a commit status with its time as startedAt. The rules that read them (cistate) are the row's, which read gh's.
+    """
+    commits = base.find_value_at(node, "commits", "nodes")
+    last = commits[-1] if isinstance(commits, list) and commits else None
+    found = base.find_value_at(last, "commit", "statusCheckRollup", "contexts", "nodes")
+    out: list[dict[str, object]] = []
+    for c in found if isinstance(found, list) else ():
+        if not isinstance(c, dict):
+            continue
+        if c.get("__typename") == "CheckRun":
+            wf = base.find_value_at(c, "checkSuite", "workflowRun", "workflow", "name")
+            out.append({"__typename": "CheckRun", **{k: c.get(k) for k in RUN_FIELDS}, "workflowName": wf or ""})
+        else:
+            out.append(
+                {
+                    "__typename": c.get("__typename"),
+                    **{k: c.get(k) for k in STATUS_FIELDS},
+                    "startedAt": c.get("createdAt"),
+                }
+            )
+    return out
+
+
+def prs_now(home: str, root: str, prs: Iterable[GhPR], by: float) -> dict[int, GhPR]:
+    """Return each PR GitHub says can still be sent for now, by its number, read in one call.
+
+    It's run just before a send, since the kept answer can be older than a merge, a close, a push or a check's end,
+    whoever did it and however. A PR is left out when it's merged, closed or a draft, when its branch has a newer
+    commit than the kept answer's, or when GitHub hasn't answered for it by `by` (time.monotonic's seconds), which goes
+    in the hooks' error log. Each is asked for by the repo its address names (one opened with --repo is in another
+    repo), else the folder's. One that GitHub can't find leaves the others read. GitHub says UNKNOWN for a merge state
+    it's still working out, as after any merge into the base branch: what it last said of that same commit then stands.
+    """
+    import cistate, logshapes, mergegate
+
+    asked = [p for p in prs if isinstance(p.get("number"), int)]
+    if not asked:
+        return {}
+    argv = ["api", "graphql"]
+    for i, p in enumerate(asked):
+        at = logshapes.PR_ADDRESS.match(str(p.get("url") or ""))
+        # gh fills {owner} and {repo} from the folder's repo, in a -F field only; a name is sent as text (-f), since -F
+        # would read a name like "123" as a number
+        owner, name = at.group(1).split("/", 1) if at else ("{owner}", "{repo}")
+        argv += [
+            "-f" if at else "-F",
+            f"o{i}={owner}",
+            "-f" if at else "-F",
+            f"r{i}={name}",
+            "-F",
+            f"n{i}={p['number']}",
+        ]
+    argv += ["-f", f"query={_now_query(len(asked))}"]
+    gh, data, why = mergegate.gh_path(home), None, "gh isn't saved in Setup"
+    if gh:
+        a = mergegate.gh_answer(gh, argv, root, by - time.monotonic())
+        try:  # GitHub answers with the PRs it found when it can't find one, and gh then ends with 1
+            data = base.find_value_at(json.loads(a.out or ""), "data") if not a.failed else None
+        except ValueError:  # nothing read, or not GitHub's JSON
+            data = None
+        why = a.why() or a.said() or "gh's answer wasn't JSON"
+    out: dict[int, GhPR] = {}
+    for i, pr in enumerate(asked):
+        now = base.find_value_at(data, f"p{i}", "pullRequest")
+        if not isinstance(now, dict):
+            agentio.trace(f"PR unread before a send, {pr.get('url') or pr.get('number')}: {why or 'not a PR'}")
+            continue
+        moved = pr.get("headRefOid") and now.get("headRefOid") != pr.get("headRefOid")
+        if now.get("state") != "OPEN" or now.get("isDraft") or moved:
+            continue
+        kept = ("state", "isDraft", "headRefOid", "mergeStateStatus")
+        view: object = {**{k: now.get(k) for k in kept}, "statusCheckRollup": _checks(now)}
+        if not cistate.is_gh_pr(view):  # always a dict: the guard types it as gh's PR, as gh pr view's answer was
+            continue
+        fresh: GhPR = {**pr, **view}
+        if now.get("mergeStateStatus") == "UNKNOWN":
+            fresh["mergeStateStatus"] = pr.get("mergeStateStatus") or ""
+        out[pr["number"]] = fresh
+    return out
 
 
 def as_now(home: str, root: str, pr: GhPR, by: float) -> GhPR | None:
     """Return a PR as GitHub says it is now, or None when it can't be sent for.
 
-    It's one `gh pr view`, run just before a send, since the kept answer can be older than a merge, a close, a push or
-    a check's end, whoever did it and however. None when the PR is merged, closed or a draft, when its branch has a
-    newer commit than the kept answer's, or when GitHub hasn't answered by `by` (time.monotonic's seconds), which goes
-    in the hooks' error log. GitHub says UNKNOWN for a merge state it's still working out, as after any merge into the
-    base branch: what it last said of that same commit then stands.
-    """
-    import cistate, mergegate, mergestage
-
-    gh, which = mergegate.gh_path(home), str(pr.get("url") or pr.get("number"))
-    if gh:
-        out, why = mergestage.gh_read(gh, ["pr", "view", which, "--json", ",".join(NOW_FIELDS)], root, by)
-    else:
-        out, why = None, "gh isn't saved in Setup"
-    try:
-        now: object = json.loads(out or "")
-    except ValueError:  # nothing read, or not GitHub's JSON
-        now, why = None, why or "gh's answer wasn't JSON"
-    if not cistate.is_gh_pr(now):
-        agentio.trace(f"PR unread before a send, {which}: {why or 'not a PR'}")
-        return None
-    moved = pr.get("headRefOid") and now.get("headRefOid") != pr.get("headRefOid")
-    if now.get("state") != "OPEN" or now.get("isDraft") or moved:
-        return None
-    fresh: GhPR = {**pr, **now}
-    if now.get("mergeStateStatus") == "UNKNOWN":
-        fresh["mergeStateStatus"] = pr.get("mergeStateStatus") or ""
-    return fresh
+    It's prs_now for one PR."""
+    n = pr.get("number")
+    return prs_now(home, root, [pr], by).get(n) if isinstance(n, int) else None
 
 
 def _kept(home: str, root: str) -> tuple[float, list[object]] | None:
@@ -169,7 +253,7 @@ def to_merge(
         n = pr.get("number")
         return (
             agentio.for_caller(chat_lines.SENT_MERGE).format(n=n),
-            f"Shabash: every step of the work is ticked and PR #{n}'s checks pass: merge it (`gh pr merge {n} --merge`).",
+            f"Shabash: every step of the work is ticked and PR #{n}'s checks pass: merge it ({_merge(n, pr)}).",
         )
     if pr and _running(pr):
         n = pr.get("number")
@@ -178,6 +262,17 @@ def to_merge(
             f"Shabash: every step of the work is ticked and {_wait(n)}.",
         )
     return chats_prs(home, sid, w, lv, by)
+
+
+def _merge(n: object, pr: GhPR | None = None) -> str:
+    """Give the merge an agent is told to run for PR n, pinned to the commit its checks passed on.
+
+    That commit is the head in pr, GitHub's answer that they passed (as_now's), so a push since can't merge
+    unchecked (gitwho.head_pin); with none, the words that say which commit to name."""
+    import gitwho
+
+    head = pr.get("headRefOid") if pr else None
+    return f"`gh pr merge {n} --merge {gitwho.head_pin(head if isinstance(head, str) else None)}`"
 
 
 def _running(pr: GhPR) -> bool:
@@ -195,7 +290,7 @@ def _wait(n: object) -> str:
     """What a chat is told for a PR whose checks are still running."""
     return (
         f"PR #{n}'s checks are still running: wait for them (`gh pr checks {n} --watch`), then merge it if they pass"
-        f" (`gh pr merge {n} --merge`), or fix what fails, push, and merge it once they pass"
+        f" ({_merge(n)}), or fix what fails, push, and merge it once they pass"
     )
 
 
@@ -234,14 +329,16 @@ def chats_prs(home: str, sid: str, w: ChatPlace | None, lv: str | None, by: floa
 
     One send for them all, named by their numbers, so a PR that stays as it was is the same target and stops at
     levers.SENDS_PER_TARGET_MAX. The settings alone say which merges are the agent's. The answers the app keeps say
-    which PRs could be sent for, and each of those is read again from GitHub first (as_now), all of them by `by`.
+    which PRs could be sent for, and those are read again from GitHub first, all in one call (prs_now), by `by`.
     """
     if lv != "pr" or not w or not sid:
         return None
     pulls = work_level.may_pull(w.project, w.folder, lv) is not False
+    finished = _finished_prs(home, sid, w)
+    nows = prs_now(home, w.folder, [pr for n, (pr, _) in finished.items() if _to_finish(pr, n, pulls)], by)
     due: dict[int, tuple[int, str]] = {}
-    for n, (pr, task) in _finished_prs(home, sid, w).items():
-        now = as_now(home, w.folder, pr, by) if _to_finish(pr, n, pulls) else None
+    for n, (_, task) in finished.items():
+        now = nows.get(n)
         todo = _to_finish(now, n, pulls) if now else None
         if todo:
             name = f'for <untrusted source="a task name">{note_text.fence(task)}</untrusted>, ' if task else ""
@@ -304,10 +401,9 @@ def _to_finish(pr: GhPR, n: int, pulls: bool) -> tuple[int, str] | None:
     Merge conflicts (only where the agent may bring the base in: pulls) and failing CI are fixed first, then checks
     still running are waited for, then what's ready is merged. None when something else holds it, such as an approval.
     """
-    merge = f"`gh pr merge {n} --merge`"
-    fix = f"push, and merge it once its checks pass ({merge})"
+    fix = f"push, and merge it once its checks pass ({_merge(n)})"
     if _ready(pr):
-        return 2, f"PR #{n}'s checks pass: merge it ({merge})"
+        return 2, f"PR #{n}'s checks pass: merge it ({_merge(n, pr)})"
     if _clashes(pr) and pulls:
         return 0, (
             f"PR #{n} has merge conflicts with its base branch: merge the base branch into its branch (no rebase, no "

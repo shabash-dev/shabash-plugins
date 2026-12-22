@@ -24,7 +24,7 @@ Imports only what the hooks carry, so they carry a copy of this too (plugin/hook
 
 from __future__ import annotations
 
-import base, checklist_text, kinds, listindex, listread, listwrite, standards, threaddocs, threadid, threadlog, threadrecord, threadview
+import base, checklist_text, kinds, listindex, listread, listwrite, standards, threaddocs, threadid, logshapes, threadlog, threadrecord, threadview
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
@@ -116,7 +116,7 @@ def _list_tests(record: records_task.Record) -> list[str]:
     return ["", checklist_text.TESTING, *tests] if tests else []
 
 
-def _moved_doc(record: records_task.Record) -> threadlog.MovedDoc:
+def _moved_doc(record: records_task.Record) -> logshapes.MovedDoc:
     return record["doc"] or {}
 
 
@@ -156,7 +156,7 @@ def _test(c: records_task.Check, record: records_task.Record, under: bool = Fals
     return f"{TEST[c['whose']]}: {asked}"
 
 
-def _spec(record: records_task.Record, plan: threadlog.Event) -> str:
+def _spec(record: records_task.Record, plan: logshapes.Event) -> str:
     out: list[str] = []
     for ask in record["asks"]:
         said = plan.get("asks", {}).get(ask["id"], {})
@@ -168,7 +168,7 @@ def _spec(record: records_task.Record, plan: threadlog.Event) -> str:
     return "\n".join([*out, checklist_text.TESTING, *(_test(c, record) for c in record["checks"])]) + "\n"
 
 
-def _plan(record: records_task.Record, plan: threadlog.Event) -> str:
+def _plan(record: records_task.Record, plan: logshapes.Event) -> str:
     """Return the plan's text, the thread's design doc.
 
     The plan's text, the thread's design doc: the standards read, then a fix's `## Cause`, or a change's
@@ -212,12 +212,12 @@ def _plan(record: records_task.Record, plan: threadlog.Event) -> str:
     return "\n".join([*read, "## Design", *design, "", "## Review Focus", *focus, *_steps(record, plan)]) + "\n"
 
 
-# each step's lines under Steps, by its field in the plan (threadlog.STEP_CODE): never a box, nor a `Test:` line a
+# each step's lines under Steps, by its field in the plan (logshapes.STEP_CODE): never a box, nor a `Test:` line a
 # reader would take for a check (checklist_text.TEST_LINE needs `Test` then a colon, a space or a bracket)
-STEP_LINES = dict(zip(threadlog.STEP_CODE, ("Files", "Names", "Tests")))
+STEP_LINES = dict(zip(logshapes.STEP_CODE, ("Files", "Names", "Tests")))
 
 
-def _steps(record: records_task.Record, plan: threadlog.Event) -> list[str]:
+def _steps(record: records_task.Record, plan: logshapes.Event) -> list[str]:
     """Return the plan's Steps part: what each step changes and its tests, after a blank line.
 
     Each step it names is its spec id and words (`S1. Export offers CSV`), then a labelled line for each of its
@@ -256,7 +256,7 @@ def render_files(record: records_task.Record) -> tuple[str, Optional[str], Optio
     return _list(record), _spec(record, plan) if threadview.old_spec(record) else "", planned
 
 
-def _doc_text(doc: threadlog.MovedDoc, plan: bool) -> Optional[str]:
+def _doc_text(doc: logshapes.MovedDoc, plan: bool) -> Optional[str]:
     """Return a moved thread's spec or plan from its old doc, while no plan is saved since.
 
     A moved thread's spec (plan False) or plan, while no plan is saved since, from its `moved` line's doc: its
@@ -295,7 +295,7 @@ def write_files(home: str, tid: str, company: str | None = None) -> list[str]:
     """
     try:
         events = threadlog.read_events(home, tid)
-        if not threadlog.is_typed(events):
+        if not logshapes.is_typed(events):
             return []
         # a typed thread with no list (its first save, or one whose list couldn't be made then): made here, the one
         # place that makes one, from the log, under its project's key, else the folder its ID names
@@ -351,7 +351,7 @@ def thread_of(home: str, p: str) -> str | None:
             _UNREAD.add(tid)
             base.log_failure(f"threadfiles.thread_of {tid}: its log can't be read")
         return None
-    return tid if threadlog.is_typed(log) else None
+    return tid if logshapes.is_typed(log) else None
 
 
 def is_recorded_list(home: str, p: object) -> bool:
@@ -380,9 +380,9 @@ def save_head_change(
         if not tid:
             return False
 
-        def made(log: int) -> threadlog.Event | None:
+        def made(log: int) -> logshapes.Event | None:
             now = threadrecord.fold_events(threadlog.read_open_events(log))
-            e: threadlog.Event = {"by": threadlog.SHABASH, "kind": "sized"}
+            e: logshapes.Event = {"by": logshapes.SHABASH, "kind": "sized"}
             more = [r for r in repos if r not in now["repos"]]
             if more:
                 e["repos"] = [*now["repos"], *more]

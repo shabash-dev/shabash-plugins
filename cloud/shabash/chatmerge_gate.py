@@ -21,7 +21,7 @@ It imports only the standard library and modules the hooks carry too, so the hoo
 
 from __future__ import annotations
 
-import json, os, subprocess, threading, time
+import json, os, subprocess, threading, time, urllib.parse
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -132,9 +132,9 @@ def open_threads(rec: ChatBranch, home: str) -> list[str]:
 
     held says why.
     """
-    threads = rec.get("threads") or []
+    threads, resolve = rec.get("threads") or [], threadid.load_resolver()
     away = parked_of(home, threads)
-    return [t for t in threads if not is_thread_closed(home, t) and (threadid.resolve_any_id(t) or t) not in away]
+    return [t for t in threads if not is_thread_closed(home, t) and (resolve(t) or t) not in away]
 
 
 def threads_left(threads: list[str]) -> list[str]:
@@ -227,7 +227,8 @@ def held(
     # (mergegate.GH_SECONDS), which a third round in a row of about a second each would pass. The answer is used
     # only for the threads the merged PRs don't account for.
     branches = listindex.threads_of_branches(company)
-    owners = {b: threadid.resolve_any_id(o) for b, o in branches.items()}  # each branch's thread, resolved once
+    resolve = threadid.load_resolver()
+    owners = {b: resolve(o) for b, o in branches.items()}  # each branch's thread, resolved once
     mine = {t: [b for b, o in owners.items() if o == t] for t in threads}
     pool = ThreadPoolExecutor(1)  # its result() raises what the read raised; shutdown waits for it on every return
     tips_read = pool.submit(_landed, run, head, default, [b for t in threads for b in mine[t]])
@@ -265,7 +266,8 @@ def _read_prs(run: Run, head: str, default: str, company: str, home: str) -> Prs
             "merged": ["pr", "list", "--base", head, "--state", "merged", "--limit", "200", "--json", "number,body"],
             "behind": [
                 "api",
-                f"repos/{{owner}}/{{repo}}/compare/{head}...{default}",
+                # quoted: git allows # and % in a branch name, which a URL path would cut or decode
+                f"repos/{{owner}}/{{repo}}/compare/{urllib.parse.quote(head)}...{urllib.parse.quote(default)}",
                 "--jq",
                 '.merge_base_commit.sha as $b | "\\(.ahead_by) \\([.commits[] | select(.parents[0].sha == $b)][0].commit.committer.date // "")"',
             ],
@@ -427,10 +429,11 @@ def _on_default(
     it). False with no commit stamped, or a git that can't say: the hold stands as it would without this.
     """
     replaced = {m["copy_of"] for m in marks if isinstance(m.get("copy_of"), str)}  # a rebase's copy stands in for it
+    resolve = threadid.load_resolver()
     heads = [
         str(m["sha"])
         for m in marks
-        if threadid.resolve_any_id(m.get("id")) == tid
+        if resolve(m.get("id")) == tid
         and m.get("sha")
         and m.get("sha") not in replaced
         and m.get("repo") in (None, company)
@@ -476,10 +479,11 @@ def parked_of(home: str, tids: list[str]) -> set[str]:
     Asked one thread at a time, a chat of many threads resolves IDs (each a look at a file) in proportion to threads
     times marks, past the merge hook's deadline.
     """
-    want = {threadid.resolve_any_id(t) or t for t in tids}
+    resolve = threadid.load_resolver()  # the map read once for every ID here, not once an ID
+    want = {resolve(t) or t for t in tids}
     # each chat's wanted threads it took up or filed: only those of its marks count, as parked reads them
     named_by = {
-        sid: want & {threadid.resolve_any_id(x) for x in (c.get("threads") or []) + (c.get("filed") or [])}
+        sid: want & {resolve(x) for x in (c.get("threads") or []) + (c.get("filed") or [])}
         for sid, c in threadstore.read_store(home)["sessions"].items()
     }
     last: dict[str, tuple[int, bool]] = {}  # each thread's latest mark naming it: (when, whether it parked)
@@ -491,7 +495,7 @@ def parked_of(home: str, tids: list[str]) -> set[str]:
         except OSError:  # that chat's marks gone: it says nothing
             continue
         for m in json_records(lines):  # a line cut off mid-write holds no mark; the whole ones do
-            t, named = m.get("t"), threadid.resolve_any_id(m.get("id"))
+            t, named = m.get("t"), resolve(m.get("id"))
             if named in its and isinstance(t, int):
                 if named not in last or t >= last[named][0]:
                     last[named] = (t, bool(m.get("parked")))
@@ -581,9 +585,9 @@ def _newest_commits(stamps: list[dict[str, object]]) -> dict[str, float]:
         if m.get("id") or m.get("unfiled"):
             whose[sha] = None if m.get("unfiled") else m.get("id")
     out: dict[str, float] = {}
-    moved = threadid.old_to_new()  # read once for every stamp, not once a stamp (a stat each: 5,100 a prompt)
+    resolve = threadid.load_resolver()  # read once for every stamp, not once a stamp (a stat each: 5,100 a prompt)
     for sha, named in whose.items():
-        tid = moved.get(named, named) if isinstance(named, str) else None  # threadid.resolve_any_id
+        tid = resolve(named)
         if tid and sha in made and sha not in copies:
             out[tid] = max(out.get(tid, 0), made[sha])
     return out

@@ -91,7 +91,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*merge_pull_request|mcp__t3-code__pull_request_(create|update|merge)",
+        "matcher": "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|mcp__.*merge_pull_request|mcp__t3-code__pull_request_(create|update|merge)",
         "hooks": [
           {
             "type": "command",

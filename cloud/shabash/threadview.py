@@ -21,7 +21,7 @@ mac/build.sh).
 
 from __future__ import annotations
 
-import agents, base, kinds, threadlog, threadrecord, recordlines
+import agents, base, kinds, logshapes, threadrecord, recordlines
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ def spec_id(ask: str) -> str:
 
     An ask's spec id: R3 is S3, so a step, its spec part and its plan part are matched by one number.
     """
-    return f"S{threadlog.parse_number(ask, 'R')}"
+    return f"S{logshapes.parse_number(ask, 'R')}"
 
 
 def add_spec_id(text: str, ask: Optional[str]) -> str:
@@ -62,7 +62,7 @@ def describe_runner(who: Optional[str]) -> str:
     return agents.name_agent(agents.find_agent({"agent": name})) if kind == "agent" else kind
 
 
-def build_step(ask: records_task.Ask, plan: threadlog.Event) -> ListStep:
+def build_step(ask: records_task.Ask, plan: logshapes.Event) -> ListStep:
     """Return an ask as its list step.
 
     An ask as its list step: its words with its spec id, ticked when it's done or closed, its kind, and once it's
@@ -321,7 +321,7 @@ def steps_with_commits(record: records_task.Record, items: list[ListStep]) -> li
 def step_plan(record: records_task.Record, rid: str) -> Optional[StepPlan]:
     """Return an ask's own plan as its step opens to it on the Work tab, or None when there is none.
 
-    Its part of the thread's latest `plan` line, by the ask's ID (threadlog.STEP_PLAN): the product parts it changes,
+    Its part of the thread's latest `plan` line, by the ask's ID (logshapes.STEP_PLAN): the product parts it changes,
     how, and the way picked over the one turned down; for a fix, the plan's cause too, the one cause its asks share.
     Only what the plan gave: a plan saved before these were asked gives none, and its step opens to nothing."""
     plan = record["plan"] or {}

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import hashlib, json, os, re, stat, subprocess
 
-import base, commit_asks, flags, own, programpaths, programruns, reads, threadfiles, threadlog, threadrecord
+import base, commit_asks, flags, own, programpaths, programruns, reads, threadfiles, logshapes, threadlog, threadrecord
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     import records_task
     from commit_asks import Changed
 
-    Inputs = Tuple[bool, Optional[list[threadlog.Seen]], list[str]]  # read_check_inputs' answer
+    Inputs = Tuple[bool, Optional[list[logshapes.Seen]], list[str]]  # read_check_inputs' answer
 
 # the marker: after the command as a comment, so an allow rule the person has for the command still matches (Claude
 # Code refuses the assignment form without asking: tools/hook_probe.py, docs/SETTINGS.md §4.9); the assignment is read too
@@ -85,7 +85,7 @@ def name_id(name: str) -> str:
     return hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
-def look_up_files(top: str, names: list[str]) -> list[threadlog.Seen] | None:
+def look_up_files(top: str, names: list[str]) -> list[logshapes.Seen] | None:
     """Record each file's ID, size and last change as it is now, opening none of them.
 
     names are paths from the repo's top, each looked up by name (a link's own, never what it points to). Each gives
@@ -99,7 +99,7 @@ def look_up_files(top: str, names: list[str]) -> list[threadlog.Seen] | None:
     """
 
     place = reads.at(top, "check-run")
-    out: list[threadlog.Seen] = []
+    out: list[logshapes.Seen] = []
     try:
         for f in names:  # each once, as git lists it
             try:
@@ -148,7 +148,7 @@ def read_check_inputs(folder: str) -> Inputs | None:
     return True, files, [name_id(f) for f, tracked in changed if not tracked]
 
 
-def find_tested_files(folder: str, was: list[threadlog.Seen], new: list[str]) -> list[threadlog.Seen] | None:
+def find_tested_files(folder: str, was: list[logshapes.Seen], new: list[str]) -> list[logshapes.Seen] | None:
     """List the uncommitted files a check read, leaving out the new ones it wrote itself.
 
     was is the files read_check_inputs kept just before the step, and new the IDs of those git didn't track. Now the
@@ -218,7 +218,7 @@ def start_path(home: str, sid: str, step: object) -> str | None:
     """Return the file a step's start is kept in, or None for a session with no usable ID.
 
     It's named by the chat and the agent's own ID for the step, each only as a file's name can be: a marked check's
-    here, its commit count beside it (reflog_commits).
+    here, its newest reflog entry beside it (reflog_commits).
     """
     name = "".join(c for c in str(step or "") if c.isalnum() or c in "-_")[:80] or "step"
     return os.path.join(home, STARTS, sid, name) if sid and os.path.basename(sid) == sid and sid[:1] != "." else None
@@ -276,7 +276,7 @@ def find_marked_check(command: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _agents(events: list[threadlog.Event], check: str) -> bool:
+def _agents(events: list[logshapes.Event], check: str) -> bool:
     """Whether the thread these lines make is typed and its plan names this check as the agent's to run."""
     record = threadrecord.fold_events(events)
     return record["typed"] and any(c["id"] == check and c["whose"] == "agent" for c in record["checks"])
@@ -295,7 +295,7 @@ def commits_of(home: str, tid: str, check: str) -> int | None:
     return sum(e["kind"] == "commit" for e in events) if _agents(events, check) else None
 
 
-def _told(events: list[threadlog.Event], check: str) -> bool:
+def _told(events: list[logshapes.Event], check: str) -> bool:
     """Whether the agent was already told that a check passed with uncommitted changes.
 
     It was when the log has such a result of the check since the thread's last commit.
@@ -346,14 +346,14 @@ def record_result(
         files = find_tested_files(folder, files, new) if passed and dirty and files is not None else None
         said: list[str] = []
 
-        def make(log: int) -> threadlog.Event | None:
+        def make(log: int) -> logshapes.Event | None:
             events = threadlog.read_open_events(log)  # the log as it is while it's this writer's alone
             if not _agents(events, check):
                 return None
             if passed and dirty and not _told(events, check):
                 said.append(DIRTY.format(check=check))
-            line: threadlog.Event = {
-                "by": threadlog.name_agent(agent),
+            line: logshapes.Event = {
+                "by": logshapes.name_agent(agent),
                 "kind": "result",
                 "check": check,
                 "passed": passed,
@@ -424,11 +424,11 @@ def carry_passes(home: str, tid: str | None, sha: str, changed: Changed | None) 
                 left.append((c["id"], c["n"]))
                 continue
 
-            def make(log: int, c: records_task.Check = c) -> threadlog.Event | None:
+            def make(log: int, c: records_task.Check = c) -> logshapes.Event | None:
                 now = {x["id"]: x["n"] for x in threadrecord.fold_events(threadlog.read_open_events(log))["checks"]}
                 if c["n"] is None or now.get(c["id"]) != c["n"]:
                     return None  # a result came since: it's the last
-                line: threadlog.Event = {"by": threadlog.SHABASH, "kind": "result", "check": c["id"], "passed": True}
+                line: logshapes.Event = {"by": logshapes.SHABASH, "kind": "result", "check": c["id"], "passed": True}
                 return {**line, "sha": sha, "dirty": False, "carried_from": c["n"]}
 
             threadlog.append_made(home, tid, make)

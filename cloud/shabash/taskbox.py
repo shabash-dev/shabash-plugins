@@ -12,13 +12,16 @@ and levers, and checklist_text where it's asked, which the hooks carry too.
 
 from __future__ import annotations
 
-import datetime, re
+import re  # datetime loads in day_of, the one place that uses it: ~3 ms on every hook step otherwise
 import kinds, levers
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
+    from typing import TypeVar
+
+    _M = TypeVar("_M", bound="Mapping[str, object]")  # a mark as its reader keeps it (current_mark)
 
 if TYPE_CHECKING:  # the record files are the engine's: an installed hooks folder has no copy, so it's never loaded here
     from records_carried import ListStep
@@ -55,6 +58,8 @@ def day_of(t: object) -> str:
 
     It's YYYY-MM-DD, from "YYYY-MM-DD" or "after YYYY-MM-DD"; "" when there's none.
     """
+
+    import datetime  # lazy: start-up
 
     m = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", str(t or ""))
     try:
@@ -132,6 +137,16 @@ def _lines(text: object) -> Iterator[tuple[str, re.Match[str] | None, bool]]:
         indented = line[:1] in (" ", "\t")
         under = bool(item) or (under and (indented or not line.strip()))
         yield line, item, under and indented and not item
+
+
+def current_mark(marks: Sequence[_M]) -> _M | None:
+    """Return the mark that names the task a session is on now, or None before it names one.
+
+    It's the last mark that isn't work filed for later (an "asked" mark): the chat goes back to its task after filing
+    one. The one rule for a local session (chat_marks.last_mark, current_task) and a cloud one
+    (cloudinbox._thread_list), so the hook and the cloud inbox never put a session on two tasks.
+    """
+    return next((m for m in reversed(marks) if not m.get("asked")), None)
 
 
 def name_line(text: object) -> str:

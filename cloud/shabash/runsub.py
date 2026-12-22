@@ -33,6 +33,35 @@ class Matcher(Protocol):
     def sub(self, repl: Callable[["re.Match[str]"], str], string: str) -> str: ...
 
 
+class Starts:
+    """A pattern searched only where a short pattern says one of its matches can begin.
+
+    A pattern that opens with a lookbehind or \\b gives Python's re no text to skip ahead to, so search runs the
+    whole pattern at every character: 2 MB of transcript took each of redact's key patterns 80 ms, the scrub 2 s. The
+    short pattern (the key's prefix, such as sk-ant-) has one, and re skips to it in C. Every match begins where the
+    short one matches, so trying the pattern there, from the left, finds the same leftmost match search finds. The
+    short pattern is a fixed handful of characters, so each place costs it a few steps, and the text is read once.
+    """
+
+    def __init__(self, rx: "re.Pattern[str]", where: "re.Pattern[str]") -> None:
+        self.rx, self.where = rx, where
+
+    def match(self, string: str, pos: int = 0) -> "Optional[re.Match[str]]":
+        return self.rx.match(string, pos)
+
+    def search(self, string: str, pos: int = 0) -> "Optional[re.Match[str]]":
+        w = self.where.search(string, pos)
+        while w is not None:
+            m = self.rx.match(string, w.start())
+            if m is not None:
+                return m
+            w = self.where.search(string, w.start() + 1)
+        return None
+
+    def sub(self, repl: Callable[["re.Match[str]"], str], string: str) -> str:
+        return self.rx.sub(repl, string)
+
+
 # a run that can hold a match only when what follows it matches: (the run, what must follow it), or None
 Gate = Optional[Tuple["re.Pattern[str]", "re.Pattern[str]"]]
 # (the pattern, the run its matches start in or None, where in a run one can start, the gate, the replacement)

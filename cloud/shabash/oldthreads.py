@@ -32,7 +32,7 @@ import datetime, json, os, re
 
 import agents, base, belowfiles, checklist_text, commit_asks, endsteps, kinds, listchecks, listindex
 import listread, own, prmarks, threaddocs, threadfiles, threadid
-import threadlog, threadrecord, keptsteps
+import logshapes, threadlog, threadrecord, keptsteps
 
 TYPE_CHECKING = False  # true only for a type checker: these imports are for hints
 if TYPE_CHECKING:
@@ -82,7 +82,7 @@ def moved_line(path: str, today: Optional[datetime.date], by_thread: Marks) -> l
         return []
     events = threadlog.read_events(listindex.DATA, tid)
     mine = by_thread.get(tid, [])
-    if threadlog.is_typed(events) or (mine and all(m.get("cloud") for m in mine)):
+    if logshapes.is_typed(events) or (mine and all(m.get("cloud") for m in mine)):
         return []
     c = _with_dropped(c)
     out: list[Line] = [*_named(c, events, mine), *_sized(c, events), _moved(c, today or datetime.date.today())]
@@ -106,7 +106,7 @@ def thread_of_list(path: str) -> str | None:
     return tid if threadid.is_minted(tid) else None
 
 
-def _named(c: ListFile, events: list[threadlog.Event], mine: list[dict[str, object]]) -> list[Line]:
+def _named(c: ListFile, events: list[logshapes.Event], mine: list[dict[str, object]]) -> list[Line]:
     """Make the log line that gives an old task the name its row shows today.
 
     It's the thread's `named` line: the list's `# ` line (else its last mark's name) and its `Short:`
@@ -123,7 +123,7 @@ def _named(c: ListFile, events: list[threadlog.Event], mine: list[dict[str, obje
     if said and (said[-1].get("title"), said[-1].get("short")) == (title, short):
         return []
     line: dict[str, object] = {
-        "by": threadlog.SHABASH,
+        "by": logshapes.SHABASH,
         "kind": "named",
         "title": title if isinstance(title, str) else None,
         "short": short,
@@ -134,7 +134,7 @@ def _named(c: ListFile, events: list[threadlog.Event], mine: list[dict[str, obje
     return [{k: v for k, v in line.items() if v is not None}]
 
 
-def _sized(c: ListFile, events: list[threadlog.Event]) -> list[Line]:
+def _sized(c: ListFile, events: list[logshapes.Event]) -> list[Line]:
     """Make the log line that keeps what the checklist's header lines say, when the log has none.
 
     It's a `sized` line from Owner, Repos, Carries on, Company, Files: ignored by git, Route and Scope, as
@@ -153,7 +153,7 @@ def _sized(c: ListFile, events: list[threadlog.Event]) -> list[Line]:
         "scope": c.get("scope"),
     }
     kept = {k: v for k, v in said.items() if v is not None}
-    return [{"by": threadlog.SHABASH, "kind": "sized", **kept}] if kept else []
+    return [{"by": logshapes.SHABASH, "kind": "sized", **kept}] if kept else []
 
 
 def _moved(c: ListFile, today: datetime.date) -> Line:
@@ -174,7 +174,7 @@ def _moved(c: ListFile, today: datetime.date) -> Line:
     in_parts = [x["id"] for x, t in checks if t.get("part")]
     doc.update({k: v for k, v in (("plan_due", plan_due), ("in_parts", in_parts)) if v})
     line: dict[str, object] = {
-        "by": threadlog.SHABASH,
+        "by": logshapes.SHABASH,
         "kind": "moved",
         "list": os.path.relpath(p, listindex.ROOT),
         "asks": asks,
@@ -191,9 +191,9 @@ def _moved(c: ListFile, today: datetime.date) -> Line:
         "plan_open": [{"part": part, "text": t} for part, t in threaddocs.open_parts(spec, plan) or []],
         # with a tried check's box taken off and not agreed: no ask and no question, so nothing to put back as; the
         # rewrite keeps it in the notes (_write), never holding the thread
-        "other_lines": other + [t for t in c["dropped"] if threadlog.is_tried_step(t)],
+        "other_lines": other + [t for t in c["dropped"] if logshapes.is_tried_step(t)],
         # the `You:` steps taken off and not agreed, words whole: they can be no ask
-        "dropped_lines": [t for t in c["dropped"] if threadlog.is_persons_step(t)],
+        "dropped_lines": [t for t in c["dropped"] if logshapes.is_persons_step(t)],
     }
     return {k: v for k, v in line.items() if v}
 
@@ -216,13 +216,13 @@ def _highest(c: ListFile, spec: Optional[DocRead], plan: Optional[PlanRead]) -> 
     parts = (spec["parts"] if spec else []) + (plan["parts"] if plan else [])
     ids = [x["id"] for x in parts] + [s for x in parts for s in x.get("serves", [])]
     said = [_sid(i["text"]) for i in c["items"]] + [_sid(t) for t in c["dropped"]]
-    said += [threadlog.parse_number(i, "S") for i in ids]
+    said += [logshapes.parse_number(i, "S") for i in ids]
     return max([n for n in said if n is not None], default=0)
 
 
 def _steps(
     c: ListFile, highest: int, today: datetime.date
-) -> tuple[list[threadlog.MovedAsk], list[threadlog.MovedQuestion], dict[str, str], list[str]]:
+) -> tuple[list[logshapes.MovedAsk], list[logshapes.MovedQuestion], dict[str, str], list[str]]:
     """Turn a checklist's steps into the asks and questions its log will hold.
 
     It gives (the asks, the `You:` steps as questions, {S-id: the ask it settles}, the IDs of the list's
@@ -241,13 +241,13 @@ def _steps(
     own = endsteps.find_ending_steps(c)
     steps: list[tuple[str, Optional[ListStep], bool]] = [(i["text"], i, j in own) for j, i in enumerate(c["items"])]
     steps += [(t, None, False) for t in c["dropped"]]
-    asks: list[threadlog.MovedAsk] = []
-    questions: list[threadlog.MovedQuestion] = []
+    asks: list[logshapes.MovedAsk] = []
+    questions: list[logshapes.MovedQuestion] = []
     rids: dict[str, str] = {}
     order: list[str] = []
     for t, item, ending in steps:
-        if threadlog.is_persons_step(t) or threadlog.is_tried_step(t):
-            if item is not None and threadlog.is_persons_step(t):
+        if logshapes.is_persons_step(t) or logshapes.is_tried_step(t):
+            if item is not None and logshapes.is_persons_step(t):
                 questions.append({"id": f"Q{len(questions) + 1}", "text": t, "done": item["done"]})
                 order.append(questions[-1]["id"])
             continue  # one taken off: in dropped_lines
@@ -262,7 +262,7 @@ def _steps(
     return asks, questions, rids, order
 
 
-def _ask(rid: str, t: str, item: Optional[ListStep], ending: bool, today: datetime.date) -> threadlog.MovedAsk:
+def _ask(rid: str, t: str, item: Optional[ListStep], ending: bool, today: datetime.date) -> logshapes.MovedAsk:
     """Turn one step into its ask: its words without its spec ID, its tick and the lines under it.
 
     item is None for one taken off.
@@ -272,7 +272,7 @@ def _ask(rid: str, t: str, item: Optional[ListStep], ending: bool, today: dateti
     standards.is_end) are the work to them, so they stay the work: marked own, a thread untouched for
     weeks read as waiting on the person or finished.
     """
-    ask: threadlog.MovedAsk = {"id": rid, "text": threaddocs.step_said(t) or t, "done": bool(item and item["done"])}
+    ask: logshapes.MovedAsk = {"id": rid, "text": threaddocs.step_said(t) or t, "done": bool(item and item["done"])}
     if item is None:
         ask["dropped"] = True
     if ending:
@@ -295,20 +295,20 @@ def _ask(rid: str, t: str, item: Optional[ListStep], ending: bool, today: dateti
 
 def _checks(
     p: str, text: str, rids: dict[str, str], plan: Optional[PlanRead]
-) -> list[tuple[threadlog.MovedCheck, TestLine]]:
+) -> list[tuple[logshapes.MovedCheck, TestLine]]:
     """List the checklist's checks, then its doc's that aren't on it, each with the line it was read from.
 
     They're the list's `Test:` lines and threaddocs.and_doc_tests', each tied to an ask only through the
     part it's under: a spec part whose S-id an ask has, or a plan part serving exactly one such S-id.
     """
     serves = {x["id"]: x.get("serves", []) for x in (plan["parts"] if plan else [])}
-    by = {agents.name_agent(a): threadlog.name_agent(a) for a in kinds.AGENTS}
-    by[threadlog.YOU] = threadlog.YOU
-    out: list[tuple[threadlog.MovedCheck, TestLine]] = []
+    by = {agents.name_agent(a): logshapes.name_agent(a) for a in kinds.AGENTS}
+    by[logshapes.YOU] = logshapes.YOU
+    out: list[tuple[logshapes.MovedCheck, TestLine]] = []
     for k, t in enumerate(threaddocs.and_doc_tests(p, listchecks.tests_in(text, steps=True)), 1):
-        check: threadlog.MovedCheck = {"id": f"C{k}", "text": t["text"], "whose": WHOSE[t["kind"]]}
+        check: logshapes.MovedCheck = {"id": f"C{k}", "text": t["text"], "whose": WHOSE[t["kind"]]}
         part = t.get("part", "")
-        spec = [part] if threadlog.parse_number(part, "S") is not None else serves.get(part, [])
+        spec = [part] if logshapes.parse_number(part, "S") is not None else serves.get(part, [])
         if len(spec) == 1 and spec[0] in rids:
             check["ask"] = rids[spec[0]]
         _tried(check, t, by)
@@ -316,7 +316,7 @@ def _checks(
     return out
 
 
-def _tried(check: threadlog.MovedCheck, t: TestLine, by: Mapping[str, str]) -> None:
+def _tried(check: logshapes.MovedCheck, t: TestLine, by: Mapping[str, str]) -> None:
     """Copy onto a check how it went when it was tried.
 
     That's its result, what went wrong, who tried it (by: the name a tried line gives them, to theirs) and
@@ -365,7 +365,7 @@ def _part(x: DocPart) -> dict[str, object]:
     return out
 
 
-def _lines(c: ListFile) -> tuple[list[threadlog.MovedLine], list[str], list[threadlog.MovedStart], list[str]]:
+def _lines(c: ListFile) -> tuple[list[logshapes.MovedLine], list[str], list[logshapes.MovedStart], list[str]]:
     """Sort out the checklist's lines that aren't its main steps: review, follow-up, started and unknown.
 
     It gives (In review's steps, Follow-up's lines not ticked in order, those started as their own task by
@@ -398,12 +398,12 @@ def _lines(c: ListFile) -> tuple[list[threadlog.MovedLine], list[str], list[thre
     other += [
         x for x in lines[at_review + 1 : at_follow] if x.strip() and not checklist_text.ITEM.match(x) and not _known(x)
     ]
-    review_steps: list[threadlog.MovedLine] = [{"text": x["text"], "done": x["done"]} for x in c.get("review", [])]
+    review_steps: list[logshapes.MovedLine] = [{"text": x["text"], "done": x["done"]} for x in c.get("review", [])]
     follow_up, started, rest = _follow(lines[at_follow + 1 :])
     return review_steps, _in_order(follow_up, started, c["follow_up"]), started, other + rest
 
 
-def _in_order(follow: list[str], started: list[threadlog.MovedStart], said: list[str]) -> list[str]:
+def _in_order(follow: list[str], started: list[logshapes.MovedStart], said: list[str]) -> list[str]:
     """Put the follow-up lines in the order today's reader gives them.
 
     That's the order of said (checklist_text.parse_checklist's, which reads an In review step written
@@ -455,7 +455,7 @@ def _under(line: str) -> bool:
     return len(probe) > 2
 
 
-def _follow(lines: list[str]) -> tuple[list[str], list[threadlog.MovedStart], list[str]]:
+def _follow(lines: list[str]) -> tuple[list[str], list[logshapes.MovedStart], list[str]]:
     """Sort the follow-up section into its open lines, the ones started as tasks, and the rest.
 
     It gives (Follow-up's lines not ticked, in order: those checklist_text.parse_checklist lists, and
@@ -463,7 +463,7 @@ def _follow(lines: list[str]) -> tuple[list[str], list[threadlog.MovedStart], li
     lines).
     """
     follow: list[str] = []
-    started: list[threadlog.MovedStart] = []
+    started: list[logshapes.MovedStart] = []
     other: list[str] = []
     for line in lines:
         item, said = checklist_text.ITEM.match(line), checklist_text.follow_text(line)
@@ -479,7 +479,7 @@ def _follow(lines: list[str]) -> tuple[list[str], list[threadlog.MovedStart], li
     return follow, started, other
 
 
-def _prs(c: ListFile, tid: str, events: list[threadlog.Event]) -> list[Line]:
+def _prs(c: ListFile, tid: str, events: list[logshapes.Event]) -> list[Line]:
     """Make a log line for each of the task's PRs that its log doesn't have yet.
 
     There's a `pr` line for each PR stamped for the thread whose number has no line in its log, as its
@@ -491,7 +491,7 @@ def _prs(c: ListFile, tid: str, events: list[threadlog.Event]) -> list[Line]:
         if m.get("number") not in have:
             said = {k: m.get(k) for k in ("at", "url", "how", "sid", "branch", "repo")}
             kept = {k: v for k, v in said.items() if isinstance(v, str) and v}
-            out.append({"by": threadlog.SHABASH, "kind": "pr", "number": m.get("number"), **kept})
+            out.append({"by": logshapes.SHABASH, "kind": "pr", "number": m.get("number"), **kept})
     merged = c.get("merged_in")
     if merged is None:
         return out
@@ -501,7 +501,7 @@ def _prs(c: ListFile, tid: str, events: list[threadlog.Event]) -> list[Line]:
     if stamped:
         out[stamped[0]] = {**out[stamped[0]], "merged": True}
     else:
-        out.append({"by": threadlog.SHABASH, "kind": "pr", "number": merged, "merged": True})
+        out.append({"by": logshapes.SHABASH, "kind": "pr", "number": merged, "merged": True})
     return out
 
 
@@ -536,7 +536,7 @@ def move_thread(p: str, tid: str, by_thread: Marks, today: Optional[datetime.dat
     """
 
     def make(log: int) -> list[Line]:
-        if threadlog.is_typed(threadlog.read_open_events(log)):
+        if logshapes.is_typed(threadlog.read_open_events(log)):
             return []  # moved, or typed, while this one waited
         lines = moved_line(p, today, by_thread)
         if lines and _open_list(p):
@@ -568,7 +568,7 @@ def move_again(p: str, tid: str, today: Optional[datetime.date]) -> int:
 
     def make(log: int) -> Line | None:
         events = threadlog.read_open_events(log)
-        last = [e for e in events if threadlog.is_moved(e)][-1:]
+        last = [e for e in events if logshapes.is_moved(e)][-1:]
         if not last or last[0].get("ident") == _ident(own.read_stat(p)):
             return None
         if _text(p) == threadfiles.render_files(threadrecord.fold_events(events))[0]:

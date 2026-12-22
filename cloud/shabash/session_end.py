@@ -43,6 +43,12 @@ def main() -> None:
         pass  # no marker: the session wasn't asking
     except OSError:
         base.log_failure("session_end.asking")  # anything else is a failure, said; the same fallback follows
+    try:  # when the person last wrote in it is read only while it runs (said_record.forget_said)
+        import said_record
+
+        said_record.forget_said(home, agentio.session_id(event))
+    except OSError:  # its lock stayed held too (TimeoutError) or a file couldn't go: the rest still runs
+        base.log_failure("session_end.said")
     try:  # nor waiting on a marked check's step: what its starts still keep goes (check_runs.keep_step_start)
         import check_runs
 

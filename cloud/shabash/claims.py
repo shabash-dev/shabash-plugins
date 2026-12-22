@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import datetime, os, time
 
-import base, chat_marks, chat_place, commit_asks, commit_stamps, default_branch, ghrepo, prmarks, threadid, threadlog
+import base, chat_marks, chat_place, commit_asks, commit_stamps, ghrepo, prmarks, threadid, logshapes, threadlog
 import callrefusals, threadrecord
 from thread_calls import Claim  # what its save writes with the decision
 
@@ -23,7 +23,6 @@ TYPE_CHECKING = False  # never true when it runs: the helper loads no typing
 if TYPE_CHECKING:
     from typing import Mapping
     import records_task
-    from chat_place import ChatPlace
 
 NO_GIT = "no repo Shabash tracks has that commit. Give the whole ID git shows for it, or its PR's link as `pr`"
 SEVERAL = "several commits start with that ID. Give the whole ID"
@@ -75,7 +74,7 @@ def _held(home: str, sid: str, was: str, stamp: Mapping[str, object], w: chat_pl
     names = ghrepo.names_now(home)
     kind, got = ("commit", stamp.get("sha")) if "sha" in stamp else ("pr", stamp.get("url"))
     for d in threadrecord.fold_events(threadlog.read_events(home, was))["decisions"]:
-        same = d.get("commit") == got if kind == "commit" else threadlog.same_pr(d.get("url"), got, names)
+        same = d.get("commit") == got if kind == "commit" else logshapes.same_pr(d.get("url"), got, names)
         if same or (kind == "pr" and not d.get("url") and d.get("pr") == stamp.get("number")):
             return f"its {d['id']} names it"
     if stamp.get("sid") != sid:
@@ -126,7 +125,7 @@ def _commit(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_
     out.stamps = [{**mark, "cwd": folder, **kept, "claimed": True, **asks}]
     if was and was != tid:
         out.was = was
-        out.gone = {"by": threadlog.name_agent(agent), "kind": "commit", "sha": sha, "taken": True, "sid": sid}
+        out.gone = {"by": logshapes.name_agent(agent), "kind": "commit", "sha": sha, "taken": True, "sid": sid}
 
 
 def _pr(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_task.Record, said: object) -> None:
@@ -148,7 +147,7 @@ def _pr(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_task
     address = prmarks.ADDRESS.match(url)
     names = ghrepo.names_now(home)
     stamps = [
-        m for m in prmarks.read_lines(home) if not m.get("unfiled") and threadlog.same_pr(m.get("url"), url, names)
+        m for m in prmarks.read_lines(home) if not m.get("unfiled") and logshapes.same_pr(m.get("url"), url, names)
     ]
     made = prmarks.list_prs_made(None, address.group(1), home) if address else []
     was = next((m.thread for m in reversed(made) if m.number == n and m.thread), None)
@@ -164,7 +163,7 @@ def _pr(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_task
     mark = {k: v for k, v in mark.items() if k not in ("no_thread", "at", "task", "id")}
     mark.update({"id": tid, "task": now["title"] or "", "at": _now()})
     out.args = {**out.args, "pr": url}
-    by = threadlog.name_agent(agent)
+    by = logshapes.name_agent(agent)
     out.line = {"by": by, "kind": "pr", "number": n, "url": url}
     for k in ("at", "how", "sid", "branch", "repo"):
         if isinstance(v := mark.get(k), str) and v:
@@ -176,21 +175,12 @@ def _pr(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_task
         out.was, out.gone = was, {"by": by, "kind": "pr", "number": n, "url": url, "taken": True, "sid": sid}
 
 
-def _branch_says(home: str, sid: str, tid: str, w: ChatPlace | None, branch: str) -> tuple[str | None, bool]:
+def _branch_says(sid: str, tid: str, work: list[dict[str, object]]) -> tuple[str | None, bool]:
     """Say whose commits a PR's branch has: another task's, and whether any is this chat's or task's.
 
-    Read from the stamps Shabash saved as each commit was made (its newest one), by the branch and repo they name. The
-    repo's default branch says nothing, since every task's work lands there, nor does a commit carried from elsewhere."""
-    if not w or branch == default_branch.default_of(w.project):
-        return None, False
-    newest = {
-        m.get("sha"): m
-        for m in chat_marks.jsonl(os.path.join(home, "commit-marks.jsonl"))
-        if m.get("branch") == branch and m.get("repo") == w.project["key"] and not m.get("carried")
-    }
-    kept = [m for m in newest.values() if not m.get("unfiled")]
-    other = next((t for m in kept if (t := chat_marks.thread_of(m.get("id"))) and t != tid), None)
-    return other, any(m.get("sid") == sid or chat_marks.thread_of(m.get("id")) == tid for m in kept)
+    work: the stamps of the PR's own commits, matched by their IDs (commit_stamps.own_work)."""
+    other = next((t for m in work if (t := chat_marks.thread_of(m.get("id"))) and t != tid), None)
+    return other, any(m.get("sid") == sid or chat_marks.thread_of(m.get("id")) == tid for m in work)
 
 
 def _pr_why(
@@ -221,14 +211,14 @@ def _pr_why(
     got = commit_stamps.pr_head(url, folder, time.monotonic() + mergegate.GH_SECONDS)
     if got is None:
         return NO_ANSWER
-    branch, carried = got
-    by_branch = commit_stamps.branch_thread(home, w, branch)
+    branch, carried, shas = got
+    by_branch = commit_stamps.branch_thread(home, w, branch, shas)
     names = threadid.resolve_any_id(carried) if carried else by_branch[1] if by_branch else None
     if names and names != tid:
         return TAKEN.format(who=_who(home, names), why=f"its {'description' if carried else 'branch'} names that task")
     how = "line" if carried else "branch"
     if not names and not opened:
-        other, made_here = _branch_says(home, sid, tid, w, branch)
+        other, made_here = _branch_says(sid, tid, commit_stamps.own_work(commit_stamps.Stamps(home), w, branch, shas))
         if other:
             return TAKEN.format(who=_who(home, other), why="a commit on its branch is that task's")
         if not made_here:

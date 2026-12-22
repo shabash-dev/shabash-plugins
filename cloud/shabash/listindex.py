@@ -430,7 +430,8 @@ def branches_of_thread(company: str, tid: str | None) -> list[str]:
     got a new branch of its own, possibly more in data from before."""
     import threadid  # lazy: start-up
 
-    return sorted(b for b, t in threads_of_branches(company).items() if tid and threadid.resolve_any_id(t) == tid)
+    resolve = threadid.load_resolver()
+    return sorted(b for b, t in threads_of_branches(company).items() if tid and resolve(t) == tid)
 
 
 def free_branch(root: str | None, company: str, short: str, prefix: str = "") -> str:

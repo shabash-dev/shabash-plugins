@@ -14,7 +14,7 @@ copy. Seen right after Claude's rebasing step (after_tool) and at each refresh (
 from __future__ import annotations
 
 import json, os, re, subprocess, time
-import base, flags, gitplace, levers, own, programpaths, programruns, reads, threadlog
+import base, flags, gitplace, levers, own, programpaths, programruns, reads, logshapes, threadlog
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -394,7 +394,7 @@ def log_copies(home: str, lines: list[dict[str, object]]) -> None:
             home,
             m.get("id"),
             {
-                "by": threadlog.SHABASH,
+                "by": logshapes.SHABASH,
                 "kind": "commit",
                 "sha": base.ensure_text(m.get("sha")),
                 "copy_of": base.ensure_text(m.get("copy_of")),
@@ -411,7 +411,7 @@ def log_copies(home: str, lines: list[dict[str, object]]) -> None:
             threadfiles.write_files(home, tid)
 
 
-def lines_of(m: Mapping[str, object]) -> threadlog.Event:
+def lines_of(m: Mapping[str, object]) -> logshapes.Event:
     """Return the lines added and removed on a commit's stamp, for its log line.
 
     They're the stamp's LINES, when it has both; else nothing.

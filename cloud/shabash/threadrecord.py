@@ -33,7 +33,7 @@ import itertools
 import base  # times read as epoch seconds
 
 import kinds  # the closed sets a call's words come from
-import threadlog  # the log's lines, its typed kinds and what an ID is
+import logshapes, threadlog  # the log's lines, its typed kinds and what an ID is
 import recordlines, taskcommits, recordchecks
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
@@ -67,7 +67,7 @@ def _ids(d: Mapping[str, object]) -> Iterator[object]:
 def mint_ids(log: int, letter: str) -> Iterator[str]:
     """Give the next unused IDs of one letter in a task's log, in order.
 
-    The letter is one of threadlog.LETTERS, and they go on from its highest in the open log plus 1.
+    The letter is one of logshapes.LETTERS, and they go on from its highest in the open log plus 1.
 
     next() for each new thing of one line (a plan's checks). The highest is read from every line that holds a record,
     also one this build passes over (a newer build's kind, an ask of a type it doesn't know), so an older build never
@@ -76,16 +76,16 @@ def mint_ids(log: int, letter: str) -> Iterator[str]:
     parse of the whole log a call, a typed thread's being tens of lines. Raises ValueError for a letter that names
     nothing.
     """
-    if len(letter) != 1 or letter not in threadlog.LETTERS:
+    if len(letter) != 1 or letter not in logshapes.LETTERS:
         raise ValueError("not an ID's letter")
     top = max(
-        (threadlog.parse_number(i, letter) or 0 for d in threadlog.read_open_records(log) for i in _ids(d)), default=0
+        (logshapes.parse_number(i, letter) or 0 for d in threadlog.read_open_records(log) for i in _ids(d)), default=0
     )
     return (f"{letter}{n}" for n in itertools.count(top + 1))
 
 
 def fold_events(
-    events: Iterable[threadlog.Event],
+    events: Iterable[logshapes.Event],
     files: Optional[records_task.Files] = None,
     heads: Optional[records_task.Heads] = None,
     ancestry: Optional[records_task.Ancestry] = None,
@@ -117,6 +117,7 @@ def fold_events(
     outside.projects = frozenset(projects)
     files, heads, ancestry = files or outside.files, heads or outside.heads, ancestry or outside.ancestry
     kept, by_ask, undecided = log.commits.now(log.asks)
+    outside.commits = tuple(c["sha"] for c in kept if not c["brought"])  # the ones a check's file is looked for in
     checks, held = recordchecks.list_checks(log, by_ask, kept, files, heads, ancestry)
     asks = [
         _ask(log, i, [sha for _, sha in by_ask.get(i, [])], held.get(i, [])) for i in recordlines.sort_by_id(log.asks)
@@ -155,7 +156,7 @@ def _record(
 ) -> records_task.Record:
     """Return the Record from the log's lines read, its asks and checks with their states, and its commits."""
     sized = log.sized
-    m: threadlog.Moved = log.moved or {}
+    m: logshapes.Moved = log.moved or {}
     answered = {(r["agent"], r["plan"]) for r in log.reads}  # each reader's start that has its return, by its plan
     return {
         "typed": bool(log.asks) or log.moved is not None,
@@ -180,7 +181,7 @@ def _record(
         "reads": log.reads,
         "unanswered": [e for k, e in log.reading.items() if k not in answered],
         "decisions": log.decisions,
-        "ids": {x: recordlines.sort_by_id(i for i in log.ids if i[:1] == x) for x in threadlog.LETTERS},
+        "ids": {x: recordlines.sort_by_id(i for i in log.ids if i[:1] == x) for x in logshapes.LETTERS},
         "commits": kept,
         "plan_needed": log.needs_plan(),
         "unplanned": _unplanned(log, asks),
@@ -206,7 +207,7 @@ def _record(
     }
 
 
-def _follow_up(log: recordlines.TaskLines, m: threadlog.Moved) -> list[records_task.FollowUp]:
+def _follow_up(log: recordlines.TaskLines, m: logshapes.Moved) -> list[records_task.FollowUp]:
     """List a moved task's follow-ups that weren't taken into its steps, each by its place.
 
     Those started as their own task (the old list's, and a taken_up line's) are said so.
@@ -221,7 +222,7 @@ def _follow_up(log: recordlines.TaskLines, m: threadlog.Moved) -> list[records_t
     return out
 
 
-def _answered(log: recordlines.TaskLines, e: threadlog.Event) -> bool:
+def _answered(log: recordlines.TaskLines, e: logshapes.Event) -> bool:
     """Whether an ask is done by a decision, never a commit, and so never planned.
 
     e is its ask line.

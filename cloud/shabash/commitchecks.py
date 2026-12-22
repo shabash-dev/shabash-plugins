@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 import json, os, re, shlex, sqlite3
 from typing import Callable, Iterator, List, Literal, Optional
 
-import agent_goose, agent_opencode, agentio, agents, base, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
+import agent_goose, agent_opencode, agent_shared, agentio, agents, base, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
 import cmdwords, mergegate, repotop, tool_call  # a checkout's top and its choices, a command's words and folders
 from tool_call import EDIT_TOOLS as EDITS  # the tools that edit a file
 
@@ -66,8 +66,6 @@ _SAID = {
     "hidden": "ran with something after them that hides their exit code: {named}. Run each on its own, or end the "
     "command with it (`&&` after it is fine), or put `set -o pipefail;` before a pipe",
 }
-_SUMMARY = re.compile(r"<summary>(.*?)</summary>", re.S)
-_EXIT_0 = re.compile(r"\(exit code 0\)\s*$")  # a notice's summary ending: "… completed (exit code 0)"
 
 # (tool, command or "", the shell's folder, the file an edit changes or "", when or "", the tool call's id or "")
 Call = tuple[str, str, str, str, str, str]
@@ -368,7 +366,7 @@ def _opencode(e: Event) -> List[Judged]:
         if d.get("tool") == "bash" and isinstance(cmd, str) and cmd.strip():
             code = meta.get("exit")
             ended = "passed" if done and code == 0 and type(code) is int else "failed"
-            out.append(("Bash", cmd.strip(), str(args.get("workdir") or cwd), "", when, ended))
+            out.append(("Bash", cmd.strip(), agent_shared.step_folder(cwd, args.get("workdir")), "", when, ended))
             continue
         if not done or d.get("tool") not in ("edit", "write", "apply_patch"):
             continue
@@ -416,21 +414,9 @@ def _result(r: dict[str, object]) -> dict[str, str]:
 def _notice(r: dict[str, object]) -> dict[str, bool]:
     """Read whether each background job a notice in this line says is over exited 0, by the job's ID.
 
-    {job id: whether it exited 0} for each background job a notice in this line says is over (bgjobs.read_task_notices: the
-    notices Claude Code itself writes, never a quote of one). Only "completed" with "(exit code 0)" passed: Claude Code
-    also says completed for a grep's exit 1 (seen 82 times in 150 of this Mac's transcripts)."""
-    out: dict[str, bool] = {}
-    for block in bgjobs.NOTICE_RE.findall(bgjobs.read_task_notices(r)):
-        jid, status, summary = (
-            bgjobs.NOTICE_ID.search(block),
-            bgjobs.NOTICE_STATUS.search(block),
-            _SUMMARY.search(block),
-        )
-        if not jid or not status or status.group(1).strip().lower() in bgjobs.JOB_STILL_RUNNING:
-            continue
-        done = status.group(1).strip().lower() == "completed"
-        out[jid.group(1).strip()] = done and summary is not None and bool(_EXIT_0.search(summary.group(1)))
-    return out
+    {job id: whether it exited 0}, as bgjobs.notice_ends reads the notices Claude Code itself writes
+    (bgjobs.read_task_notices), never a quote of one."""
+    return {job: passed for job, _, passed in bgjobs.notice_ends(bgjobs.read_task_notices(r))}
 
 
 def _judged(calls: List[Call], results: dict[str, str], notices: dict[str, bool]) -> List[Judged]:

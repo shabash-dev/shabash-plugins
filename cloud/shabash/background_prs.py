@@ -9,7 +9,7 @@ Claude Code wrote beside the call. The link is then stamped as if gh had printed
 """
 
 from __future__ import annotations
-import json, os, re, time
+import json, os, time
 import agentio, asks, base, bgjobs, flags, reads, tool_call, turns
 
 TYPE_CHECKING = False  # true only for a type checker
@@ -18,23 +18,13 @@ if TYPE_CHECKING:
     from session_types import Event
 
 WHY = "chat-tracking"  # the transcript, read as the other hooks read it
-NOTICE_CALL = re.compile(r"<tool-use-id>([^<]+)</tool-use-id>")
-NOTICE_SUMMARY = re.compile(r"<summary>(.*?)</summary>", re.S)
-EXIT_0 = re.compile(r"\(exit code 0\)\s*$")  # how a notice's summary ends for a command that succeeded
 
 
 def finished_calls(notices: str) -> dict[str, str]:
     """Return each command the notices say finished with exit code 0, by tool-use ID, with its job ID.
 
-    Only a "completed" notice whose summary ends "(exit code 0)" counts: Claude Code says completed for any exit."""
-    out: dict[str, str] = {}
-    for block in bgjobs.NOTICE_RE.findall(notices):
-        call, job = NOTICE_CALL.search(block), bgjobs.NOTICE_ID.search(block)
-        status, summary = bgjobs.NOTICE_STATUS.search(block), NOTICE_SUMMARY.search(block)
-        if call and job and status and summary and status.group(1).strip() == "completed":
-            if EXIT_0.search(summary.group(1)):
-                out[call.group(1).strip()] = job.group(1).strip()
-    return out
+    As bgjobs.notice_ends reads them: Claude Code says completed for any exit."""
+    return {call: job for job, call, passed in bgjobs.notice_ends(notices) if passed and call}
 
 
 def turn_notices(back: Iterable[bytes]) -> str:
@@ -53,27 +43,33 @@ def turn_notices(back: Iterable[bytes]) -> str:
     return "\n".join(found)
 
 
-def find_call(path: str, call: str, job: str) -> tuple[str, str, str] | None:
-    """Return a background Bash call's command, folder and branch, found in the transcript by its ID.
+def find_calls(path: str, calls: dict[str, str]) -> dict[str, tuple[str, str, str]]:
+    """Return each background Bash call's command, folder and branch, found in the transcript by its ID.
 
-    Only a call whose result Claude Code marked as sent to the background as that job (backgroundTaskId) counts, so
-    an ID only quoted somewhere names nothing. None when the transcript holds no such call."""
-    found: tuple[str, str, str] | None = None
-    sent = False
+    calls: each call's job ID, by its tool-use ID. They're all found in one read of the transcript, so a turn that
+    heard many jobs end costs one read. Only a call whose result Claude Code marked as sent to the background as that
+    job (backgroundTaskId) counts, so an ID only quoted somewhere names nothing. A call the transcript doesn't hold so
+    is left out.
+    """
+    found: dict[str, tuple[str, str, str]] = {}
+    sent: set[str] = set()
+    if not calls:
+        return found
     with reads.open_text(path, WHY, errors="ignore") as fh:
-        for d in base.json_records(line for line in fh if call in line):
+        for d in base.json_records(line for line in fh if any(call in line for call in calls)):
             for b in base.ensure_list(base.find_value_at(d, "message", "content")):
                 if not isinstance(b, dict):
                     continue
-                inp = b.get("input")
-                if b.get("type") == "tool_use" and b.get("id") == call and isinstance(inp, dict):
+                inp, use, result = b.get("input"), b.get("id"), b.get("tool_use_id")
+                if b.get("type") == "tool_use" and isinstance(use, str) and use in calls and isinstance(inp, dict):
                     cmd = inp.get("command")
                     if b.get("name") == "Bash" and isinstance(cmd, str):
-                        found = (cmd, str(d.get("cwd") or ""), str(d.get("gitBranch") or ""))
-                if b.get("type") == "tool_result" and b.get("tool_use_id") == call:
+                        found[use] = (cmd, str(d.get("cwd") or ""), str(d.get("gitBranch") or ""))
+                if b.get("type") == "tool_result" and isinstance(result, str) and result in calls:
                     r = d.get("toolUseResult")
-                    sent = sent or (isinstance(r, dict) and r.get("backgroundTaskId") == job)
-    return found if sent else None
+                    if isinstance(r, dict) and r.get("backgroundTaskId") == calls[result]:
+                        sent.add(result)
+    return {call: got for call, got in found.items() if call in sent}
 
 
 def pr_link(head: str, repo: str | None, folder: str, deadline: float) -> str | None:
@@ -116,15 +112,12 @@ def stamp_background_prs(home: str, sid: str, e: Event) -> list[str]:
         return []
     try:
         calls = finished_calls(turn_notices(turns.lines_back(reads.at(os.path.dirname(path), WHY), path)))
-        found = {call: find_call(path, call, job) for call, job in calls.items()}
+        found = find_calls(path, calls)
     except OSError:  # the transcript went or can't be read: nothing to tie
         return []
     deadline = time.monotonic() + GH_SECONDS
     done: list[str] = []
-    for got in found.values():
-        if not got:
-            continue
-        cmd, cwd, branch = got
+    for cmd, cwd, branch in found.values():
         ran: Event = {**e, "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd}
         creates = tool_call.opened_prs(ran)
         if len(creates) != 1:

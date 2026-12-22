@@ -27,7 +27,7 @@ def last_mark(home: str, sid: str) -> TookMark | None:
 
     It has the task's id and the repos it named.
     """
-    return next((m for m in reversed(session_marks(home, sid)) if not m.get("asked")), None)
+    return taskbox.current_mark(session_marks(home, sid))
 
 
 def thread_of(mid: object) -> str | None:

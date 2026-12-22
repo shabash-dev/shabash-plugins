@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import callwords, kinds, levers, recordchecks, threadlog
+import callwords, kinds, levers, recordchecks, logshapes
 
 TYPE_CHECKING = False  # true only for a type checker: the imports below are for hints, and typing isn't loaded
 if TYPE_CHECKING:
@@ -19,11 +19,11 @@ NO_WORK = f"work: {' or '.join(kinds.PLAN_WORKS)}, as this task's old list didn'
 
 # what a plan says of each ask it must cover, by the thread's kind; a Research ask's part, when given, only its
 # folders, as before: it's answered, so it changes no file and has no test. Each other ask names what it changes and
-# how it's tested (threadlog.STEP_CODE), as an issue form's required fields do (GitHub's issue forms,
+# how it's tested (logshapes.STEP_CODE), as an issue form's required fields do (GitHub's issue forms,
 # `validations: required: true`), so a reviewer reads the files, names and tests before the code
 ASK_NEEDS = {
-    "fix": ("folders", *threadlog.STEP_CODE),
-    "change": ("folders", *threadlog.STEP_CODE),
+    "fix": ("folders", *logshapes.STEP_CODE),
+    "change": ("folders", *logshapes.STEP_CODE),
     "research": ("folders",),
 }
 # what a refusal for an ask's missing files, names or tests shows once, after the asks: one ask whole
@@ -49,7 +49,7 @@ def refuse_plan_ask(rid: str, said: object, needs: tuple[str, ...], facts: Facts
     out += callwords.find_extra_fields("save_plan", "asks", rid, part)
     lacks = tuple(
         f
-        for f in ("folders", *threadlog.STEP_CODE)
+        for f in ("folders", *logshapes.STEP_CODE)
         if not callwords.read_words(part.get(f)) and (f in needs or callwords.list_given(part.get(f)))
     )
     out += [f"{rid} has no {callwords.name_choices(lacks)}"] if lacks else []
@@ -61,13 +61,13 @@ def refuse_plan_ask(rid: str, said: object, needs: tuple[str, ...], facts: Facts
         elif not facts["in_repo"](f):
             out.append(f"{rid}'s {kind} {f} isn't inside the repo")
     out += refuse_step_plan(rid, part, facts)
-    return any(f in threadlog.STEP_CODE for f in lacks)  # only they are new, and shown by STEP_EXAMPLE
+    return any(f in logshapes.STEP_CODE for f in lacks)  # only they are new, and shown by STEP_EXAMPLE
 
 
 def refuse_step_plan(rid: str, part: Mapping[str, object], facts: Facts) -> list[str]:
     """Return what's wrong with an ask's own plan, as lines to fix.
 
-    Each part of threadlog.STEP_PLAN may be left out: its parts a list of short names (a picture's box each, refuse_long_box),
+    Each part of logshapes.STEP_PLAN may be left out: its parts a list of short names (a picture's box each, refuse_long_box),
     and how, picked and turned_down each one line of at most levers.STEP_PLAN_WORDS_MAX words; none holding code
     (refuse_code_words), since its step shows them as written."""
     out: list[str] = []
@@ -77,7 +77,7 @@ def refuse_step_plan(rid: str, part: Mapping[str, object], facts: Facts) -> list
     for i, name in enumerate(callwords.read_words(parts)):
         out += [b for b in (callwords.refuse_long_box(f"{rid}'s part {i + 1}", name),) if b]
         out += callwords.refuse_code_words(f"{rid}'s part {i + 1}", name, "", facts)
-    for f in threadlog.STEP_PLAN[1:]:
+    for f in logshapes.STEP_PLAN[1:]:
         v = part.get(f)
         if not callwords.list_given(v):
             continue

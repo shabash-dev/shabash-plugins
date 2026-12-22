@@ -10,7 +10,7 @@ Change (the person), and the read that finds an exact key in the chat's branch, 
 
   {"n": 2, "at": "2026-12-03T12:01:09", "by": "you", "kind": "linked", "keys": ["SHA-31"], "source": "you"}
 
-  kind  suggested  keys (one or two) or project, why, pr: the agent's suggestion, `by` the agent (threadlog.name_agent)
+  kind  suggested  keys (one or two) or project, why, pr: the agent's suggestion, `by` the agent (logshapes.name_agent)
         linked     keys and/or project, source: one of FROM: what the chat is on now, replacing what it was on
         declined   keys or project: the person's Not this, remembered for this chat for good
         unlinked   the person's Change to nothing: the chat is on no issue again
@@ -26,7 +26,7 @@ import os, re
 
 import base  # errors.log for a line that can't be written
 import own  # Shabash's own folder, listed for the tally
-import threadlog  # the writer and the safe read both logs share
+import logshapes, threadlog  # the writer and the safe read both logs share
 import levers
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
     from records_chats import ChatIssues as Issues, ChatProject as Project, ChatSuggestion as Suggestion
 
-    class Event(threadlog.Line, total=False):
+    class Event(logshapes.Line, total=False):
         """One line of a chat's log: threadlog's n, at, by and kind, and the rest by its kind."""
 
         keys: List[str]  # suggested, linked, declined
@@ -62,7 +62,7 @@ def find_log_path(home: str, repo: object, sid: object) -> str | None:
 
 
 def _is_event(d: dict[str, object]) -> TypeGuard[Event]:
-    return threadlog.is_line(d, KINDS)
+    return logshapes.is_line(d, KINDS)
 
 
 def read_events(home: str, repo: object, sid: object) -> list[Event]:
@@ -80,7 +80,7 @@ def _wrong(event: Event) -> str | None:
     Only the field's name is given, as _wrong in threadlog does.
     """
     kind = event.get("kind")
-    first = threadlog.wrong_field(event, KINDS)
+    first = logshapes.wrong_field(event, KINDS)
     if first:
         return first
     if kind != "unlinked" and not event.get("keys") and not event.get("project"):

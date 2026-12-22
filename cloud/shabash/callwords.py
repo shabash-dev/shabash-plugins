@@ -6,7 +6,7 @@ Each function answers with what's wrong, as lines, which callrefusals gathers fo
 from __future__ import annotations
 
 import re
-import levers, threadlog
+import levers, logshapes
 
 TYPE_CHECKING = False  # true only for a type checker: the imports below are for hints, and typing isn't loaded
 if TYPE_CHECKING:
@@ -42,7 +42,7 @@ TAKES: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "save_plan": {
         "": tuple(_PLAN.split()),
-        "asks": ("folders", *threadlog.STEP_CODE, *threadlog.STEP_PLAN),
+        "asks": ("folders", *logshapes.STEP_CODE, *logshapes.STEP_PLAN),
         "checks": ("id", "ask", "text", "whose", "way", "run"),
         "decisions": ("id", "picked", "why"),
         "turned_down": ("way", "why"),
@@ -50,7 +50,7 @@ TAKES: dict[str, dict[str, tuple[str, ...]]] = {
         "outcomes": ("when", "then", "kind"),
     },
     "start_ask": {"": ("session", "ask")},
-    "add_decision": {"": ("session", "text", "why", *threadlog.DECISION_NAMES, "result")},
+    "add_decision": {"": ("session", "text", "why", *logshapes.DECISION_NAMES, "result")},
     "approve_plan": {"": ("session",)},
 }
 # what to send for a field a call no longer takes: a plan's per-ask spec parts moved to the task's own spec
@@ -137,7 +137,7 @@ def find_unknown_id(sent: object, have: Iterable[str], letter: str, of: str = ""
     """
     if isinstance(sent, str) and sent in have:
         return []
-    if any(x != letter and threadlog.parse_number(sent, x) is not None for x in IDS):
+    if any(x != letter and logshapes.parse_number(sent, x) is not None for x in IDS):
         return [f"{of}{sent} isn't {IDS[letter]}"]
     return [f"{of}{read_said(sent) or its + 'ID'} isn't in the log"]
 

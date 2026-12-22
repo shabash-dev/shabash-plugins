@@ -696,16 +696,19 @@ def chat_cwd(cwd: str | None, home: str, sid: str | None, keep: bool = True) -> 
 def outside_copy(home: str, chat: str | None, folder: str, sid: str | None = None) -> tuple[ChatPlace, str] | None:
     """Return the place and branch of a worktree outside the ticked folders, or None for any other folder.
 
-    It's (the repo's place, the branch) when folder is a work copy of the ticked repo the chat is in,
-    checked out outside the folders the person ticked (an agent's worktree in a temp folder, say).
+    It's (the repo's place, the branch) when folder is a work copy of a ticked repo, checked out outside the folders
+    the person ticked (an agent's worktree in a temp folder, say, or Codex's under ~/.codex/worktrees), whichever ticked
+    repo it was made from, not only the one the chat is in.
 
-    Found from the ticked repo's own `git worktree list`, so git runs only in the folder the person ticked (rule 1),
-    the way the engine names such copies without opening them (checkouts.py). If the shell starts outside a selected
-    repo, use the session's saved folder. None for any other folder, or a copy with no branch checked out.
+    The repo is the one whose .git/worktrees names the copy (whose_chat.copy_of, as git itself links a worktree to its
+    repo), else the chat's own (a repo the app's last build doesn't know yet); the branch is from that repo's
+    `git worktree list`, so git runs only in the folder the person ticked (rule 1), the way the engine names such copies
+    without opening them (checkouts.py). If the shell starts outside a selected repo, use the session's saved folder.
+    None for any other folder, or a copy with no branch checked out.
     """
     if sid and not flags.is_folder_ticked(chat, "chat-tracking"):
         chat = kept_folder(home, sid)
-    w = where(chat, home)
+    w = where(whose_chat.copy_of(folder) or chat, home)
     if not w or not in_git(w):
         return None
     real = os.path.realpath(folder)
