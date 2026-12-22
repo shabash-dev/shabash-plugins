@@ -426,6 +426,7 @@ JOB_KINDS = (
     "pull",
     "steps",
     "question",
+    "pr-shots",
 )
 # The jobs on an open PR's branch: fixing its CI, its review or its conflicts (they push the fix and watch CI), and
 # testing it from In review (it runs the checks and lists each failure as a step: no merge of main, no push)
@@ -433,7 +434,10 @@ PR_FIX_JOBS = ("fix-ci", "address", "sync")
 PR_JOBS = PR_FIX_JOBS + ("test",)
 # The jobs a thread's state sends to its chat, from the drawer's own button: they go to the chat Open session would
 # open, a resumed one too (srv_job.choose_press_chat; D83)
-CHAT_JOBS = PR_JOBS + ("make-pr", "commit", "question")
+CHAT_JOBS = PR_JOBS + ("make-pr", "commit", "question", "pr-shots")
+# The jobs that ask for one thing only (Generate steps, a question's button, Add to PR's screenshots): their own words
+# say every step, with none of the repo's checks, house rules or PR words (loop.SHORT_PARTS)
+ONE_THING_JOBS = ("steps", "question", "pr-shots")
 # The jobs that carry the work's own list, its brief and the last step it ends on (srv_job_checklist.give_job_checklist,
 # job_checklist.record_part)
 WORK_LIST_JOBS = ("continue", "make-pr", "commit")
@@ -1118,6 +1122,7 @@ if TYPE_CHECKING:
         "pull",
         "steps",
         "question",
+        "pr-shots",
     ]
     ThreadStatus = Literal["open", "quiet"]
     DecisionKind = Literal["projects", "threads", "sessions", "work"]

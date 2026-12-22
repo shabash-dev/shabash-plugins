@@ -276,7 +276,7 @@ def read_record(text: object) -> dict[str, str]:
     """Return the lines of a task file that say its record.
 
     They are save_task's fields of the same names: `work:` (question, fix or change), and a fix's or change's
-    `start:`, `before:` and `after:`, each only once the task is named."""
+    `before:` and `after:`, each only once the task is named."""
     said = _read_lines(text).said
     return {k: said[k] for k in RECORD_LINES if k in said}
 
@@ -323,9 +323,9 @@ TOOL_LINE = "way: tool"  # in a note Shabash's save_task wrote, never the agent 
 # the `key: words` lines parse_mailbox reads as plain words, each key with its most characters ("short": levers.SHORT_NAME_CHARS)
 _PLAIN_LINES = {"did": 160, "owner": 60, "scope": 240, "company": 60, "short": 0}
 _ID_LINES = ("id", "follows")  # the lines that name a thread by its ID
-# the lines that say a task's record (record), each with its most characters: its work and its picture's start and two
-# boxes, whose words the record's check counts (callrefusals.list_missing)
-RECORD_LINES = {"work": 20, "start": 240, "before": 240, "after": 240}
+# the lines that say a task's record (record), each with its most characters: its work, and its picture's before and
+# after, whose words the record's check counts (callrefusals.list_missing)
+RECORD_LINES = {"work": 20, "before": 240, "after": 240}
 
 
 def _note(got: _Said, ignored: bool | None, text: object) -> TookMark:

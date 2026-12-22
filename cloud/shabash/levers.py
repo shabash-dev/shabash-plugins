@@ -264,8 +264,11 @@ BUTTON_WORDS_MAX = 3
 # are told only, since a name or a reason over by a word is still readable
 CHECK_WORDS_MAX = 10
 NAME_WORDS_MAX = 10  # a thread's name
-# a box of a task's picture (its start, before and after, what its plan decides, each outcome, where a risk leads) is
-# refused past this, so the drawer draws each as one short label
+# a task's before and after, each what the person sees, are refused past this: two lines in the drawer, room to name the
+# exact screen, number or message. At PICTURE_WORDS_MAX they were too vague to use ("each is merged or awaits Dana")
+BEFORE_AFTER_WORDS_MAX = 16
+# a short label of a plan (a product part an ask changes, what the plan decides, each outcome, where a risk leads) is
+# refused past this
 PICTURE_WORDS_MAX = 6
 WHY_WORDS_MAX = 12  # a step's why line
 # an ask's own plan in save_plan (how, the way picked, the one turned down): each one line its step opens to on the

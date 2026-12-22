@@ -107,6 +107,9 @@ class Profile:
         "hook_tools",
         "hook_fields",
         "shell_events",
+        "helper_events",
+        "helper_fields",
+        "helpers_in_folder",
         "hook_fallback",
         "blocked_says",
         "hook_entries",
@@ -184,6 +187,9 @@ class Profile:
     hook_tools: dict[str, str]
     hook_fields: dict[str, str]
     shell_events: tuple[str, ...]
+    helper_events: tuple[str, ...]
+    helper_fields: dict[str, str]
+    helpers_in_folder: frozenset[str]
     hook_fallback: dict[str, str | None]
     blocked_says: str | None
     hook_entries: dict[str, list[tuple[str | None, str]]]
@@ -335,6 +341,12 @@ class Profile:
 #   hook_fields       its events' own field names, each as Claude Code's (Grok's sessionId is session_id), where its
 #                     events don't carry Claude Code's beside them (agentio.normalize)
 #   shell_events      its own events that report a shell step on its own, read as Bash (agentio.normalize)
+#   helper_events     its own events that report a helper agent about to start, read as Claude Code's Agent step, the
+#                     event's fields its input (Cursor's subagentStart; agentio.normalize)
+#   helper_fields     the fields of the step that starts a helper, each as Claude Code's Agent input names it (Cursor's
+#                     task is prompt), where they differ (agentio.normalize)
+#   helpers_in_folder its built-in helpers that can't change files, by the type it starts them by, which work in the
+#                     session's own folder with no worktree of their own (before_tool._agent_folder)
 #   hook_fallback     where its hooks carry a note at an event it lacks: the event named, or None when it can't be
 #                     said (rulebook.event_for); "reviewer" None where it doesn't run Shabash's reviewer agent, and
 #                     "reader" None where it doesn't run Shabash's plan reader (planread: nothing is recorded of one)

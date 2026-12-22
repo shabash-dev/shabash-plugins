@@ -20,7 +20,15 @@ read_step_result = agent_shared.never_said
 # Copilot's own tool names, each as Claude Code's: a hook under a Claude Code event name is matched and given the
 # tool by Claude's names (`copilot help config`, "Claude Code plugins, skills, hooks and settings"), and this maps any
 # that still come by Copilot's own (docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference)
-TOOLS = {"bash": "Bash", "view": "Read", "edit": "Edit", "create": "Write", "glob": "Glob", "grep": "Grep"}
+TOOLS = {
+    "bash": "Bash",
+    "view": "Read",
+    "edit": "Edit",
+    "create": "Write",
+    "glob": "Glob",
+    "grep": "Grep",
+    "task": "Agent",
+}
 
 # the Claude Code events Copilot runs a hook under, by that name, on its own matching event (`copilot help config`):
 # the only ones whose input comes in Claude Code's field names, so Shabash's entries are on these alone
@@ -83,7 +91,13 @@ PROFILE: dict[str, object] = dict(
     settings_files=("settings.json",),
     # Claude Code's shapes: with Claude's event names its input carries Claude's field names, and nothing of its own
     # tells its events apart, so Shabash's entries carry --copilot (agentio.agent_of)
-    **{**agent_shared.HOOK_SHAPES, "hook_tools": TOOLS},
+    # its task tool starts a helper by agent_type; explore is its built-in that only reads (`copilot help`)
+    **{
+        **agent_shared.HOOK_SHAPES,
+        "hook_tools": TOOLS,
+        "helper_fields": {"agent_type": "subagent_type"},
+        "helpers_in_folder": frozenset({"explore"}),
+    },
     # no hook for an agent it sends starting or ending, the reviewer or the plan reader: only CLAUDE_NAMED come in
     # Claude's shape
     hook_fallback=agent_shared.NO_AGENTS,

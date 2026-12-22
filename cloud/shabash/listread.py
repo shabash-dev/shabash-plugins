@@ -473,7 +473,7 @@ def from_record(record: records_task.Record, p: str, text: str, mtime: float) ->
 def _spec_shown(spec: logshapes.Spec) -> ListSpec | None:
     """Return a recorded thread's spec as the Work tab shows it, or None when it says nothing.
 
-    Its picture's boxes (start, before, after) are there only when save_task gave them."""
+    Its picture (before, after) is there only when save_task gave them."""
     if not any(spec.values()):
         return None
     shown: ListSpec = {
@@ -481,8 +481,6 @@ def _spec_shown(spec: logshapes.Spec) -> ListSpec | None:
         "success": base.make_plain_line(spec["success"]),
         "non_goals": [base.make_plain_line(g) for g in spec["non_goals"]],
     }
-    if spec["start"]:
-        shown["start"] = base.make_plain_line(spec["start"])
     if spec["before"]:
         shown["before"] = base.make_plain_line(spec["before"])
     if spec["after"]:

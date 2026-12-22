@@ -183,7 +183,6 @@ class TaskLines:
             "problem": "",
             "success": "",
             "non_goals": [],
-            "start": "",
             "before": "",
             "after": "",
         }
@@ -433,7 +432,6 @@ class TaskLines:
             "problem": e.get("problem", had["problem"]),
             "success": e.get("success", had["success"]),
             "non_goals": e.get("non_goals", had["non_goals"]),
-            "start": e.get("start", had["start"]),
             "before": e.get("before", had["before"]),
             "after": e.get("after", had["after"]),
         }

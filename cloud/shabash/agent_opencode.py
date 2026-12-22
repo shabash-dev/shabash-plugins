@@ -68,7 +68,8 @@ PROFILE: dict[str, object] = dict(
     checks_unread=None,
     settings_files=("opencode.json", "opencode.jsonc"),
     # the plugin hands every event on in Claude Code's own names and shapes, marked --opencode
-    **agent_shared.HOOK_SHAPES,
+    # its explore helper only reads (opencode.ai/docs/agents); the plugin hands its task tool on as Agent
+    **{**agent_shared.HOOK_SHAPES, "helpers_in_folder": frozenset({"explore"})},
     # Claude Code's entries on the events the plugin hands on; a PR receipt after a shell step
     hook_entries={
         **agent_shared.CHAT_ENTRIES,

@@ -29,9 +29,9 @@ PLACES = {"asks": "ask", "questions": "question", "checks": "check", "decisions"
 # ask's part). The helper's schema only names them; a field that isn't here is refused by its name
 _TASK = (
     "session task work asks questions did id follows ignored short owner later not_before park until repos route scope "
-    "problem success non_goals start before after"
+    "problem success non_goals before after"
 )
-PICTURE = ("start", "before", "after")  # the spec's picture: What changes, on the Work tab
+PICTURE = ("before", "after")  # the spec's picture: What changes, on the Work tab
 SPEC_PARTS = ("problem", "success", "non_goals", *PICTURE)  # save_task's product spec, kept in a `spec` line
 _PLAN = "session work asks checks cause approach decisions turned_down risks no_risks cost reuses standards docs decides outcomes"
 TAKES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -56,7 +56,11 @@ TAKES: dict[str, dict[str, tuple[str, ...]]] = {
 # what to send for a field a call no longer takes: a plan's per-ask spec parts moved to the task's own spec
 # (the checklist is the product spec, the plan the design doc)
 _TO_SPEC = "say it in save_task's problem, success, non_goals, before or after"
-IN_PLACE = {"todo": "use asks", **dict.fromkeys(("cases", "before", "after", "where", "not_when"), _TO_SPEC)}
+IN_PLACE = {
+    "todo": "use asks",
+    "start": "leave it out",  # what starts the work is the same before and after it
+    **dict.fromkeys(("cases", "before", "after", "where", "not_when"), _TO_SPEC),
+}
 
 
 def read_said(v: object) -> str:
@@ -242,12 +246,17 @@ def is_plain_path(folder: str, name: bool = False) -> bool:
     return not off and not (name and (len(parts) > 1 or folder == "." or "\\" in folder))
 
 
-def refuse_long_box(name: str, text: object) -> str:
-    """The refusal of a picture's box that's too long to draw, or "" for one that fits.
+def refuse_long(name: str, text: object, most: int, shape: str) -> str:
+    """The refusal of a text with more words than its place on the Work tab takes, or "" for one that fits.
 
-    Too long is past levers.PICTURE_WORDS_MAX words; a box not given fits."""
-    n = len(read_said(text).split()) if isinstance(text, str) else 0
-    return f"{name} is {n} words, {levers.PICTURE_WORDS_MAX} at most: one box" if n > levers.PICTURE_WORDS_MAX else ""
+    shape is what it's drawn as, such as one line. A text not given fits."""
+    n = len(read_said(text).split())
+    return f"{name} is {n} words, {most} at most: {shape}" if n > most else ""
+
+
+def refuse_long_box(name: str, text: object) -> str:
+    """The refusal of a plan's label with too many words, or "" for one that fits."""
+    return refuse_long(name, text, levers.PICTURE_WORDS_MAX, "one box")
 
 
 def refuse_long_button(name: str, question: Mapping[str, object]) -> list[str]:

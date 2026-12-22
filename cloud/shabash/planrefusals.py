@@ -84,9 +84,8 @@ def refuse_step_plan(rid: str, part: Mapping[str, object], facts: Facts) -> list
         if not isinstance(v, str) or not callwords.is_one_line(v):
             out.append(f"{rid}'s {f} isn't one line of text")
             continue
-        n = len(v.split())
-        if n > levers.STEP_PLAN_WORDS_MAX:
-            out.append(f"{rid}'s {f} is {n} words, {levers.STEP_PLAN_WORDS_MAX} at most: one line")
+        long = callwords.refuse_long(f"{rid}'s {f}", v, levers.STEP_PLAN_WORDS_MAX, "one line")
+        out += [long] if long else []
         out += callwords.refuse_code_words(f"{rid}'s {f}", v, ", and put the code in the commit", facts)
     return out
 

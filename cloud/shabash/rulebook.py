@@ -180,7 +180,7 @@ R-right-base | P1 | list_made command | threadgate:held | threadgate | block:rig
 R-agent-commits | P1 | command | threadgate:held | threadgate | block:own-branch | claude | An agent sent for a thread with a branch doesn't commit on the default branch
 R-agent-work | P1 | agent_starts agent_stops | agentwork:started | - | switch:git_standards | claude | An agent commits in its folder; its chat merges it
 R-agent-pushes | P1 | command | threadgate:held | threadgate | block:who-does-git | claude | An agent's push and PR are its chat's
-R-agent-folder | P1 | command | before_tool:_agent_folder | before_tool | always | claude | An agent sent to work beside its chat has a worktree of its own
+R-agent-folder | P1 | command | before_tool:_agent_folder | before_tool | always | all | A helper agent sent to work beside its session has a worktree of its own
 R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | always | all | A recorded thread's list, spec and plan are written by Shabash
 R-plan-first | P1 | command | before_tool:_plan_first | before_tool | switch:design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
 R-plan-approved | P1 | command | before_tool:_plan_first | before_tool | block:plan-approval | all | A task's plan waits for the person's yes before its edits

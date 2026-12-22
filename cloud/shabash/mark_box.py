@@ -169,7 +169,7 @@ UNNAMED_SAID = (
 REFUSED_SAID = (
     "Shabash: that task file wasn't saved, so nothing was filed or changed. {why} Write the file again: its name, "
     "then `work: fix`, `change` or `question`, each `- [ ] step` with its kind on the line under it ({kinds}), and "
-    "for a fix or change `before:` and `after:` lines, what happens now and once it's done."
+    "for a fix or change `before:` and `after:` lines, what the person sees now and once it's done."
 )
 
 
@@ -197,7 +197,7 @@ def file_record(home: str, got: TookMark, text: str, cwd: str | None, place: Pla
     """Return the record a task file saves, as the helper's call with the same fields would.
 
     That is its `work:` line, its steps as
-    asks, each with the kind on the line under it as its type, and its `start:`, `before:` and `after:` lines (taskbox.read_record).
+    asks, each with the kind on the line under it as its type, and its `before:` and `after:` lines (taskbox.read_record).
     Checked when it's taken (with_record) as save_task's is, so a file and a call make the same record.
 
     None for a file with no `work:` line, which is taken as a call with no `work` is (its steps the agent's list),

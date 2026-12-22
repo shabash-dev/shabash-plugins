@@ -121,6 +121,7 @@ PROFILE: dict[str, object] = dict(
         "sessionEnd": "SessionEnd",
         "beforeShellExecution": "PreToolUse",
         "afterShellExecution": "PostToolUse",
+        "subagentStart": "PreToolUse",
         "subagentStop": "SubagentStop",
         "preCompact": "PreCompact",
     },
@@ -146,8 +147,14 @@ PROFILE: dict[str, object] = dict(
     },
     hook_fields={},  # its fields are Claude Code's, but cwd (workspace_roots: agentio.normalize)
     shell_events=("beforeShellExecution", "afterShellExecution"),
-    # its prompt can't carry a note, so its notes go with the next tool step (hooks_cursor.cursor_entries); no subagent
-    # events, and no reviewer agent
+    # a subagent about to start, its fields as docs.grok.com/build/agents-window/hooks gives them: the prompt it's
+    # sent (task), its type, and the branch it will work on; its built-ins that only read (Explore, Browser) by the ids
+    # the subagents page's FAQ gives them
+    helper_events=("subagentStart",),
+    helper_fields={"subagent_type": "subagent_type", "task": "prompt", "git_branch": "git_branch"},
+    helpers_in_folder=frozenset({"explore", "browser"}),
+    # its prompt can't carry a note, so its notes go with the next tool step (hooks_cursor.cursor_entries); no note
+    # at a subagent's start or stop (subagentStart only allows or refuses it), and no reviewer agent
     hook_fallback={"UserPromptSubmit": "PostToolUse", **agent_shared.NO_AGENTS},
     blocked_says=None,  # how it shows a blocked prompt isn't in its docs
     # in ~/.cursor/hooks.json (cursor.com/docs/agent/hooks). A matcher is a regex over its own tool name (hook_tools). A
@@ -159,6 +166,7 @@ PROFILE: dict[str, object] = dict(
         "beforeSubmitPrompt": [(None, "session_event.py")],
         "stop": [(None, "session_event.py")],
         "beforeShellExecution": [(None, "before_tool.py")],
+        "subagentStart": [(None, "before_tool.py")],
         "preToolUse": [(_FILES + "|" + _MCP_MERGE + "|" + _T3_PR, "before_tool.py")],
         "postToolUse": [(_SHELL + "|^MCP:", "pr_receipt.py"), (None, "session_event.py")],
         # a shell step that failed: whether a check Cursor marked for its thread failed (check_runs.py)
@@ -170,6 +178,7 @@ PROFILE: dict[str, object] = dict(
         "beforeSubmitPrompt": ("beforeSubmitPrompt", "You send a message"),  # not /thread: that's Claude Code's
         "stop": ("Stop", "Cursor finishes a turn"),
         "beforeShellExecution": ("PreToolUse", "Before Cursor runs a command"),
+        "subagentStart": ("PreToolUse", "Before Cursor starts a subagent"),
         "preToolUse": ("PreToolUse", "Before Cursor reads or edits a file, or merges through GitHub's MCP tool"),
         "postToolUse": ("PostToolUse", "After Cursor uses a tool"),
         "postToolUseFailure": ("PostToolUseFailure", "After a command Cursor runs fails"),
@@ -183,6 +192,10 @@ PROFILE: dict[str, object] = dict(
         ("preToolUse", "before_tool.py"): (
             "Refuses a merge through GitHub's MCP tool where a block you added holds merges, and names the gh pr merge "
             "to run instead.",
+        ),
+        ("subagentStart", "before_tool.py"): (
+            "Asks Cursor to give a subagent that can change files a worktree of its own, or to say why it shares "
+            "Cursor's folder.",
         ),
         # Cursor never says it's asking (no Notification), so this entry only notes the step and picks up the task
         ("postToolUse", "session_event.py"): (

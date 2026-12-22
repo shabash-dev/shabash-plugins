@@ -90,11 +90,8 @@ def _spec_plain(args: Mapping[str, object], facts: Facts) -> list[str]:
     for f in ("problem", "success", *callwords.PICTURE):
         if isinstance(args.get(f), str) and callwords.read_said(args.get(f)):
             out += _refuse_field_code(args, f, facts)
-    out += [
-        callwords.refuse_long_box(f, args.get(f))
-        for f in callwords.PICTURE
-        if callwords.refuse_long_box(f, args.get(f))
-    ]
+    long = (callwords.refuse_long(f, args.get(f), levers.BEFORE_AFTER_WORDS_MAX, "one line") for f in callwords.PICTURE)
+    out += [x for x in long if x]
     goals = args.get("non_goals")
     if callwords.list_given(goals) and (not isinstance(goals, list) or not all(isinstance(g, str) for g in goals)):
         return [*out, "non_goals isn't a list of words"]
@@ -113,7 +110,7 @@ def _unpictured(args: Mapping[str, object], record: Record) -> list[str]:
         callwords.read_said(args.get("after")) or spec["after"]
     )
     if sizing and not has:
-        return ["before and after: what happens now and once it's done, a few words each"]
+        return ["before and after: what the person sees now and once it's done, the exact screen, number or message"]
     return []
 
 

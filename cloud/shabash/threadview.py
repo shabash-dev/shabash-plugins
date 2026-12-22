@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from typing import Optional
     import records_task
 
-    from records_carried import DecisionLine, DesignShown, ListStep, ReviewComment, StepPlan, TestLine
+    from records_carried import DesignShown, ListStep, ReviewComment, StepPlan, TestLine
     from records_plan import Choice
 
 DONE_KINDS = ("Feature", "Refactor")  # a done ask of these says Done; of any other, Fixed (standards/docs.md)
@@ -359,52 +359,11 @@ def list_review_comments(record: records_task.Record) -> list[ReviewComment]:
 def build_design(record: records_task.Record) -> Optional[DesignShown]:
     """Return a typed thread's latest plan as the Work tab draws it, or None with no plan.
 
-    Its decisions and the ways it turned down, under Decisions; its risks under What could go wrong, each tested once
-    its check has passed (a check's state reads as of its last commit, threadrecord.fold_events). Each ask's own plan is
-    its step's (step_plan)."""
+    The ways it picked, then those it turned down, under Decisions. Its risks stay in the record, for the agent and the
+    plan's reader. Each ask's own plan is its step's (step_plan)."""
     plan = record["plan"]
     if not plan:
         return None
-    passed = {c["id"] for c in record["checks"] if c["state"] == "passed"}
     picked: list[Choice] = [{"picked": True, "way": d["picked"], "why": d["why"]} for d in plan.get("decisions", [])]
     down: list[Choice] = [{"picked": False, "way": t["way"], "why": t["why"]} for t in plan.get("turned_down", [])]
-    return {
-        "choices": picked + down,
-        "risks": [
-            {"text": k["text"], "then": k.get("then", ""), "tested": k.get("check") in passed}
-            for k in plan.get("risks", [])
-        ],
-    }
-
-
-def list_decisions(record: records_task.Record) -> list[DecisionLine]:
-    """Return the decisions made after the plan, in the order made.
-
-    A typed thread's decisions made after its plan (each `decision` line, add_decision's), in the order made, as
-    the Work tab's Decisions lists them: its ID, words and why, the result it closed with, and what it names, by
-    that thing's words (an ask's, a check's) or a commit's sha, 7 long. One its step already says isn't listed twice:
-    a question's answer, the one that ended an ask, and the last one that says an open ask isn't finished (build_step).
-    """
-    asks = {a["id"]: a["text"] for a in record["asks"]}
-    open_again = {a["id"] for a in record["asks"] if a["unfinished"]}
-    last = {d.get("ask"): d["id"] for d in record["decisions"] if d.get("result") == recordlines.NOT_FINISHED}
-    on_step = {a["decision"] for a in record["asks"]} | {i for ask, i in last.items() if ask in open_again}
-    checks = {c["id"]: c["text"] for c in record["checks"]}
-    lines = {d["at"]: d["text"] for d in record["dropped_lines"]}  # a moved thread's `You:` steps taken off
-    out: list[DecisionLine] = []
-    for d in record["decisions"]:
-        if d.get("question") or d["id"] in on_step:
-            continue
-        x: DecisionLine = {"id": d["id"], "text": d["text"], "why": d["why"]}
-        if d.get("result"):
-            x["result"] = d["result"]
-        if d.get("ask") in asks:
-            x["ask"] = asks[d["ask"]]
-        if d.get("line") in lines:
-            x["ask"] = lines[d["line"]]  # the step it names, shown where an ask's words are
-        if d.get("check") in checks:
-            x["check"] = checks[d["check"]]
-        if d.get("commit"):
-            x["commit"] = d["commit"][:7]
-        out.append(x)
-    return out
+    return {"choices": picked + down}

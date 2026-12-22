@@ -110,7 +110,7 @@ def task_description() -> str:
     It's save_task's: SAVE_TASK, the git rule for the repo this helper was started in, as its who-does-git
     block and Claude Code's settings there say now (a folder in no repo the person ticked, as one an agent
     starts every chat's helper in may be: Claude Code's own settings only), WITH_WORK, and the copy brief
-    for the lines it writes, the thread's name and its steps (standards.build_brief).
+    for the lines it writes: the thread's name, its steps, and its before and after (standards.build_brief).
     """
     import repotop, work_level  # the hooks' own: the repo a folder is in, the person's choices for it, its level
 
@@ -122,8 +122,8 @@ def task_description() -> str:
             root or None, c=repotop.choices(here) if root else None, told=work_level.told_level(root or None)
         )
         + WITH_WORK
-        + " How to write the thread's name and steps: "
-        + standards.build_brief("name", "step")
+        + " How to write the thread's name, steps, and before and after: "
+        + standards.build_brief("name", "step", "change")
     )
 
 
@@ -279,11 +279,10 @@ TOOLS: list[dict[str, object]] = [
                 "success": _text("With `work` fix or change: how the person will know it's solved, in one line"),
                 "non_goals": _texts("What this task leaves out on purpose, one line each; none when nothing is"),
                 **{
-                    k: _text(f"With `work` fix or change: {said}, {levers.PICTURE_WORDS_MAX} words at most (one box)")
+                    k: _text(f"With `work` fix or change: {said}, {levers.BEFORE_AFTER_WORDS_MAX} words at most")
                     for k, said in (
-                        ("start", "what starts it, as the person does it (they press Export)"),
-                        ("before", "what happens now, as the person sees it"),
-                        ("after", "what happens once it's done"),
+                        ("before", "what the person sees now"),
+                        ("after", "what they see once it's done"),
                     )
                 },
                 "questions": _list(
@@ -452,8 +451,8 @@ TOOLS += [
             },
         },
         checks=_list(
-            "How each ask is checked, one an ask at least; a saved check keeps its `id`. How to write a check's text: "
-            + standards.build_brief("check"),
+            "How each ask is checked, one an ask at least; a saved check keeps its `id`. How to write a check's text, and each way in `decisions`, `turned_down` and "
+            "an ask's own plan: " + standards.build_brief("check", "decision"),
             ask=_text("The ask it checks (R1)"),
             text=_text("What to try to see it works, starting with the verb"),
             whose={"type": "string", "enum": list(kinds.CHECK_WHOSE), "description": "Who runs it"},
@@ -524,7 +523,7 @@ TOOLS += [
         "Save a decision",
         "Save a decision made while working, or the answer to an ask or a question, on this chat's thread. With `result` "
         "it ends the ask or check it names, and shows under that ask; Not finished opens an ask again.",
-        text=_text("What was decided, or the answer"),
+        text=_text('What was decided, or the answer; the person is "you", never their name'),
         why=_text("Why, in one short line: with `result` it's the line under the ask"),
         ask=_text("The ask it's about (R1)"),
         check=_text("The check it's about (C1)"),

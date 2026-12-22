@@ -35,8 +35,8 @@ any error is written down and means no opinion.
                               so is changing Claude Code's chat records, where the commit checks read what ran
   a chat Shabash opened       never opens Claude Code's settings files, and one opened to write one file writes only it
                               (chatlock.py)
-  an agent Claude Code sends  a helper sent to work while its chat does, in the chat's own folder, that can change
-                              files, unless its prompt says why (`Same folder:`): _agent_folder; Git reminders
+  a helper agent sent        by any agent, to work while its session does, in the session's own folder, that can
+                              change files, unless its prompt says why (`Same folder:`): _agent_folder; Git reminders
   an edit of a tracked file   with Plan before coding on, in a recorded change past levers.PLAN_LINES while an open ask has
                               no saved plan, or in a recorded question, until it is sized again; with the
                               plan-approval block, in a recorded fix or change until the person approved its last
@@ -58,7 +58,7 @@ import json, os, sys, time  # subprocess loads in shared_checkout_answer, the on
 TYPE_CHECKING = False  # typing is for the type checker only: this runs on every step Claude takes
 if TYPE_CHECKING:
     import subprocess
-    from chat_place import OnGitHub
+    from chat_place import ChatPlace, OnGitHub
     from session_types import Event
     from typing import Callable, Mapping
 
@@ -853,32 +853,35 @@ SAME_FOLDER = "Same folder"
 
 
 def _agent_folder(e: Event, home: str, inp: Mapping[str, object]) -> Said | None:
-    """Say why Claude Code's Agent call is held for sending a helper into the chat's own folder, or None.
+    """Say why a helper agent sent into its session's own folder is held, or None.
 
-    One writer per folder: a helper that works while its chat works, in the same checkout, can lose the chat's edits
-    (its `git checkout -- <file>`) and leave changes that block the chat's commits. Held when all of these hold:
+    One writer per folder: a helper that works while its session works, in the same checkout, can lose the session's
+    edits (its `git checkout -- <file>`) and leave changes that block the session's commits. Every agent's step that
+    starts a helper comes as Claude Code's Agent (agentio.normalize: Claude Code's Agent, Copilot's task, Grok's
+    spawn_subagent, OpenCode's task and subagent, Cursor's subagentStart). Held when all of these hold:
 
-      it works at the same time as its chat: not sent with run_in_background false. Claude Code sends a subagent to
-      the background unless told to wait (code.claude.com/docs/en/sub-agents), and the flag is seldom sent at all
-      it can change files: its type isn't one agent_claude.IN_CHATS_FOLDER names; a type not named, or none, can
-      it has no worktree of its own: no isolation "worktree"
-      its prompt gives no `Same folder: <why>` line (rulebook.reason_given), the P1 way past
-      Claude Code's chat, in a ticked repo on a branch, where its agents commit (agentwork.commits_here), with the rule on
+      it works at the same time as its session: not sent with run_in_background false. Claude Code sends a subagent
+      to the background unless told to wait (code.claude.com/docs/en/sub-agents), OpenCode always does, and the others'
+      events don't say, so a helper is taken to work beside its session unless its step says it waits
+      it can change files: its type isn't one of its agent's helpers_in_folder (agents.Profile); a type not named, or
+      none, can
+      it has no worktree of its own (_own_worktree)
+      its input gives no `Same folder: <why>` line (rulebook.reason_given), the P1 way past
+      a local session, in a ticked repo on a branch, where its agents commit (agentwork.commits_here), with the rule on
 
-    The words say to send it with isolation "worktree", where it commits on a branch of its own, and how to wait
-    for it or say why it shares the folder. Only Claude Code's: no other agent's hook says a helper's settings before it
-    starts.
+    One reason for every agent: give the helper a worktree of its own, with its tool's option where it has one, or
+    one made with `git worktree add` and named in its prompt. Shabash makes none itself (decision 1).
     """
-    import agent_claude, rulebook
+    import rulebook
 
-    if agentio.profile(e).id != "claude" or e.get("cloud"):
+    if e.get("cloud"):
         return None
     if inp.get("run_in_background") is False or inp.get("isolation") == "worktree":
         return None
-    if inp.get("subagent_type") in agent_claude.IN_CHATS_FOLDER:
+    if inp.get("subagent_type") in agentio.profile(e).helpers_in_folder:
         return None
-    prompt = inp.get("prompt")
-    if isinstance(prompt, str) and rulebook.reason_given(SAME_FOLDER, prompt):
+    said = "\n".join(v for v in inp.values() if isinstance(v, str))  # its prompt, description and type
+    if rulebook.reason_given(SAME_FOLDER, said):
         return None
     with agentio.traced("before_tool agent_folder"):  # never in the way: written down, and the call goes on
         import agentwork, chat_place, repotop
@@ -886,16 +889,36 @@ def _agent_folder(e: Event, home: str, inp: Mapping[str, object]) -> Said | None
         place = chat_place.place_or_copy(str(e.get("cwd") or ""), None, home)
         if not place or place.branch is None or not agentwork.commits_here(place.folder):
             return None
+        if _own_worktree(place, inp, said):
+            return None
         yes = repotop.due(place.folder).rule("R-agent-folder")
         if yes:
             return yes.refuse(
-                'send this agent with `isolation: "worktree"`. It works while you do, in your folder, where its git '
-                "steps can undo your edits and its changes can block your commits. In a worktree it commits on a "
-                "branch of its own, which you merge into yours once it's done. To wait for it instead, send it with "
-                "`run_in_background: false`. If it has to work in this folder, add a line "
+                "give this helper a worktree of its own. It works while you do, in your folder, where its git steps "
+                "can undo your edits and its changes can block your commits. Send it with your tool's worktree option "
+                '(Claude Code\'s `isolation: "worktree"`), or make one with `git worktree add <folder> -b <branch>` '
+                "and put that folder's full path in its prompt; it commits on that branch, which you merge into yours "
+                "once it's done. To wait for it instead, send it so you wait for it (Claude Code's "
+                "`run_in_background: false`). If it has to work in this folder, add a line "
                 f"`{SAME_FOLDER}: <why it can't work in a worktree>` to its prompt and send it again."
             )
     return None
+
+
+def _own_worktree(place: ChatPlace, inp: Mapping[str, object], said: str) -> bool:
+    """Say whether a helper's step sends it to a worktree other than its session's.
+
+    Either its step names the branch it works on, and that's not the session's (Cursor's git_branch), or what it's
+    sent names the full path of one of the repo's worktrees that's on another branch (`git worktree list`), as one
+    the session made with `git worktree add` for it. A path counts whole, never as the start of a longer one.
+    """
+    import chat_place, re
+
+    branch = inp.get("git_branch")
+    if isinstance(branch, str) and branch and branch != place.branch:
+        return True
+    copies = chat_place.worktrees(place.folder, 3) or []
+    return any(b != place.branch and re.search(re.escape(path) + r"(?![\w.-])", said) for path, b in copies if path)
 
 
 def _plan_first(e: Event, home: str, tool: str, inp: Mapping[str, object]) -> Said | None:

@@ -26,7 +26,7 @@ TOOLS = {
     "grep": "Grep",
     "list_dir": "Glob",
     "web_search": "WebSearch",
-    "spawn_subagent": "Task",
+    "spawn_subagent": "Agent",  # a helper it starts, as Claude Code's Agent
 }
 
 
@@ -119,6 +119,8 @@ PROFILE: dict[str, object] = dict(
         **agent_shared.HOOK_SHAPES,
         "version_field": "hookEventName",
         "hook_tools": TOOLS,
+        # its built-ins that never edit or run a shell (docs.grok.com/build: explore, plan)
+        "helpers_in_folder": frozenset({"explore", "plan"}),
         "hook_fields": {
             # the event's name: its docs send Claude's as hook_event_name beside it, which is kept where both come
             "hookEventName": "hook_event_name",

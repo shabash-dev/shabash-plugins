@@ -136,7 +136,7 @@ PROFILE: dict[str, object] = dict(
     runs_checkout_guard=False,
     checks_unread=None,
     settings_files=("settings.json", "settings.local.json"),
-    **agent_shared.HOOK_SHAPES,
+    **{**agent_shared.HOOK_SHAPES, "helpers_in_folder": IN_CHATS_FOLDER},
     hook_fallback={},
     # Claude Code heads every blocked prompt "operation blocked by hook", so the line says that's the command working
     blocked_says='Claude Code says "blocked" because Shabash stops this prompt on purpose, before Claude sees it.',

@@ -117,8 +117,7 @@ if TYPE_CHECKING:
         problem: str  # the problem as the person sees it
         success: str  # how they'll know it's solved
         non_goals: list[str]  # what it leaves out on purpose
-        start: str  # its picture, each one box: what starts it, what happens now, and once it's done
-        before: str
+        before: str  # its picture, each one line: what the person sees now, and once it's done
         after: str
 
     from records_carried import ReviewComment  # a PR's review comment, as a `reviewed` line keeps it

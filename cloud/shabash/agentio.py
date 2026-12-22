@@ -350,6 +350,9 @@ def normalize(raw: object) -> Event:
         if t and profile(e).hook_tools:  # Grok's own tool names; an MCP tool is server__tool (its docs, matcher)
             mcp = t if t.startswith("mcp__") or "__" not in t else "mcp__" + t
             e["tool_name"] = profile(e).hook_tools.get(t, mcp)
+        if e.get("tool_name") == "Agent" and profile(e).helper_fields:  # a helper's input, in Claude Code's names
+            named_in = profile(e).helper_fields
+            e["tool_input"] = {named_in.get(k, k): v for k, v in tool_input(e).items()}
         return _as_gh(e)
     named = e.get("hook_event_name") or ""
     e["cursor_event"] = named
@@ -358,6 +361,10 @@ def normalize(raw: object) -> Event:
     inp = tool_input(e)
     if named in own.shell_events:  # a shell step reported on its own: as Bash
         e["tool_name"], inp = "Bash", {"command": e.get("command") or inp.get("command") or ""}
+        e["tool_input"] = inp
+    elif named in own.helper_events:  # a helper about to start, reported on its own: as Claude Code's Agent step
+        sent_fields: Mapping[str, object] = e
+        e["tool_name"], inp = "Agent", {to: sent_fields[k] for k, to in own.helper_fields.items() if k in e}
         e["tool_input"] = inp
     elif e.get("tool_name"):
         t = e["cursor_tool"] = str(e["tool_name"])  # Cursor's own name, what its matchers read (twin)
