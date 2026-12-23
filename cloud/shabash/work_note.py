@@ -603,6 +603,8 @@ def _naming_words(
         f"then `short: <{short}>`, `work: <fix|change|question>`, {note_text.STEPS} `- [ ] step` lines, "
         f"{note_text.ASKED}, its kind under each (`  Feature`), `before: <now>`, `after: <once done>` unless a question"
     )
+    if not agentio.has_helper(agentio.caller()):  # its file makes a list, not a record (mark_box.file_record)
+        todo = f"then `short: <{short}>`, {note_text.STEPS} `- [ ] step` lines, {note_text.ASKED}"
     other = ""
     if tool or helper:
         how = f"(verb-first outcome, in the user's words) with the `save_task` tool of the `shabash` MCP server, session `{sid}`"

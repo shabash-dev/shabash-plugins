@@ -100,6 +100,20 @@ def codex() -> bool:
     return AGENT["name"] == "codex"
 
 
+def agent_title() -> str:
+    """The agent whose history this run reads, as its maker writes it."""
+    return "Codex" if codex() else "Claude Code"
+
+
+def count(n: int, noun: str) -> str:
+    """A number with its noun: "1 prompt", "2 prompts"."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def last_days(days: int) -> str:
+    return "last day" if days == 1 else f"last {days} days"
+
+
 def no_history() -> str:
     return (
         "No Codex history on this computer (~/.codex/history.jsonl)."
@@ -272,7 +286,7 @@ def cut(text: str, n: int) -> str:
 
 
 def print_session(sid: str, s: Session, titles: Mapping[str, Optional[str]], kept: Set[str], resume: bool) -> None:
-    print(f"- {stamp(s['last'])} · {titles.get(sid) or cut(s['asks'][0], 80)} · {len(s['asks'])} prompts")
+    print(f"- {stamp(s['last'])} · {titles.get(sid) or cut(s['asks'][0], 80)} · {count(len(s['asks']), 'prompt')}")
     print(f"  first ask: {cut(s['asks'][0], 200)}")
     if len(s["asks"]) > 1:
         print(f"  last ask: {cut(s['asks'][-1], 240)}")
@@ -291,9 +305,9 @@ def threads(days: int, here: bool) -> None:
         return print(no_history())
     groups = by_project(found, project_of(os.getcwd()) if here else None)
     if not groups:
-        return print(f"No Claude Code sessions in the last {days} days" + (" in this project." if here else "."))
+        return print(f"No {agent_title()} sessions in the {last_days(days)}" + (" in this project." if here else "."))
     titles, kept = session_titles(sid for _, items in groups for sid, _ in items[:12])
-    print(f"# {'Codex' if codex() else 'Claude Code'} sessions, last {days} days\n")
+    print(f"# {agent_title()} sessions, {last_days(days)}\n")
     for root, items in groups:
         print(f"## {folder_name(root)}" + (f"  ({root})" if root else ""))
         for sid, s in items[:12]:
@@ -312,7 +326,7 @@ def print_git(root: Optional[str], start: datetime.datetime, limit: int) -> None
     branch = git(root, "branch", "--show-current")
     if branch:
         changed = len(git(root, "status", "--porcelain").splitlines())
-        print(f"branch: {branch}" + (f" · {changed} files not committed" if changed else ""))
+        print(f"branch: {branch}" + (f" · {count(changed, 'file')} not committed" if changed else ""))
     me = git(root, "config", "user.email")
     if not me:
         return print("commits: none shown, this repo has no git email set") if branch else None
@@ -341,7 +355,7 @@ def report(start: datetime.datetime, heading: str, git_limit: int, per_project: 
     titles, kept = session_titles(sid for _, items in groups for sid, _ in items[:per_project])
     print(heading + "\n")
     if not groups:
-        print("No Claude Code sessions since then.")
+        print(f"No {agent_title()} sessions since then.")
     for root, items in groups:
         print(f"## {folder_name(root)}")
         print_git(root, start, git_limit)
@@ -358,7 +372,7 @@ def standup() -> None:
 
 def brag(days: int) -> None:
     start = days_ago(days).replace(hour=0, minute=0, second=0, microsecond=0)
-    report(start, f"# Since {start:%d %B %Y} ({days} days)", 60, 20)
+    report(start, f"# Since {start:%d %B %Y} ({count(days, 'day')})", 60, 20)
 
 
 def search(words: List[str], days: int) -> None:
@@ -375,9 +389,10 @@ def search(words: List[str], days: int) -> None:
     ]
     hits.sort(key=lambda h: -h[1]["last"])
     if not hits:
-        return print(f"No session in the last {days} days has a prompt with all of: {' '.join(words)}")
+        return print(f"No session in the {last_days(days)} has a prompt with all of: {' '.join(words)}")
     titles, kept = session_titles(sid for sid, _, _ in hits[:15])
-    print(f"# Sessions matching: {' '.join(words)} ({len(hits)} found, newest 15 shown)\n")
+    shown = f"{len(hits)} found" + (", newest 15 shown" if len(hits) > 15 else "")
+    print(f"# Sessions matching: {' '.join(words)} ({shown})\n")
     for sid, s, ask in hits[:15]:
         print(f"## {folder_name(project_of(s['folder']))}")
         print(f"  matched: {cut(ask, 240)}")

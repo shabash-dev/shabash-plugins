@@ -6,14 +6,22 @@ out turns, not by watching its temperature: make's jobserver gives every make un
 slots (GNU make manual, "Job Slots"), cargo waits on a lock on its build folder ("Blocking waiting for file lock"),
 and a CI concurrency group runs one job of the group at a time (GitHub Actions, `concurrency:`). On a Mac the same
 turn is a lock on one file: `/usr/bin/lockf` (BSD's lockf(1), on every Mac) holds it while its command runs and the
-next one waits, released when its command ends however it ends, a background child it left included. So the note
+next one waits, released when its command ends however it ends, even if a child it left still runs. So the note
 names one lock for every session, LOCK in Shabash's data folder, made here as the note is said: lockf only opens a
 file that's there to read, so an agent whose sandbox can't write Shabash's folder can still take its turn.
 
-Turned down: running the job at background priority (macOS `taskpolicy -b`, the background QoS class in Apple's
-Energy Efficiency Guide for Mac Apps), since that class throttles disk I/O as well as CPU and a test with a time limit
-then fails for no fault of its own; and `nice`, which moves no work off the performance cores. Either keeps every job
-running at once; the lock keeps one.
+Turns go in the order they were asked for: lockf's man page says -k guarantees it, and tests/test_loadcheck.py holds
+it. So the note has the job wait in the background, where no step limit ends the wait and sends it to the back
+(the heavy-jobs record in docs/decisions/). Codex and Cursor can both keep a command running past
+its step, but `codex exec` ends it with the turn and Cursor may, so the note says to wait there. To see the queue,
+`ps -axo pid,etime,command | grep '[l]ockf.*heavy.lock'` lists each job with the time since it asked, and the lockf
+that `pgrep -P <pid>` finds a child of has the turn.
+
+Turned down: a few slots or a queue of Shabash's own, which need a program to hand out the turns, where Shabash runs
+no commands and lockf is on every Mac; running the job at background priority (macOS `taskpolicy -b`, the background
+QoS class in Apple's Energy Efficiency Guide for Mac Apps), since that class throttles disk I/O as well as CPU and a
+test with a time limit then fails for no fault of its own; and `nice`, which moves no work off the performance cores.
+Either of the last two keeps every job running at once; the lock keeps one.
 
 What counts as heavy, read from each simple command a line runs (cmdwords' split, wrappers such as `env`, `timeout`
 and `npx` taken off, and each line handed to `bash -c` or `eval` read too):
@@ -139,12 +147,12 @@ def share_note(yes: Yes, lock: str) -> Said:
     """What the agent is told before its first heavy job in a session."""
     import levers  # lazy: only a heavy step loads it
 
-    wait = levers.HEAVY_LOCK_WAIT_SECONDS
+    wait, step_wait = levers.HEAVY_LOCK_WAIT_SECONDS, levers.HEAVY_LOCK_STEP_WAIT_SECONDS
     return yes.tell(
-        "Shabash: other sessions on this Mac run tests, builds and headless browsers too. Take turns: start each "
-        f"with `{LOCKF} -k -t {wait} {shlex.quote(lock)} <command>`, which waits up to {wait // 60} minutes for its "
-        "turn, and give the step a time limit that covers the wait and the job. Exit 75 means the turn was still "
-        "taken: run it again. Leave servers and watch modes out. Don't mention this note unless asked."
+        "Shabash: other sessions on this Mac run heavy jobs too. Take turns: run each test, build or headless browser "
+        f"in the background with `{LOCKF} -k -t {wait} {shlex.quote(lock)} <command>`. If it can't run there, use "
+        f"`-t {step_wait}` and a step limit covering wait and job. If ending your turn would stop it, wait. Exit 75 "
+        "means no turn: run it again. Skip servers and watch modes. Don't mention this note unless asked."
     )
 
 

@@ -1,12 +1,12 @@
-# Standup, brag doc and session search for Claude Code and Codex
+# Find old Claude Code and Codex sessions, and write your standup from them
 
-A free plugin that writes your daily standup and brag doc from your Claude Code and Codex sessions. It finds an old session from a word you remember, gives you the command to resume it, and exports a chat as markdown. It can also check what your agent finished against what you asked for.
+A free plugin that finds an old session from a word you remember and gives you the command to resume it. It also writes your daily standup and brag doc from your sessions and commits, exports a session as markdown, and checks what your agent finished against what you asked for.
 
 It works in Antigravity, Claude Code and Codex, on the computer where you use Claude Code or Codex.
 
 ## Before you install
 
-- Python 3 on your computer (`python3 --version` prints it).
+- Python 3 on your computer.
 - Claude Code or Codex used on the same computer: the plugin reads the history they keep there.
 
 ## Skills
@@ -24,7 +24,7 @@ In Claude Code the same skills are `/shabash:standup`, `/shabash:search` and so 
 ## Examples
 
 - "Write my standup" gives you Yesterday, Today and Blockers in one block to paste.
-- "Find the session where I fixed the login bug" lists the best matches with `claude --resume <id>` for each.
+- "Find the session where I fixed the login bug" lists the best matches with the command to resume each one.
 - "Write my brag doc for this quarter" groups your commits and sessions into what you shipped.
 - "Did we cover everything I asked for?" shows each request with the evidence that it's done, or what's missing.
 
@@ -36,8 +36,6 @@ It makes no network calls and sends nothing to Shabash. What it prints goes to y
 
 The board (`scripts/board.py`) runs on your computer and shows only the report your agent sends it in this session. It saves nothing and makes no network calls. Without your yes to a repo, `/overview` uses this session alone; Git and GitHub are each a separate choice you make when it asks.
 
-Each answer ends with one line linking to Shabash.
-
 ## Licence
 
-Open source under the MIT licence ([LICENSE](LICENSE)). The licence covers the code, not the Shabash name or logo. See also the [terms](https://shabash.tech/terms/) and the [privacy notice](https://shabash.tech/privacy/#free-plugins-for-claude-code). Made by Wonders AI, Inc. Not affiliated with Anthropic, OpenAI or Google.
+Open source under the MIT licence (see LICENSE in this folder). The licence covers the code, not the Shabash name or logo. The terms and the privacy notice are linked from the plugin's manifest. Made by Wonders AI, Inc. Not affiliated with Anthropic, OpenAI or Google.

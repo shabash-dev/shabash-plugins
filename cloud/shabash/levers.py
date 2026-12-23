@@ -290,8 +290,9 @@ ASKS_EVER_MAX = 99
 # R-lean-chat, 36 words once a chat on its first prompt), where a fix of one ask must stay under half a whole
 # three-ask change; each block the person adds, told once a chat before it refuses a step (rulebook.HOLDS); and the
 # note to take turns on the Mac's shared lock before a session's first test run (loadcheck.share_note, rule
-# R-share-load, 72 words once a session, with the time limit to give the step and what exit 75 means), since several
-# sessions' runs at once heat the Mac and slow each other: 868 with every block on, and no more than before with none
+# R-share-load, 72 words once a session, with where to run the job, how long to wait and what exit 75 means), since
+# several sessions' runs at once heat the Mac and slow each other: 870 with every block on, and no more than before
+# with none
 THREAD_WORDS_MAX = 880
 # the most characters a list's Owner, Company or Short line holds (checklist_text.OWNER, COMPANY and SHORT read no more,
 # each by its own pattern), so a name an agent sends longer is refused, not cut (callrefusals.list_missing)
@@ -506,12 +507,15 @@ TRACKER_PROJECT_PAGES_AT_MOST = 8
 # ---------- Checklists (listindex.py, listread.py, listwrite.py) ----------
 
 # How long an agent's heavy job (a test run, a build, a headless browser) waits for its turn on the Mac's shared lock
-# before lockf gives up with exit code 75 (loadcheck.share_note, rule R-share-load), and the agent hears so rather
-# than waiting with no end (standards/concurrency.md: a wait has a limit). The wait and the job run inside one step of
-# the agent's, which has its own time limit (Claude Code's: 2 minutes unless the step asks for more, 10 at most), and a
-# wait the agent cuts off never reaches exit 75. Five minutes leaves the job five in a 10-minute step; a turn still
-# taken then is run again. At 30 minutes no wait could end in 75.
-HEAVY_LOCK_WAIT_SECONDS = 300
+# before lockf gives up with exit code 75 (loadcheck.share_note, rule R-share-load), so a wait has a limit
+# (standards/concurrency.md). lockf -k gives turns in the order they were asked for, so a wait that ends early and is
+# asked again starts at the back: agents told 5 minutes wrote waits of up to 4 hours of their own to keep their place.
+# So the job runs as a background step, which has no step limit, and waits up to those 4 hours.
+HEAVY_LOCK_WAIT_SECONDS = 4 * 60 * 60
+# The same wait for an agent that can't run a step in the background: the wait and the job share one step, which has
+# its own time limit (Claude Code's: 2 minutes unless the step asks for more, 10 at most), and a wait the agent cuts
+# off never reaches exit 75. Five minutes leaves the job five in a 10-minute step.
+HEAVY_LOCK_STEP_WAIT_SECONDS = 300
 # How long a writer of a company's checklist index waits for another to let go of its lock. A writer holds it for a
 # few milliseconds; past the wait the write is refused, with the error said, and never made without the lock, which
 # could undo another writer's: a refused write is said, where one made over another's would be lost without a

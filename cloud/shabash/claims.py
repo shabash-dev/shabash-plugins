@@ -26,7 +26,8 @@ if TYPE_CHECKING:
 
 NO_GIT = "no repo Shabash tracks has that commit. Give the whole ID git shows for it, or its PR's link as `pr`"
 SEVERAL = "several commits start with that ID. Give the whole ID"
-MERGE = "it's a merge. Give the commit it merged, or its PR's link as `pr`"
+# names the commit to give rather than the PR: a PR that isn't the thread's is refused back to its commit (NO_NAME)
+MERGE = "it's a merge. Give the last commit on its branch that isn't a merge"
 TAKEN = (
     "{who} has it: {why}. Name a commit or PR made for this task, or call save_task with that task to record it there"
 )
@@ -35,7 +36,7 @@ NO_LINK = "give its link as `pr` (https://github.com/owner/repo/pull/{n})"
 NO_ANSWER = "GitHub didn't say which task its branch or description names. Give its commit's ID as `commit` instead"
 NO_NAME = (
     "this chat didn't open it, neither its branch nor its description names this task, and no commit on its branch is "
-    "this chat's or this task's. Give its commit's ID as `commit` instead"
+    "this chat's or this task's. Give the last commit on its branch that isn't a merge as `commit` instead"
 )
 
 

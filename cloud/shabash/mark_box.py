@@ -200,12 +200,13 @@ def file_record(home: str, got: TookMark, text: str, cwd: str | None, place: Pla
     asks, each with the kind on the line under it as its type, and its `before:` and `after:` lines (taskbox.read_record).
     Checked when it's taken (with_record) as save_task's is, so a file and a call make the same record.
 
-    None for a file with no `work:` line, which is taken as a call with no `work` is (its steps the agent's list),
-    for a park or close, and for one from a folder Shabash doesn't track, which has no project to keep a record in
+    None from an agent that can't have the helper (agentio.has_helper): only its calls start and settle a record's
+    asks, so its steps are its own list, which it ticks. None for a file with no `work:` line, which is taken as a
+    call with no `work` is (its steps the agent's list), for a park or close, and for one from a folder Shabash doesn't track, which has no project to keep a record in
     (its mark is kept unplaced, and said: with_thread_id)."""
     import taskbox
 
-    lines = taskbox.read_record(text)
+    lines = taskbox.read_record(text) if agentio.has_helper(agentio.caller()) else {}
     if "work" not in lines or got.get("park") or not chat_place.list_place(home, got, cwd, place)[0]:
         return None
     asks = [{"text": s["text"], **({"type": s["type"]} if "type" in s else {})} for s in got.get("todo") or []]

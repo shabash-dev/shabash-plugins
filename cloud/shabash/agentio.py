@@ -707,6 +707,17 @@ def heard(e: Event, script: str) -> bool:
     return answered(e) and whose_chat.ours(e) and not twin(e, script)
 
 
+def has_helper(agent: str) -> bool:
+    """Whether Shabash's helper can be set up in this agent at all: never in one that gets only its hooks.
+
+    One that can't (Goose, OpenCode, an agent Shabash doesn't list) keeps a task as a list it ticks itself. A recorded
+    thread's list is ticked by the helper's calls alone, so its steps would never be done there.
+    """
+    import kinds
+
+    return bool(agents.get_profile(agent).helper_file) or agent in kinds.SAVE_FORMS
+
+
 def helper_ready(agent: str, call: str | None = None) -> bool:
     """Whether Shabash's helper is set up in this agent, so it can save its work without asking.
 

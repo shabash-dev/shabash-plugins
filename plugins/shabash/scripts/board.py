@@ -92,7 +92,7 @@ def respond(req: dict[str, Any]) -> dict[str, Any]:
             if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
             else "2025-11-25",
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "shabash-board", "version": "0.4.10"},
+            "serverInfo": {"name": "shabash-board", "version": "0.4.11"},
         }
     elif method == "ping":
         result = {}

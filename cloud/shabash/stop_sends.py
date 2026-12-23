@@ -518,7 +518,9 @@ def next_step(name: str, step: str) -> str:
 PLAN_BOX = "Save the thread's plan with save_plan: its parts replace the old plan's boxes."
 
 
-def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None) -> tuple[str, Expects, str] | None:
+def next_ask(
+    home: str, c: ListFile | None, lv: str | None, company: str | None, calls: bool = True
+) -> tuple[str, Expects, str] | None:
     """Return the line that sends the agent on to a recorded task's next ask, or None when it has none.
 
     It's for a recorded thread's list (threadfiles.thread_of): its first ask with a failed check, else its first
@@ -531,6 +533,8 @@ def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None)
     whose index names the thread's branch. None for a list with no record, or none of its asks to send the agent on
     to. With the line, what it asks for (next_move's, with the thread's ID and its log's last line number), kept in
     the send's mark so the call or check run that answers it counts (send_done), and the ask's words as its step.
+    calls: False for an agent that can't have the helper (agentio.has_helper), which is sent the ask alone: what an
+    ask needs next is a call it doesn't have.
     """
     import endsteps, listindex, threadfiles, threadlog, threadrecord
 
@@ -546,7 +550,7 @@ def next_ask(home: str, c: ListFile | None, lv: str | None, company: str | None)
         return None
     a, step = next((x for x in open_ if x[0]["id"] in failed), open_[0])
     held = listindex.branches_of_thread(company, tid) if company else []
-    move, wants = next_move(record, a, lv, held[0] if len(held) == 1 else None)
+    move, wants = next_move(record, a, lv, held[0] if len(held) == 1 else None) if calls else ("", {})
     expects: Expects = {**wants, "thread": tid, "n": events[-1]["n"] if events else 0} if wants else {}
     return f"Shabash: Next: {a['id']}, {note_text.fence(a['text'])}." + (f" {move}" if move else ""), expects, step
 
@@ -841,11 +845,13 @@ def _typed_next(e: Event, home: str, left: WorkLeft, lv: str | None) -> tuple[st
     if not left.mine or left.back or left.fix or not ((c and c.get("recorded")) or agentio.helper_here(e)):
         return None
     first = left.mine[0]
-    typed = next_ask(home, c, lv, left.w.project["key"] if left.w else None)
+    calls = agentio.has_helper(agentio.profile(e).id)
+    typed = next_ask(home, c, lv, left.w.project["key"] if left.w else None, calls)
     if typed:
         words, expects, step = typed
         return words, expects, first if expects.get("tool") == "save_plan" else step
-    return (f"Shabash: Next: {note_text.fence(first)}. {PLAN_BOX}", {}, first) if c and c.get("recorded") else None
+    box = f" {PLAN_BOX}" if calls else ""
+    return (f"Shabash: Next: {note_text.fence(first)}.{box}", {}, first) if c and c.get("recorded") else None
 
 
 def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str | None:

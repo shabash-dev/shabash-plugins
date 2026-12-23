@@ -1,6 +1,6 @@
 {
   "name": "shabash",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "description": "Write your daily standup and brag doc from your Claude Code and Codex sessions. Find, resume and export old sessions, stop Claude Code deleting them after 30 days, and check what your agent finished.",
   "author": {
     "name": "Shabash",

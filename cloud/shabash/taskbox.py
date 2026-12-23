@@ -252,8 +252,9 @@ def _read_lines(text: object) -> _Said:
         elif colon and key == "route":
             candidate = rest.strip().lower()
             route = candidate if kinds.is_task_route(candidate) else None
-        elif colon and key in RECORD_LINES and task:
-            said[key] = clean_line(rest, RECORD_LINES[key])  # once the task is named: `After: the launch, …` names one
+        elif colon and key in RECORD_LINES and (task or key == "work"):
+            # before and after once the task is named: `After: the launch, …` names one, and `work: …` never does
+            said[key] = clean_line(rest, RECORD_LINES[key])
         elif not task and line.strip() and not steps_own:
             task = clean_line(_MARK.sub("", line), 120)
     return _Said(task, later, day, said, repos, route, todo)
