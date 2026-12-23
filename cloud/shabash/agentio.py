@@ -71,6 +71,10 @@ def agent_of(e: Event) -> str:
         # a server's chat the Mac hands on from its inbox, read there by Shabash's reader: one with no profile
         # (agents.SERVER_ONLY) the hooks treat as Claude Code's (profile), keeping the word
         return str(e["agent"])
+    if _flag("other") in _args():
+        # the command the person's own agent runs, which only the prompt Shabash gave them for it carries: first, since
+        # that agent may copy another's event fields
+        return "other"
     for a, p in agents.PROFILES.items():  # an agent whose events carry a field or names of its own (Cursor's, Grok's)
         if (p.version_field and p.version_field in e) or e.get("hook_event_name") in p.hook_events:
             return a
@@ -342,6 +346,8 @@ def normalize(raw: object) -> Event:
         return {}  # never: kept holds only what fits
     e = kept
     e["agent"] = agent_of(e)
+    if e["agent"] == "other":
+        e.pop("transcript_path", None)  # Setup says none of its files are read: no hook is given one to open
     _CALLER[:] = [agents.find_agent(e)]
     if not cursor_format(e):
         if cwd := e.get("cwd"):
@@ -623,9 +629,6 @@ def decide(e: Event, reason: str) -> HookAnswer:
         decision, word, why = p.deny_fields
         out[decision], out[why] = word, reason
     return out
-
-
-AGENT_PROCS = set(agents.list_agent_processes())  # Claude Code's, Codex's and the Cursor CLI's processes
 
 
 def twin(e: Event, script: str) -> bool:

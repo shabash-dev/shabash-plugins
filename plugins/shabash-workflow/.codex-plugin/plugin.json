@@ -1,6 +1,6 @@
 {
   "name": "shabash-workflow",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "For people without the Shabash Mac app: reminds your agent to keep a checklist and follow your git steps. Skip it if you have the Mac app, which sends these reminders already.",
   "author": {
     "name": "Shabash",

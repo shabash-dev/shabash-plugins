@@ -22,6 +22,9 @@ if TYPE_CHECKING:
         tools: dict[str, str]  # {program: the path Setup saved}, each a name in TOOLS
 
 
+# the key the program of the agent the person connected themselves is saved under (agents' "other"). It's no program's
+# name: that program may be called anything, so it's never looked for by name, only at the path the person gave
+ANY_NAME = "other-agent"
 TOOLS = (
     "claude",
     "gh",
@@ -32,17 +35,22 @@ TOOLS = (
     "copilot",
     "goose",
     "opencode",
+    ANY_NAME,
 )  # the programs Shabash runs, each at the path Setup saved (codex, cursor-agent, grok, copilot, goose, opencode: only for that agent's work)
+NAMED_TOOLS = tuple(t for t in TOOLS if t != ANY_NAME)  # the ones Find them looks for, each by its name
 HOMEBREW_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]  # Homebrew's, and where some installers put their programs
 SYSTEM_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]  # Apple's own programs, git from its command line tools
 
 
 def tool_ok(name: str, path: object) -> TypeGuard[str]:
-    """A saved path is the tool itself: an absolute path to a program with the tool's name."""
+    """A saved path is the tool itself: an absolute path to a program with the tool's name.
+
+    ANY_NAME's program has the name the person's own agent has, so any program counts for it.
+    """
     return (
         isinstance(path, str)
         and os.path.isabs(path)
-        and os.path.basename(path) == name
+        and (name == ANY_NAME or os.path.basename(path) == name)
         and reads.is_file(path, "setup")
         and os.access(path, os.X_OK)
     )
@@ -146,6 +154,18 @@ def find_program(name: str) -> str | None:
     """
     p = saved_paths().get(name)
     return pick_program(name, {name: p} if p else {})  # pick_program checks it's still that program (runs_here)
+
+
+def list_agent_processes() -> frozenset[str]:
+    """List the names a coding agent's process goes by.
+
+    They're each profile's (procs), and the program's own name, at the path saved now, for the agent the person
+    connected themselves (ANY_NAME). Read once for a whole list of processes, since each call reads the saved paths.
+    """
+    import agents  # lazy: start-up
+
+    other = saved_paths().get(ANY_NAME)
+    return frozenset((*agents.list_agent_processes(), *([os.path.basename(str(other))] if other else [])))
 
 
 def require_program(name: str) -> str:

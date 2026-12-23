@@ -198,7 +198,7 @@ TEMP_ROOTS = ("/private/tmp", "/private/var/folders")
 def shorten_home_path(path: str) -> str:
     """Write a path as Shabash shows one, with a tilde for the person's home folder.
 
-    A path outside the home folder stays as it is (/Users/robin2/x isn't in /Users/robin, so it does too). The one
+    A path outside the home folder stays as it is (/Users/sam2/x isn't in /Users/sam, so it does too). The one
     way every screen, report and hook says a path.
     """
     home = os.path.expanduser("~").rstrip(os.sep)

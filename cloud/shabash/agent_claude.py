@@ -54,8 +54,8 @@ def find_unsaid_reason(e: Mapping[str, object]) -> str | None:
     return "unsaid" if "returnCodeInterpretation" in out else None
 
 
-# the agent types Claude Code may send to work in its chat's own folder, at the same time as the chat, with no worktree
-# of their own (before_tool._agent_folder): its built-in types that can't change a file (Explore and Plan have every
+# the agent types Claude Code may send to work in its chat's own folder, waited for or not, with no worktree of their
+# own (before_tool._agent_folder): its built-in types that can't change a file (Explore and Plan have every
 # tool but Edit, Write and NotebookEdit; web-fetch has WebFetch alone: code.claude.com/docs/en/sub-agents), Shabash's
 # plan reader (Read alone: plugin/agents/shabash-plan-reader.md) and its PR reviewer, which cleans up this branch in
 # place once the chat's edits are done, before the PR opens, where a worktree would start from the default branch

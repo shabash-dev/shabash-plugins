@@ -208,6 +208,7 @@ TEXT = {
     "copilot": _skill_only,
     "goose": _skill_only,
     "opencode": _skill_only,
+    "other": _skill_only,
 }
 
 

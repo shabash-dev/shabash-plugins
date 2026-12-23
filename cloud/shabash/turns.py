@@ -779,4 +779,5 @@ UNTYPED: dict[str, Callable[[Event], bool] | None] = {
     "copilot": None,
     "goose": None,
     "opencode": None,
+    "other": None,
 }

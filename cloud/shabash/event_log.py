@@ -10,7 +10,7 @@ Part of the session-event hook (session_event.py).
 from __future__ import annotations
 
 import os, json, re  # datetime and subprocess load where they're used: after most tool calls neither is needed
-import agentio, agents, base, flags, kinds, levers, own, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
+import agentio, agents, base, flags, kinds, levers, own, programpaths, programruns, reads  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -124,6 +124,7 @@ def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]
     # second: one `ps -p` each
     steps = 20 if surroundings else 5
     table = _ps_table(pid, steps) if surroundings else None
+    names = programpaths.list_agent_processes()
     for i in range(steps):
         if table is not None:
             out = _ps_row(table, pid)
@@ -138,9 +139,7 @@ def _walk(surroundings: bool) -> tuple[str | None, int | None, dict[str, object]
         comm = out[2].strip()
         if out[1] not in ("??", "-") and not tty:
             tty = "/dev/" + out[1]
-        if (
-            claude is None and i < 5 and os.path.basename(comm) in agentio.AGENT_PROCS
-        ):  # Claude Code, Codex or the Cursor CLI
+        if claude is None and i < 5 and os.path.basename(comm) in names:  # a coding agent
             claude = pid
             if not surroundings:
                 break
@@ -302,9 +301,10 @@ def record(e: Event, kind: str) -> dict[str, object]:
     if e.get("transcript_path"):
         rec["transcript"] = e["transcript_path"]  # its last write says whether Claude is still going
     if kind == kinds.NOTIFICATION:
-        if e.get("hook_event_name") == kinds.PERMISSION_REQUEST:  # what it wants to run, as a permission notice says it
+        if e.get("hook_event_name") == kinds.PERMISSION_REQUEST:  # which agent asks, and for what step
             inp = agentio.tool_input(e)
-            what = inp.get("description") or inp.get("command") or e.get("tool_name") or ""
+            # its description, else the tool's name; never the command, which can hold a key (`curl -H "Authorization: …"`)
+            what = inp.get("description") or e.get("tool_name") or ""
             said = f"{agents.name_agent(e['agent'])} needs your permission: "
             rec["msg"] = (said + re.sub(r"\s+", " ", str(what)))[:200]
             rec["type"] = "permission_prompt"

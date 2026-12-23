@@ -12,7 +12,8 @@ come from a plugin's hooks/hooks.json, in Claude Code's nested layout and event 
 (HOOK_FIELDS). Only PreToolUse and Stop can answer: {"decision": "block", "reason"} refuses a step or sends the agent
 on; every other output is only watched, so nothing a hook says reaches the agent's context, and it gets no to-do note.
 A subagent runs its turns through the same steps as the chat that sent it (subagent_handler.rs run_subagent_turn), its
-hooks with them, so a block holds there too.
+hooks with them, so a block holds there too. Its delegate step, which starts one, comes to PreToolUse as Claude Code's
+Agent (TOOLS), its instructions as the prompt.
 """
 
 from __future__ import annotations
@@ -41,6 +42,10 @@ TOOLS = {
     "text_editor": "Edit",
     "developer__read": "Read",
     "read": "Read",
+    # its summon extension's delegate starts a subagent, as Claude Code's Agent; the session waits for it, but each
+    # delegate one message sends runs at the same time ("Delegates cannot coordinate", platform_extensions/summon.rs)
+    "summon__delegate": "Agent",
+    "delegate": "Agent",
 }
 
 # its input's own field names, each as Claude Code's (HookContext in its hooks/mod.rs): the event, the folder, the
@@ -81,7 +86,13 @@ PROFILE: dict[str, object] = dict(
     settings_files=("config.yaml",),
     # matcher_context, which every one of its events carries and no other agent's does, tells them apart; its own
     # field and tool names, as Claude Code's
-    **{**agent_shared.HOOK_SHAPES, "version_field": "matcher_context", "hook_tools": TOOLS, "hook_fields": HOOK_FIELDS},
+    **{
+        **agent_shared.HOOK_SHAPES,
+        "version_field": "matcher_context",
+        "hook_tools": TOOLS,
+        "hook_fields": HOOK_FIELDS,
+        "helper_fields": {"instructions": "prompt"},  # delegate's task (summon.rs DelegateParams)
+    },
     # Claude Code's entries on the events Goose has; a PR receipt after a shell step (its matcher a regex on Goose's
     # own tool name)
     hook_entries={

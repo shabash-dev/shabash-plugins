@@ -35,8 +35,8 @@ any error is written down and means no opinion.
                               so is changing Claude Code's chat records, where the commit checks read what ran
   a chat Shabash opened       never opens Claude Code's settings files, and one opened to write one file writes only it
                               (chatlock.py)
-  a helper agent sent        by any agent, to work while its session does, in the session's own folder, that can
-                              change files, unless its prompt says why (`Same folder:`): _agent_folder; Git reminders
+  a helper agent sent        by any agent, waited for or not, into the session's own folder, that can change files,
+                              unless its prompt says why (`Same folder:`): _agent_folder; Git reminders
   an edit of a tracked file   with Plan before coding on, in a recorded change past levers.PLAN_LINES while an open ask has
                               no saved plan, or in a recorded question, until it is sized again; with the
                               plan-approval block, in a recorded fix or change until the person approved its last
@@ -71,6 +71,7 @@ if TYPE_CHECKING:
 import agentio  # Codex and Cursor run this hook too
 import blocks  # the blocks the person added for each repo, each refusal of a commit, push, PR or merge
 import flags, programpaths  # the person's own switches, and the folders they ticked in Setup
+import othersessions  # what the person's own agent's sessions are made from
 import own  # the data folder's files
 import programruns, reads
 import chat_lines  # the person's words for each hold
@@ -97,6 +98,9 @@ def main() -> None:
         if outside and not agentio.twin(e, "before_tool"):
             refuse(e, *outside)
         return
+    if agentio.agent_of(e) == "other":  # Setup shows that its steps reach Shabash, so a block can hold them
+        with agentio.traced("before_tool other agent"):
+            othersessions.note_event(agentio.session_id(e), kinds.PRE_TOOL, e.get("cwd"))
     if agentio.twin(e, "before_tool"):
         return  # Cursor's copy of a step its own entry checks
     if agentio.profile(e).runs_checkout_guard:
@@ -855,14 +859,15 @@ SAME_FOLDER = "Same folder"
 def _agent_folder(e: Event, home: str, inp: Mapping[str, object]) -> Said | None:
     """Say why a helper agent sent into its session's own folder is held, or None.
 
-    One writer per folder: a helper that works while its session works, in the same checkout, can lose the session's
-    edits (its `git checkout -- <file>`) and leave changes that block the session's commits. Every agent's step that
-    starts a helper comes as Claude Code's Agent (agentio.normalize: Claude Code's Agent, Copilot's task, Grok's
-    spawn_subagent, OpenCode's task and subagent, Cursor's subagentStart). Held when all of these hold:
+    One writer per folder: a helper in its session's checkout works beside the session or beside other helpers, and
+    can lose their edits (its `git checkout -- <file>`) and leave changes that block their commits. A helper the
+    session waits for is no different: Claude Code runs every Agent call sent in one message at the same time, waited
+    for or not (code.claude.com/docs/en/sub-agents), as Goose runs each delegate its message sends, and a hook sees
+    each call alone, so it can't tell one waited-for helper from twelve (ENGINEERING.md §1: no guess). Every agent's
+    step that starts a helper comes as Claude Code's Agent (agentio.normalize: Claude Code's Agent, Copilot's task,
+    Grok's spawn_subagent, OpenCode's task and subagent, Cursor's subagentStart, Goose's delegate, Codex's spawn_agent).
+    Held when all of these hold:
 
-      it works at the same time as its session: not sent with run_in_background false. Claude Code sends a subagent
-      to the background unless told to wait (code.claude.com/docs/en/sub-agents), OpenCode always does, and the others'
-      events don't say, so a helper is taken to work beside its session unless its step says it waits
       it can change files: its type isn't one of its agent's helpers_in_folder (agents.Profile); a type not named, or
       none, can
       it has no worktree of its own (_own_worktree)
@@ -876,7 +881,7 @@ def _agent_folder(e: Event, home: str, inp: Mapping[str, object]) -> Said | None
 
     if e.get("cloud"):
         return None
-    if inp.get("run_in_background") is False or inp.get("isolation") == "worktree":
+    if inp.get("isolation") == "worktree":
         return None
     if inp.get("subagent_type") in agentio.profile(e).helpers_in_folder:
         return None
@@ -894,12 +899,11 @@ def _agent_folder(e: Event, home: str, inp: Mapping[str, object]) -> Said | None
         yes = repotop.due(place.folder).rule("R-agent-folder")
         if yes:
             return yes.refuse(
-                "give this helper a worktree of its own. It works while you do, in your folder, where its git steps "
-                "can undo your edits and its changes can block your commits. Send it with your tool's worktree option "
-                '(Claude Code\'s `isolation: "worktree"`), or make one with `git worktree add <folder> -b <branch>` '
-                "and put that folder's full path in its prompt; it commits on that branch, which you merge into yours "
-                "once it's done. To wait for it instead, send it so you wait for it (Claude Code's "
-                "`run_in_background: false`). If it has to work in this folder, add a line "
+                "give this helper a worktree of its own. In your folder, beside you or the other helpers you send, "
+                "its git steps can undo your edits and its changes can block your commits. Send it with your tool's "
+                'worktree option (Claude Code\'s `isolation: "worktree"`), or make one with `git worktree add '
+                "<folder> -b <branch>` and put that folder's full path in its prompt; it commits on that branch, which "
+                "you merge into yours once it's done. If it has to work in this folder, add a line "
                 f"`{SAME_FOLDER}: <why it can't work in a worktree>` to its prompt and send it again."
             )
     return None

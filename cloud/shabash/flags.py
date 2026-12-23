@@ -353,6 +353,19 @@ def picked_agents(cfg: object = None) -> list[str]:
     return [x for x in a if isinstance(x, str)] if isinstance(a, list) else ["claude"]
 
 
+def find_other_agent(cfg: object = None) -> dict[str, str] | None:
+    """Return the agent the person connected themselves, or None when they gave none.
+
+    It's shabash.config.json → "other_agent": the name they gave it and when they saved it ("at").
+    """
+    cfg = read_settings() if cfg is None else cfg
+    got = cfg.get("other_agent") if isinstance(cfg, dict) else None
+    if not isinstance(got, dict) or not isinstance(name := got.get("name"), str) or not name.strip():
+        return None
+    at = got.get("at")
+    return {"name": name.strip(), "at": at if isinstance(at, str) else ""}
+
+
 def hooks_on(agent: str) -> bool:
     """Whether Shabash's hooks, status line and helper answer this agent on this Mac.
 

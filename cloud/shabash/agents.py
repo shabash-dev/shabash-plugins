@@ -14,7 +14,7 @@ PR receipt carry a copy of each (plugin/hooks/, plugin/scripts/, mac/build.sh) a
 
 from __future__ import annotations
 
-import agent_claude, agent_codex, agent_copilot, agent_cursor, agent_goose, agent_grok, agent_opencode  # each agent's own file: its record, as plain data
+import agent_claude, agent_codex, agent_copilot, agent_cursor, agent_goose, agent_grok, agent_opencode, agent_other  # each agent's own file: its record, as plain data
 from kinds import AGENTS
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
@@ -248,7 +248,8 @@ class Profile:
 #   cloud             what the page calls its cloud ("Open in Claude cloud"), None for an agent with none
 #   logo              its logo as one <svg>: tools/gen_agents.py makes it the page's #i-ag-<id> (state.agentIcon)
 #   home              its own folder (Claude Code's can be moved in Setup: flags.claude_dir)
-#   hooks_file        the file Shabash's hooks go in, as Setup and Settings show it
+#   hooks_file        the file Shabash's hooks go in, as Setup and Settings show it; "" for Other agent, whose own hooks
+#                     the person asks it to connect
 #   commands_dir      where it reads the person's own commands; None for Claude Code's, next to its settings
 #                     (thread_cmd.commands_dir)
 #   typed             what the person types before a command's name: "/" (/test), Codex's skills "$" ($shabash-test)
@@ -378,7 +379,7 @@ class Profile:
 #                     Shabash's tools is told to save a task there (chat_tools.without); Codex would ask each time
 # each agent's file, in kinds.AGENTS' order: a new agent is its file here and its id there (test_agents checks they agree).
 # A new agent is a new read and write on the person's Mac, so it needs the owner's yes (AGENTS.md rule 1)
-FILES = (agent_claude, agent_codex, agent_cursor, agent_grok, agent_copilot, agent_goose, agent_opencode)
+FILES = (agent_claude, agent_codex, agent_cursor, agent_grok, agent_copilot, agent_goose, agent_opencode, agent_other)
 PROFILES: dict[str, Profile] = {str(m.PROFILE["id"]): Profile(**m.PROFILE) for m in FILES}
 # each agent's own reading of whether a shell step passed (its file's read_step_result), by its id
 RAN: dict[str, Callable[[Mapping[str, object]], bool | None]] = {

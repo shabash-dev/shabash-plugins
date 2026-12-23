@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 
-# a ticket for one of the team's prefixes, any case, in a branch or a PR's title: ENG-123 in robin/eng-123-fix
+# a ticket for one of the team's prefixes, any case, in a branch or a PR's title: ENG-123 in sam/eng-123-fix
 # (tickets.ticket_of gates it on the team's prefixes)
 TEAM_TICKET = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})(?![0-9])")
 # a ticket written in capitals in a PR's title, '[ENG-12] …': a prefix seen this way in enough titles is the team's
@@ -43,7 +43,7 @@ JIRA_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,19}-\d{1,9}")
 GITHUB_ISSUE_KEY = re.compile(r"([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]{1,100})#([0-9]{1,7})")
 # a GitHub issue's key in a plan item's title (backlog): owner/repo#57
 GITHUB_ISSUE_IN_TITLE = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+)\b")
-# the issue number a branch starts with, as GitHub's own "Create a branch" names it: 123-fix-login, robin/123-fix-login,
+# the issue number a branch starts with, as GitHub's own "Create a branch" names it: 123-fix-login, sam/123-fix-login,
 # issue-123-fix
 GITHUB_NUMBER_IN_BRANCH = re.compile(r"(?:^|/)(?:issue-|gh-)?(\d{1,6})-[a-z]", re.I)
 
@@ -51,6 +51,6 @@ GITHUB_NUMBER_IN_BRANCH = re.compile(r"(?:^|/)(?:issue-|gh-)?(\d{1,6})-[a-z]", r
 def number_in_branch(branch: str | None) -> int | None:
     """Return the GitHub issue number a branch is named for, or None.
 
-    123 from '123-fix-login', 'robin/123-fix-login' or 'issue-123-fix'."""
+    123 from '123-fix-login', 'sam/123-fix-login' or 'issue-123-fix'."""
     m = GITHUB_NUMBER_IN_BRANCH.search(branch or "")
     return int(m.group(1)) if m else None

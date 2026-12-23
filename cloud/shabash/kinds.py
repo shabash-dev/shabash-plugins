@@ -233,6 +233,7 @@ SAVES_OF = {
     "copilot": (),
     "goose": (),
     "opencode": (),
+    "other": (),
 }
 SAVES_BEFORE: dict[str, tuple[str, ...]] = {
     "claude": (),
@@ -242,6 +243,7 @@ SAVES_BEFORE: dict[str, tuple[str, ...]] = {
     "copilot": (),
     "goose": (),
     "opencode": (),
+    "other": (),
 }
 # a save's entry as written in each agent's file: what goes before and after its name; none for an agent with no saves
 SAVE_FORMS = {
@@ -577,7 +579,7 @@ CODEX_UNTYPED = CODEX_SCRIPTED | {"subagent", "internal"}
 
 # The coding agents Shabash works with, in Setup's order (Claude Code first). What each one is, where its files are and
 # what it can't do is agents.py's: this is only the words, for the type checker and the page's types.
-AGENTS = ("claude", "codex", "cursor", "grok", "copilot", "goose", "opencode")
+AGENTS = ("claude", "codex", "cursor", "grok", "copilot", "goose", "opencode", "other")
 # where Shabash follows an agent's chats (agents.Profile.runs_in): its terminal program, its Mac app, an editor's panel,
 # its cloud
 RUNS_IN = ("terminal", "app", "editor", "cloud")
@@ -769,8 +771,8 @@ def is_test_result(x: object) -> TypeGuard[TestResult]:
 # finds the programs; Programs (tools) shows only when one isn't found; Choose your repos (folders) also allows GitHub;
 # Who merges? (merging) asks who merges PRs in the repos chosen there;
 # Sign in carries gh's own sign-in when gh is signed out. After it, one guided screen for each ticked tool that needs a
-# step, its Done greyed until Shabash sees the tool working: Codex's hooks trusted (trust), Claude cloud sessions
-# (cloud), Codex Cloud (codexcloud), Cursor's and Copilot's cloud agents (cursorcloud, copilotcloud: a PR of the
+# step, its Done greyed until Shabash sees the tool working: Codex's hooks trusted (trust), the
+# person's own agent named and connected (other), Claude cloud sessions (cloud), Codex Cloud (codexcloud), Cursor's and Copilot's cloud agents (cursorcloud, copilotcloud: a PR of the
 # person's agent adds Shabash's hooks file to a repo) and a server of the person's own (server), each after Sign in,
 # since the cloud key is made with the account. The git question is Welcome's own buttons, so it adds no screen.
 SETUP_STEPS = (
@@ -781,6 +783,7 @@ SETUP_STEPS = (
     "tools",
     "signin",
     "trust",
+    "other",
     "cloud",
     "codexcloud",
     "cursorcloud",
@@ -983,7 +986,7 @@ if TYPE_CHECKING:
     GithubDue = Literal["looked", "opened", "refreshed", "pushed", "turned", "ci_running"]
     FeedKind = Literal["opened", "draft", "failing", "merged", "branch", "pushed"]
     PageGithubDue = Literal["looked", "opened"]
-    Agent = Literal["claude", "codex", "cursor", "grok", "copilot", "goose", "opencode"]
+    Agent = Literal["claude", "codex", "cursor", "grok", "copilot", "goose", "opencode", "other"]
     RunsIn = Literal["terminal", "app", "editor", "cloud"]
     AiProvider = Literal["shabash", "key", "none", "cli", "api", "bedrock", "vertex", "ollama"]
     NightLine = Literal[
@@ -1143,6 +1146,7 @@ if TYPE_CHECKING:
         "tools",
         "signin",
         "trust",
+        "other",
         "cloud",
         "codexcloud",
         "cursorcloud",

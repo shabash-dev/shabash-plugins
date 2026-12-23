@@ -483,6 +483,10 @@ PLAN_FILE_BYTES_MAX = 200_000
 # slow the drawer.
 CHECK_SHOTS_AT_MOST = 12
 CHECK_SHOT_BYTES_MAX = 50 * 1024 * 1024
+# Each is deleted from this Mac this many days after its agent saved it, as the app opens (checkshots.delete_old_shots),
+# so a folder of screen recordings can't fill the disk. 30: a task's PR has merged or gone quiet by then, and a picture
+# put on its PR stays there (shotpost.py).
+CHECK_SHOTS_KEPT_DAYS = 30
 
 # ---------- Tickets ----------
 
@@ -671,3 +675,7 @@ ISSUE_TURNED_DOWN_AT_MOST = 0.25  # a share of them
 # lowercase, capitals and digits (two of the three): npm names are lowercase only, and real keys' bodies (sk-, ghp_,
 # xoxb-, AKIA, glpat-, hex and base64 tokens) are runs of 20 or more that mix them.
 KEY_RUN_MIN_CHARS = 16
+
+# ---------- Other agent (srv_setup.save_other_agent) ----------
+# the longest name the person can give their own agent: it stands where "Claude Code" does, on a row and in a menu
+OTHER_NAME_CHARS = 30

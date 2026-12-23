@@ -37,6 +37,7 @@ import openedchats  # the chats Shabash opened, each claimed by the prompt carry
 import flags  # what this build turns on, the folders ticked in Setup, the data folder
 import kinds  # the closed sets, the events filed among them (agents loads it already)
 import levers  # the product's counts and windows (a copy of the engine's, like flags)
+import othersessions  # what the person's own agent's sessions are made from
 import own  # the data folder's files
 import shabash_line  # the line the person sees when Shabash steps in
 import base
@@ -348,6 +349,10 @@ def main() -> None:
         kind = (
             kinds.NOTIFICATION
         )  # the agent is about to ask you, naming who asks (_asking); its answer decides nothing
+    if agentio.agent_of(e) == "other":  # it has no session file Shabash reads: this log is what its row is made from
+        with agentio.traced("session_event other agent"):
+            home, sid = flags.find_data_home(), agentio.session_id(e)
+            othersessions.note_event(sid, kind, chat_place.chat_cwd(e.get("cwd"), home, sid, keep=False))
     if kind in ANSWERED_ALONE:
         return ANSWERED_ALONE[kind](e)
     if kind not in kinds.FILED_EVENTS:

@@ -27,7 +27,7 @@ import base, childprocesses, reads
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
-    import gzip, subprocess, tarfile
+    import gzip, re, subprocess, tarfile
     from typing import IO, Callable, Iterable, Iterator, Mapping, Sequence
 
 CODE = os.path.dirname(os.path.abspath(__file__))  # Shabash's own code: this file's folder, in the app or a checkout
@@ -669,6 +669,18 @@ def read_link_stat(path: str, writes_here: bool = False) -> os.stat_result:
 
 def list_folder(path: str | int = ".", writes_here: bool = False) -> list[str]:
     return os.listdir(path if isinstance(path, int) else _mine(path, writes_here))
+
+
+def list_named_files(folder: str, name: re.Pattern[str]) -> list[tuple[str, str]]:
+    """List the files whose whole name fits a pattern, each as the ID its first group holds and its path.
+
+    None when the folder isn't there: nothing has been kept in it yet.
+    """
+    try:
+        names = list_folder(folder)
+    except FileNotFoundError:
+        return []
+    return [(m.group(1), os.path.join(folder, n)) for n in sorted(names) if (m := name.fullmatch(n))]
 
 
 def scan_folder(path: str) -> Iterator[os.DirEntry[str]]:

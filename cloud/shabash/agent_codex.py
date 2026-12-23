@@ -18,16 +18,24 @@ import agent_shared  # its hooks send Claude Code's shapes, from a hooks file of
 read_step_result = agent_shared.never_said
 
 
-# what each Codex event runs: no SessionStart or subagent events, and no reviewer agent (hook_fallback)
+# Codex's own tool name for starting a helper agent, as Claude Code's: spawn_agent comes to PreToolUse under its own name,
+# which its matchers also read as Agent (learn.chatgpt.com/docs/hooks, Tool coverage). Its input names the helper's task
+# `message` and its role `agent_type` (codex 0.179.0's spawn_agent tool), read as Claude Code's prompt and subagent_type
+TOOLS = {"spawn_agent": "Agent"}
+
+# what each Codex event runs. Codex now sends SessionStart and SubagentStart (learn.chatgpt.com/docs/hooks), but Shabash
+# has no entry at either yet and runs no reviewer agent there (hook_fallback)
 HOOK_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
     **agent_shared.CHAT_ENTRIES,
     "PermissionRequest": [(None, "session_event.py")],
     "PostToolUse": agent_shared.BASH_AFTER,
     # GitHub's MCP merge tool too, as Codex names an MCP tool (mcp__<server>__<tool>: learn.chatgpt.com/docs/hooks,
-    # Tool coverage), so a merge made there is refused, naming `gh pr merge` (mergeroutes.py)
+    # Tool coverage), so a merge made there is refused, naming `gh pr merge` (mergeroutes.py); and its spawn_agent, so a
+    # helper that can change files gets a worktree of its own (before_tool._agent_folder)
     "PreToolUse": [
         (
-            "^Bash$|^apply_patch$|^mcp__.*merge_pull_request$|^mcp__t3-code__pull_request_(create|update|merge)$",
+            "^Bash$|^apply_patch$|^spawn_agent$|^mcp__.*merge_pull_request$"
+            "|^mcp__t3-code__pull_request_(create|update|merge)$",
             "before_tool.py",
         )
     ],
@@ -91,8 +99,15 @@ PROFILE: dict[str, object] = dict(
     runs_checkout_guard=True,
     checks_unread=None,
     settings_files=("config.toml",),
-    **agent_shared.HOOK_SHAPES,  # the same names and fields as Claude Code's, plus turn_id
-    # no SessionStart or subagent events (hook_entries), and no reviewer agent
+    # the same names and fields as Claude Code's, plus turn_id, but its own tool for starting a helper (TOOLS). No role
+    # of its own only reads: its explorer has the same tools as the session (codex 0.179.0: "The spawned agent will
+    # have the same tools as you"), so every helper it starts can change files
+    **{
+        **agent_shared.HOOK_SHAPES,
+        "hook_tools": TOOLS,
+        "helper_fields": {"message": "prompt", "agent_type": "subagent_type"},
+    },
+    # no Shabash entry at SessionStart or SubagentStart (hook_entries), and no reviewer agent
     hook_fallback=agent_shared.NO_START_ANSWER,
     blocked_says=None,  # how it shows a blocked prompt isn't in its docs
     hook_entries=HOOK_ENTRIES,
@@ -106,6 +121,6 @@ PROFILE: dict[str, object] = dict(
     "below, paste what it prints into Settings → Advanced → Command-line tools, then try again.",
     missing_title="Shabash can't find codex",
     missing_command="which codex",
-    subagent_lookups="",  # Codex starts a subagent only when the person asks for one (developers.openai.com/codex/subagents)
+    subagent_lookups="",  # Codex starts a subagent only when the person asks for one (learn.chatgpt.com/docs/agent-configuration/subagents)
     **agent_shared.NO_CLAUDE_EXTRAS,
 )
