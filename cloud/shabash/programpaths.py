@@ -63,6 +63,9 @@ GH_UNSAVED_STEP = (
     "prints there. If it prints nothing, install gh first: brew install gh, then gh auth login"
 )
 
+# gh not found, said whole: by a press that needs it (srv_work.gh_missing, New session's Copilot cloud start)
+GH_UNSAVED = f"Shabash doesn't know where gh is. {GH_UNSAVED_STEP}."
+
 # claude not found where Shabash looks (rule 8): said by Bring main's fix and Resume in Terminal. No full stop
 CLAUDE_UNSAVED = "Shabash doesn't know where `claude` is: Settings → Find them"
 
