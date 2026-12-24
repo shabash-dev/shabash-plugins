@@ -152,7 +152,8 @@ class Status(_Frozen):
 
 
 # One rule a line: id | level | moments | where its words live | the module that holds it | its control | its agents
-# (all, or those it's for: claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads.
+# (all; hears, the agents whose hooks hear each of its moments, by their profiles (event_for); or those it's for:
+# claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads.
 TABLE = """
 R-settings-files | P0 | chat_start command | chatlock:REFUSED | chatlock | always | all | A chat Shabash opened never opens Claude Code's settings files
 R-docs-copy | P0 | command | chatlock:COPY_ONLY | chatlock | always | all | A chat Shabash opens to write one file writes only that file
@@ -167,8 +168,8 @@ R-merge-routes | P0 | command | mergeroutes:REFUSED | mergeroutes | block:checks
 R-who-does-git | P0 | chat_start command | whogate:WHO | whogate | block:who-does-git | all | Who does git, as the person chose
 R-merge-choices | P0 | command | mergestage:held | mergestage | pick:merges block:thread-order block:teammate-approves block:main-checks | all | Merges only where the person allows
 R-push-merges | P0 | command | pushgate:held | pushgate | pick:merges | all | A push doesn't merge for the person
-R-commit-checks | P0 | command | commitchecks:held | commitchecks | block:commit-checks | claude,codex,copilot,goose,opencode | The person's checks pass before a commit
-R-main-checks | P0 | command | commitchecks:merge_held | commitchecks | block:main-checks | claude,codex,copilot,goose,opencode | The person's checks pass before a merge into main
+R-commit-checks | P0 | command | commitchecks:held | commitchecks | block:commit-checks | claude,codex,cursor,copilot,goose,opencode | The person's checks pass before a commit
+R-main-checks | P0 | command | commitchecks:merge_held | commitchecks | block:main-checks | claude,codex,cursor,copilot,goose,opencode | The person's checks pass before a merge into main
 R-cloud-list | P0 | chat_start | cloudhooktexts:HOOK_FILE | - | always | claude | A cloud session's list stays outside the repo
 R-repo-never | P0 | list_made | repo_rules:never_told | - | switch:repo_rules | all | A repo's own never answers
 E11 | P0 | file_edited command | standards:RULES | keygate | block:no-keys | all | Keys stay out of code and logs
@@ -177,9 +178,9 @@ R-push-sandbox | P1 | list_made | work_note:PUSH_SANDBOX | - | switch:git_standa
 R-pr-base-current | P1 | command | gates:inflated_words | sizegate | block:pr-size | all | A PR's count is its own work: bring its base up first
 R-one-branch | P1 | list_made agent_starts command | threadgate:held | threadgate | block:own-branch | all | One thread is one branch
 R-right-base | P1 | list_made command | threadgate:held | threadgate | block:right-base | all | A PR goes into the branch its thread leaves from
-R-agent-commits | P1 | command | threadgate:held | threadgate | block:own-branch | claude | An agent sent for a thread with a branch doesn't commit on the default branch
-R-agent-work | P1 | agent_starts agent_stops | agentwork:started | - | switch:git_standards | claude | An agent commits in its folder; its chat merges it
-R-agent-pushes | P1 | command | threadgate:held | threadgate | block:who-does-git | claude | An agent's push and PR are its chat's
+R-agent-commits | P1 | command | threadgate:held | threadgate | block:own-branch | claude,codex | An agent sent for a thread with a branch doesn't commit on the default branch
+R-agent-work | P1 | agent_starts agent_stops | agentwork:started | - | switch:git_standards | claude,codex | An agent commits in its folder; its chat merges it
+R-agent-pushes | P1 | command | threadgate:held | threadgate | block:who-does-git | claude,codex | An agent's push and PR are its chat's
 R-agent-folder | P1 | command | before_tool:_agent_folder | before_tool | always | all | A helper agent that can change files has a worktree of its own
 R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | always | all | A recorded thread's list, spec and plan are written by Shabash
 R-plan-first | P1 | command | before_tool:_plan_first | before_tool | switch:design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
@@ -188,7 +189,7 @@ R-step-first | P1 | command | before_tool:_step_first | before_tool | switch:des
 R-merge-order | P1 | command | mergestage:after | mergestage | block:thread-order | all | A follow-up PR merges after the one it builds on
 R-chat-branch-ready | P1 | command | chatmerge_gate:held | chatmerge_gate | block:thread-order | all | A chat's branch merges once its threads are in
 R-merge-person | P0 | command | gates:WAITS | mergestage | block:teammate-approves | all | A PR into main waits for a person only when it needs one
-R-pr-review | P1 | command review | mergegate:review_ask | mergegate | block:review-first | claude | A PR has its review part
+R-pr-review | P1 | command review | mergegate:review_ask | mergegate | block:review-first | hears | A PR has its review part
 R-name-task | P1 | prompt | work_note:task_note | - | always | all | Work is named as a task with a list
 R-ask-thread | P1 | prompt | work_note:ask_note | - | always | all | Ask which thread a message carries on
 R-read-guides | P1 | prompt | prompt_note:repos_part | - | always | all | Read each repo's guides first
@@ -201,7 +202,7 @@ R-repo-ships | P1 | list_made file_edited | repo_rules:ship_tail | - | switch:re
 R-branch-current | P1 | list_made step_ticked turn_ends | taskbranch:keep_current_now | - | switch:git_standards | all | Merge the base in
 R-notes-back | P1 | turn_ends | notes_left:at_stop | - | always | all | A note the turn went past is sent back once
 R-stop-jobs | P1 | step_ticked turn_ends | cleanup_ask:clean_up | - | always | all | Stop what you started
-R-merge-agents | P1 | turn_ends | stop_sends:merge_agents | - | switch:keep_going | claude | Agents' work joins the thread
+R-merge-agents | P1 | turn_ends | stop_sends:merge_agents | - | switch:keep_going | claude,codex | Agents' work joins the thread
 R-asks-done | P1 | turn_ends | design_checks:asks_at_stop | - | switch:keep_going | all | Each thing asked was done
 R-keep-going | P1 | turn_ends | stop_sends:keep_going | - | switch:keep_going | all | Carry on with the list
 R-work-copies | P1 | merged | gitwho:AFTER_MERGE | - | switch:git_standards | all | Remove a merged branch's work copies and the branch
@@ -228,6 +229,17 @@ def _none(cell: str) -> str:
     return "" if cell == "-" else cell
 
 
+def _agents_of(who: str, moments: tuple[str, ...]) -> tuple[str, ...]:
+    """A rule's agents cell as the agents it's for.
+
+    "all" is every agent, "hears" those whose hooks hear each of its moments (event_for: the PR review's moment is the
+    reviewer agent, which only some agents run), anything else the ids it lists.
+    """
+    if who == "hears":
+        return tuple(a for a in AGENTS if all(event_for(a, m) is not None for m in moments))
+    return AGENTS if who == "all" else tuple(who.split(","))
+
+
 def parse_rules(table: str) -> tuple[Rule, ...]:
     """TABLE's lines as records."""
     out = []
@@ -242,7 +254,7 @@ def parse_rules(table: str) -> tuple[Rule, ...]:
                 source,
                 _none(held),
                 tuple(control.split()),
-                AGENTS if who == "all" else tuple(who.split(",")),
+                _agents_of(who, tuple(moments.split())),
             )
         )
     return tuple(out)
@@ -314,6 +326,9 @@ CLOUD_RUNS: dict[str, tuple[str, ...]] = {
     "copilot": ("holds",),
     "codex": (),
 }
+# the rules an agent's hooks hold only on a Mac, read from a record Shabash keeps there as each step ends (hook_steps
+# keeps Cursor's, whose transcript says no step's result): its cloud agent keeps no such record, so they don't hold there
+MAC_ONLY: dict[str, tuple[str, ...]] = {"cursor": ("R-commit-checks", "R-main-checks")}
 
 
 def in_cloud(id: str, place: str) -> bool:
@@ -326,7 +341,11 @@ def in_cloud(id: str, place: str) -> bool:
     if r is None or id not in CLOUD:
         return False
     agent = "claude" if place == "server" else place
-    return ("holds" if r.held_by else "notes") in CLOUD_RUNS[place] and agent in r.agents
+    return (
+        ("holds" if r.held_by else "notes") in CLOUD_RUNS[place]
+        and agent in r.agents
+        and id not in MAC_ONLY.get(agent, ())
+    )
 
 
 # The standards (standards/*.md), by id; their words live in the guide's pages (standards_text.PAGES). review.md's

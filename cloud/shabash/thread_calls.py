@@ -14,9 +14,9 @@ copy, are written from it right after (threadfiles.write_files), or at the threa
 
 from __future__ import annotations
 
-import errno, os
+import errno, os, re
 
-import kinds, listindex, listread, threaddocs, threadfiles, logshapes, threadlog, threadrecord, recordlines, callrefusals
+import agents, kinds, listindex, listread, threaddocs, threadfiles, logshapes, threadlog, threadrecord, recordlines, callrefusals
 import recordchecks, callwords
 from base import append_lines, ensure_list, ensure_object, ensure_text  # an agent's words read through their shape
 
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from session_types import ChatPlace
 
 PLAN_IDS = (("checks", "C"), ("decisions", "D"), ("risks", "K"))  # a plan's lists whose records each get an ID
-TASK_RECORD = ("work", "asks", "questions")  # what makes a save_task a typed thread's
+TASK_RECORD = ("work", "asks", "questions", "hands_off")  # what makes a save_task a typed thread's
 # what a `sized` line keeps of a task's mark, besides its work and repos: each header line its list had before the
 # record (mark_box.todo_list), so a typed thread's list still says whose it is, its company and its PR's route
 SIZED = ("ignored", "owner", "follows", "company", "route", "scope")
@@ -99,6 +99,8 @@ def facts(
     # written when missing or changed, so it's there to read
     guide = standards.shorten_shown_path(standards.write_guide(listindex.ROOT))
     said_at = person_said_at(home, sid)
+    hands_off = args.get("hands_off")
+    hands_off_typed = isinstance(hands_off, str) and said_last(home, sid, hands_off)
 
     def of(now: records_task.Record) -> records_task.Facts:
         c = listread.by_id(tid) if tid else None  # read with the log, under its lock: its list as it is then
@@ -126,6 +128,7 @@ def facts(
             "sections": lambda: sorted(_section_ids(c)) if c is not None else [],
             "rules": _guide_rule_ids,
             "repos": now["repos"] if start else [],
+            "hands_off_typed": hands_off_typed,
             "said_at": said_at,
             "claim": lambda: why,
         }
@@ -180,6 +183,29 @@ def person_said(home: str, sid: str) -> dict[str, str]:
     kept = own.read_dict(os.path.join(home, said_record.SAID, sid)) or {}
     at, words = kept.get("at"), kept.get("words")
     return {"said_at": at if isinstance(at, str) else "", "words": words if isinstance(words, str) else ""}
+
+
+def said_last(home: str, sid: str, words: str) -> bool:
+    """Whether the person's last message in this chat has these words.
+
+    Whole words, whatever the spacing and capitals.
+
+    Only their last one: words from an earlier message were said for other work, or before they took them back.
+
+    A Claude Code chat's message is read from the transcript the hooks last named for it (asks.typed_at), a Cursor
+    chat's from what its prompt hook kept (turns.typed). Where neither has it (Codex), the start of it, which
+    the hooks keep for every agent (person_said), is all there is. One word alone never counts: a "yes" to
+    something else would."""
+    import asks, event_log, levers, turns
+
+    def plain(text: str) -> str:
+        return " ".join(text.lower().split())
+
+    kept = person_said(home, sid)["words"]
+    t = event_log.transcript_of(home, sid) if kept else None
+    got = (asks.typed_at(t, levers.ASKS_READ_SECONDS) if t else None) or turns.typed(home, sid)
+    last = got[-1][0] if got else kept
+    return len(words.split()) > 1 and bool(re.search(rf"(?<!\w){re.escape(plain(words))}(?!\w)", plain(last)))
 
 
 def said(call: str, args: Mapping[str, object]) -> dict[str, object]:
@@ -277,6 +303,8 @@ def take_task(
     by, words, of = logshapes.name_agent(agent), said("save_task", typed), facts(home, sid, tid, args)
     sized: dict[str, object] = {"by": by, "kind": "sized", "work": words["work"], "repos": repos}
     sized.update({k: rec.get(k) for k in SIZED})
+    if "hands_off" in words:
+        sized["hands_off"] = words["hands_off"]  # false takes it back
 
     def lines(log: int) -> list[dict[str, object]]:
         saved = {a["id"]: a for a in _checked("save_task", args, log, of)["asks"]}
@@ -550,7 +578,7 @@ def notes(agent: str, tid: str) -> str:
     at = f"`{standards.shorten_shown_path(threaddocs.notes_path(c['path']))}`"
     return (
         f" Task notes: save_checklist {at}."
-        if "save_checklist" in kinds.SAVES_OF[agent]
+        if "save_checklist" in agents.get_profile(agent).saves
         else f" Your task notes: {at}."
     )
 

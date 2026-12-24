@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Serve the tools an agent saves its work to Shabash with, and asks Shabash questions with.
 
-It's Shabash's helper for Codex, Cursor and Claude Code: what Codex's and Cursor's agent saves for
-Shabash, as tools it can call without permission to write anywhere else, and four questions they
-can ask Shabash, which change nothing (sessions in Claude Code only).
+It's Shabash's helper for Claude Code, Codex, Cursor, OpenCode, Grok Build and Copilot CLI: what their
+agent saves for Shabash, as tools it can call without permission to write anywhere else, and four
+questions they can ask Shabash, which change nothing (sessions in Claude Code only).
 
   save_task       the task this chat is on, its to-do list, and what the task before it got done: written to the
                   chat's mailbox (~/.shabash/checklists/_now/<session>.md), which the hooks take as a task mark, the
@@ -319,6 +319,10 @@ TOOLS: list[dict[str, object]] = [
                 "owner": {
                     "type": "string",
                     "description": "Whose work it is, when it's someone else's (a part of this work handed to them)",
+                },
+                "hands_off": {
+                    "type": ["string", "boolean"],
+                    "description": "Only when the person asked for this task to be done without them (run it hands-off, finish it on your own): their own words asking for it, copied exactly from their last message. Shabash then keeps sending you on until every step is done, sets aside a step that keeps failing, and asks for a fresh agent and a separate review for each. Never your own idea. False, with its id and asks, takes it back",
                 },
                 "later": {
                     "type": "boolean",

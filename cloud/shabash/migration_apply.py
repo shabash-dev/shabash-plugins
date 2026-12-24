@@ -3,8 +3,8 @@
 So a PR's migrations can be said as applied, changed since, or not seen applied, matched by blob (the
 engine reads the file: applied.py).
 
-Git tracks a migration file, not that it ran; the chat is the one place that shows it did. After Claude Code's shell
-tool succeeds (its PostToolUse fires only then) with an apply command, after_tool.log_applied writes one line to
+Git tracks a migration file, not that it ran; the chat is the one place that shows it did. Once an agent's hook says
+its shell step succeeded (agents.read_step_result) with an apply command, after_tool.log_applied writes one line to
 ~/.shabash/migrations-applied.jsonl: the repo, its branch and commit, the command's own words (never its arguments:
 they can carry a password, rule 2), when, the chat, and each migration file's git blob in the work copy. Shabash never
 reads the database (rule 2), so "applied" means an apply command ran with this exact file, never that the database has

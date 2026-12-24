@@ -293,6 +293,7 @@ def branch_rules(
     tool: bool = False,
     into: str | None = None,
     new_work: bool = True,
+    repo: str | None = None,
 ) -> str:
     """Return the git standard for work on a branch, only as far as Claude may take it.
 
@@ -305,7 +306,7 @@ def branch_rules(
     starts from it, as each of the chat's threads does. pr_lines, tool: see size_words; tool also says keeping up with
     main. into: the chat's branch this branch's PR goes into (chatbranches.pr_base), which it keeps up with in place of
     the default branch. new_work: False for a recorded chat, whose save_task answer gives each new thread's branch
-    (thread_calls), so the note says nothing of where new work goes."""
+    (thread_calls), so the note says nothing of where new work goes. repo: the project's key (taskbranch.folder_state)."""
     if lv is None:
         return ""
     import listprogress, taskbranch
@@ -326,7 +327,7 @@ def branch_rules(
     # a chat's branch: the new thread's own note says to bring it up to GitHub's first (thread_branch)
     nxt = taskbranch.new_work(
         lv,
-        taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished),
+        taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished, repo=repo),
         chat or default,
         fetch=pull is True and not chat,
     )

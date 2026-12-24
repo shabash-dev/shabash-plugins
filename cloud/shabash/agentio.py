@@ -436,7 +436,11 @@ def context(e: Event, text: str) -> HookAnswer:
     """
     import standing_rules  # a long rule said once a chat, then its short line
 
-    text = standing_rules.said_once(e, text)
+    return shaped_context(e, standing_rules.said_once(e, text))
+
+
+def shaped_context(e: Event, text: str) -> HookAnswer:
+    """Return context's answer with the text exactly as given, reading and writing no file."""
     ev = e.get("hook_event_name")
     out: HookAnswer = {"hookSpecificOutput": {"hookEventName": ev, "additionalContext": text}}
     if cursor_format(e):
@@ -710,12 +714,11 @@ def heard(e: Event, script: str) -> bool:
 def has_helper(agent: str) -> bool:
     """Whether Shabash's helper can be set up in this agent at all: never in one that gets only its hooks.
 
-    One that can't (Goose, OpenCode, an agent Shabash doesn't list) keeps a task as a list it ticks itself. A recorded
+    One that can't (Goose, an agent Shabash doesn't list) keeps a task as a list it ticks itself. A recorded
     thread's list is ticked by the helper's calls alone, so its steps would never be done there.
     """
-    import kinds
 
-    return bool(agents.get_profile(agent).helper_file) or agent in kinds.SAVE_FORMS
+    return bool(agents.get_profile(agent).helper_file) or agents.get_profile(agent).save_form is not None
 
 
 def helper_ready(agent: str, call: str | None = None) -> bool:
@@ -726,7 +729,7 @@ def helper_ready(agent: str, call: str | None = None) -> bool:
     Never while the last install left a note that it stayed out (hooks.helper_notes: a `shabash` server of the
     person's own, a file that didn't read). For Claude Code, whose own program puts the helper in (no helper_file), by
     what the install kept: its saves went in at an install, a launch's included (hookperms.saves_now). call: also that
-    this one save (one of kinds.SAVES_OF the agent) runs without asking, by the same record (kinds.saves_shown): one
+    this one save (one of its profile's saves) runs without asking, by the same record (agents.saves_shown): one
     this build added that no install has recorded yet asks first, and Settings says to press Update.
     """
     import flags, kinds
@@ -737,12 +740,12 @@ def helper_ready(agent: str, call: str | None = None) -> bool:
     if agent in kept[1]:
         return False
     if call is not None:
-        entry = kinds.save_entries(agent, (call,))
-        if not entry or kinds.saves_shown(agent, kept[0]).get(entry[0]) is None:
+        entry = agents.save_entries(agent, (call,))
+        if not entry or agents.saves_shown(agent, kept[0]).get(entry[0]) is None:
             return False
     f = agents.get_profile(agent).helper_file
     if not f:
-        form = kinds.SAVE_FORMS.get(agent)  # none for an agent with no helper (Goose): nothing it saves
+        form = agents.get_profile(agent).save_form  # none for an agent with no helper (Goose): nothing it saves
         if form is None:
             return False
         saves = kept[0].get("saves")
@@ -752,8 +755,9 @@ def helper_ready(agent: str, call: str | None = None) -> bool:
         if not config.isfile():
             return False  # no config: the helper isn't set up, and nothing read
         with config.open_text() as fh:
-            if f.endswith(".json"):  # Cursor's mcp.json
-                return "shabash" in ((__import__("json").load(fh) or {}).get("mcpServers") or {})
+            key = agents.get_profile(agent).servers_key
+            if key:  # a JSON file's servers by name: Cursor's mcp.json, OpenCode's opencode.json
+                return "shabash" in ((__import__("json").load(fh) or {}).get(key) or {})
             return "[mcp_servers.shabash]" in fh.read()  # Codex's config.toml
     except (OSError, ValueError, AttributeError):
         return False  # no config, or one that doesn't read: the helper isn't set up

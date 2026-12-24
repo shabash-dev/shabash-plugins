@@ -165,6 +165,7 @@ def _record(
         "spec": log.spec,
         "work": sized.get("work"),
         "ignored": sized.get("ignored", False),
+        "hands_off": str(sized.get("hands_off") or ""),
         "owner": sized.get("owner"),
         "follows": sized.get("follows"),
         "company": sized.get("company"),

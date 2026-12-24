@@ -167,6 +167,7 @@ if TYPE_CHECKING:
         ignored: bool  # sized: only files git ignores
         owner: str  # sized
         follows: str  # sized: the thread it carries on
+        hands_off: str | bool  # sized: the person's own words asking for it, False once taken back
         repos: list[str]  # sized
         company: str  # sized
         route: kinds.TaskRoute  # sized: where its PR goes (listheader.set_route)
@@ -344,6 +345,7 @@ if TYPE_CHECKING:
 YOU, SHABASH = "you", "shabash"
 LETTERS = "RQCDK"  # the IDs minted in a log: an ask's, a question's, a check's, a decision's and a risk's
 STRS, HEX, SID, ASKED = "strs", "hex", "sid", "asked"
+TYPED_OR_OFF = "typed or off"  # words the person typed, or false once they are taken back
 # a `You:` step's words (is_persons_step); a day, YYYY-MM-DD; a minted thread ID
 YOURS, DAY, THREAD = (
     "yours",
@@ -353,9 +355,9 @@ YOURS, DAY, THREAD = (
 # Each typed kind's fields besides n, at, by and kind, a `?` after one that may be left out, each with what fits it:
 # str, bool or int (a whole number of 0 or more), a tuple (one of its words), a letter of LETTERS (an ID of that
 # letter; `Rs`: a list of them), STRS (a list of words), HEX (a commit's ID, _hex), SID (a chat's, _sid), ASKED (an
-# ask's words: never a person's step, is_persons_step, nor a tried check's line, is_tried_step), YOURS, DAY, THREAD, [a
-# shape] (a list of records of it), {"R": a shape} (a record of it for each ask's ID) or {any other names: their shapes}
-# (one record of that shape). No field that isn't the person's or the agent's own words takes free text
+# ask's words: never a person's step, is_persons_step, nor a tried check's line, is_tried_step), YOURS, DAY, THREAD,
+# TYPED_OR_OFF, [a shape] (a list of records of it), {"R": a shape} (a record of it for each ask's ID) or {any other
+# names: their shapes} (one record of that shape). No field that isn't the person's or the agent's own words takes free text
 # a file as a dirty pass saw it: its name's hash (check_runs.name_id), and its size and last-changed time (ctime) in
 # ns from lstat, both left out for a file the change deletes
 SEEN: dict[str, object] = {"id": HEX, "size?": int, "ctime_ns?": int}
@@ -411,6 +413,7 @@ SHAPES: dict[str, dict[str, object]] = {
     "sized": {
         "work?": kinds.THREAD_WORKS,  # on a thread's first `sized` line always (_write)
         "ignored?": bool,
+        "hands_off?": TYPED_OR_OFF,
         "repos?": STRS,
         "owner?": str,
         "follows?": str,
@@ -668,6 +671,8 @@ def _fits(v: object, t: object, known: bool) -> bool:
         return isinstance(v, list) and all(isinstance(x, str) for x in v)
     if t in (HEX, SID):
         return _hex(v) if t == HEX else _sid(v)
+    if t == TYPED_OR_OFF:
+        return v is False or isinstance(v, str)
     if t == ASKED:
         return isinstance(v, str) and not is_persons_step(v) and not is_tried_step(v)
     if t == YOURS:

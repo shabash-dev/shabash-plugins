@@ -103,6 +103,9 @@ PROFILE: dict[str, object] = dict(
     # its own settings only (not the repo's), no MCP servers it didn't ask for, and the default permission mode
     # whatever the person's own defaultMode is: the comment on runs.build_command says why
     headless=("claude", "-p", "--setting-sources", "user", "--strict-mcp-config", "--permission-mode", "default"),
+    run_prompt_with=("--",),
+    start_args=(),
+    prompt_with=("--",),
     own_switch=False,
     says_waiting=True,
     note_each_prompt=True,
@@ -154,4 +157,29 @@ PROFILE: dict[str, object] = dict(
     subagent_lookups="send broad searches to the Explore agent and screenshot checks to a subagent; ",
     deny_fields=None,
     writes_lists_unasked=True,
+    sees_card=True,
+    line_colours=True,
+    takes_notes=True,
+    hooks_say=(),
+    helper_says=("Helper: added by Claude Code's own <code>claude mcp add --scope user shabash</code>.",),
+    saves_says="It saves without asking you, because these tools are allowed in <code>~/.claude/settings.json</code>:",
+    allow_at=("permissions.allow", "a list"),
+    hooks_own=None,
+    reads_says=(
+        "Its sessions, and the list of prompts you typed.",
+        "Also reads your own Claude Code setup, to show it on Workflow: skills, commands, agents, workflows, CLAUDE.md, rules and output styles.",
+        "And its plugins, settings, hooks and their scripts, MCP servers, and your company's managed settings.",
+        "The same on your own plan, an API key, or your company's Bedrock or Vertex.",
+    ),
+    history_missing="",
+    history_place=0,
+    tag_tip="",
+    off_says="Shabash stops reading its sessions and your own Claude Code setup.",
+    managed_settings=True,
+    saves=tuple(s for s in kinds.SAVES if s not in ("save_checklist", "name_issue")),
+    saves_before=(),
+    save_form=("mcp__shabash__", ""),
+    servers_key=None,
+    takes_messages=True,  # PostToolUse's additionalContext, read before its next step (code.claude.com/docs/en/hooks)
+    rule_flags=("--allowedTools", "--disallowedTools", True),  # each takes the whole list (`claude --help`)
 )

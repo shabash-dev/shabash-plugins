@@ -85,8 +85,7 @@ class ErrorLog:
         self.name, self.old, self.cap, self.part = name, old, cap, part
 
 
-# the engine's log (failures.log_error, server.py's guard, reads) and the hooks' (agentio.trace): the one table every
-# writer and reader of them (tools/morning.py) takes the names and caps from
+# the engine's log (failures.log_error, server.py's guard, reads) and the hooks' (agentio.trace): names and caps
 ENGINE_LOG = ErrorLog("errors.log", "errors.old.log", 2_000_000, "engine")
 HOOK_LOG = ErrorLog("hook-errors.log", "hook-errors.log.old", 500_000, "hook")
 ERROR_LOGS = (ENGINE_LOG, HOOK_LOG)
@@ -190,8 +189,7 @@ def append_entry(folder: str, where: str, said: str, log: ErrorLog) -> None:
         os.replace(p, os.path.join(folder, log.old))
 
 
-# Where macOS keeps temp folders ($TMPDIR is under /private/var/folders; /tmp is /private/tmp): fixed, never read
-# from the environment
+# Where macOS keeps temp folders ($TMPDIR is under /private/var/folders; /tmp is /private/tmp), never from env
 TEMP_ROOTS = ("/private/tmp", "/private/var/folders")
 
 
@@ -206,8 +204,7 @@ def shorten_home_path(path: str) -> str:
 
 
 # ---------- a value read from JSON (a file, a request, an answer), as its reader needs it ----------
-# Each is total: a value of another shape reads as the empty one, never raises. A reader that must refuse a shape no
-# writer sends raises beside these, where it reads it.
+# Each reads a value of another shape as the empty one; a reader refusing a shape raises beside these, where it reads
 
 
 def make_plain_line(t: object) -> str:
@@ -418,9 +415,7 @@ TRIM_AT, TRIM_TO = (
     300_000,
 )  # a log cut back as it's written: past the first many bytes, to about its last second
 
-# The line a cut adds at the log's end before it reads the log (cut): the lines before it are the ones it read. No
-# record is this line (each is a JSON object), so every reader skips it as a line it can't parse; one stays in the log
-# only when its cut was stopped, and the next cut takes it out.
+# The line a cut adds at the old log's end in its swap (trim_log); readers skip it, and a stopped cut's goes at the next
 CUT_MARK = b"#cut\n"
 
 
@@ -441,7 +436,7 @@ def append_lines(
             at = raw.rfind(b"\n", 0, max(0, len(raw) - TRIM_TO)) + 1
             return older(raw[:at], raw[at:]) + raw[at:]
 
-        trim_log(path, keep_last, over=TRIM_AT)
+        trim_log(path, keep_last, over=TRIM_AT, appends=True)
 
 
 def append_log_bytes(path: str, text: bytes, seen: bool = False) -> bytes:
@@ -481,16 +476,14 @@ def write_end(fd: int, path: str, text: bytes) -> int:
 def _held(path: str, fd: int, end: int, seen: bool) -> bytes | None:
     """Check that a line just written to a log is still in it, not lost to a cut that replaced the file.
 
-    The line is what fd's file holds through end, and the log is the one at path. -> None when it isn't kept
-    there, else (when seen) the log through end, else b"". A cut still being made may have read the log before it:
-    taking away its new file stops it (trim_log). Then either the log is still fd's file, or a cut had already
-    replaced it, and read through end (its mark after end) or not.
+    The line is fd's file through end; the log is at path. -> None when it isn't kept, else (seen) the log through
+    end, else b"". Taking away a cut's file in its swap (trim_log) stops it; else a cut replaced it with or without
+    the line (its mark after end, or not).
     """
-    remove_if_there(path + ".tmp")  # no cut being made is the usual case
+    remove_if_there(path + ".tmp")  # no cut in its swap is the usual case
     try:
         now = os.stat(path)
-    except FileNotFoundError:  # not a shortcut: the log isn't there any more (nothing of Shabash's removes one:
-        # the person, or another program, did), so neither is anything in it
+    except FileNotFoundError:  # not a shortcut: the person or another program removed the log, and all in it
         return b""
     if os.path.samestat(now, os.fstat(fd)):
         return os.pread(fd, end, 0) if seen else b""
@@ -512,17 +505,18 @@ def log_lines(raw: bytes) -> Iterator[bytes]:
             yield x + b"\n"
 
 
-def trim_log(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: str | None = None) -> bool:
+def trim_log(
+    path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: str | None = None, appends: bool = False
+) -> bool:
     """Replace a log that's grown too big with a rewritten one, and say whether it was replaced.
 
-    rewrite is given the log's lines and gives the new ones, once the log at path is past over bytes. One cut is
-    made at a time: while another process is making one, or hangs making one, this leaves it to a later call. The
-    new file is there before the mark that says what was read (CUT_MARK), so a line written after the mark finds
-    it and takes it away (_held): the cut is left to a later call, and the line stays. Written whole beside the
-    log and renamed over it, so a reader sees the log before or after, never part of either. A writer that locks
-    the log itself (an older build's) waits from the mark to the rename. said: a cut left to a later call is
-    written to errors.log under it (log_failure), so one put off again and again can be seen there. Only one that failed
-    has a traceback: another process writing or cutting the log is the design working.
+    rewrite gets the log's lines and gives the new ones, once the log at path is past over bytes; one cut at a time
+    (another's leaves it to a later call). It's made from the log as the cut starts, in a file no writer looks at
+    (.cut), so lines written meanwhile never stop it (logrotate's create, SQLite's WAL checkpoint). In the short
+    swap it takes the name writers look at (.tmp), the mark (CUT_MARK) goes at the log's end, the lines since go in
+    (after it when appends: rewrite(a) + b means rewrite(a + b); else it's made from all) and it's renamed over the
+    log: a line after the mark takes it away (_held: put off, line kept) or finds the log replaced and is written
+    there again. said: a put-off cut goes to errors.log under it, untraced: others using the log is the design.
     """
     import fcntl  # lazy: start-up
 
@@ -536,24 +530,31 @@ def trim_log(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: 
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fd = os.open(path, os.O_RDWR | os.O_APPEND)
             try:
-                # older builds wrote the read record under the log's own flock, and a hook of one can still be
-                # running as the app is updated: held from the mark to the rename, it waits for the new file and writes
-                # its line there. This build's writers take no lock, so it holds none of them up
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if not os.path.samestat(os.fstat(fd), os.stat(path)):
-                    raise InterruptedError(f"{path} was replaced as its cut began")  # by such a build's compaction
-                with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
-                    raw = os.pread(fd, write_end(fd, path, CUT_MARK), 0)
-                    out.write(rewrite(b"".join(log_lines(raw))))
+                raw = os.pread(fd, os.fstat(fd).st_size, 0)
+                read = raw.rfind(b"\n") + 1  # its whole lines; one still being written is copied at the swap
+                with os.fdopen(os.open(path + ".cut", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+                    out.write(rewrite(b"".join(log_lines(raw[:read]))))
                     out.flush()
-                    os.fsync(out.fileno())  # its bytes on disk before its name is the log's
+                    os.fsync(out.fileno())  # on disk before the swap, so the swap's own fsync is short
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # an older build's writer waits for the new file
+                    if not os.path.samestat(os.fstat(fd), os.stat(path)):
+                        raise InterruptedError(f"{path} was replaced as it was cut")  # by such a build's compaction
+                    os.rename(path + ".cut", path + ".tmp")  # before the mark, so a line after the mark finds it
+                    end = write_end(fd, path, CUT_MARK)
+                    since = b"".join(log_lines(os.pread(fd, end - read, read)))  # the lines written since
+                    if since and not appends:  # a rewrite reading its lines in order (fixcheck's hashes) sees all
+                        out.truncate(out.seek(0))
+                        since = rewrite(b"".join(log_lines(raw[:read])) + since)
+                    out.write(since)
+                    out.flush()  # then fsync: its bytes on disk before its name is the log's
+                    os.fsync(out.fileno())
                 os.replace(path + ".tmp", path)
                 return True
             finally:
                 os.close(fd)  # and its flock, once the new file is the log
-    except (BlockingIOError, InterruptedError, FileNotFoundError):  # another's cut is being made, or a line written
-        # meanwhile took the new file away (_held): nothing failed, so it's said below, outside the handler, untraced
-        said = said and f"{said}: another process was using the log, so a later pass does it"
+                remove_if_there(path + ".cut")  # a cut stopped before its swap; under the lock, so it's this one's
+    except (BlockingIOError, InterruptedError, FileNotFoundError):  # another's cut, or a line in the swap (_held):
+        said = said and f"{said}: another process was using the log, so a later pass does it"  # untraced, below
     except OSError:  # not a shortcut: the log is whole as it is, and a full disk, say, is said with its traceback
         if said:
             log_failure(said)
@@ -563,8 +564,7 @@ def trim_log(path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: 
     return False
 
 
-# the files (device, inode) a wait past its limit is still parked on, in this process, at most one each, with the
-# event set as that wait ends
+# the files (device, inode) a wait past its limit is still parked on in this process, each with its end's event
 _LATE: dict[tuple[int, int], threading.Event] = {}
 
 

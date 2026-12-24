@@ -181,7 +181,8 @@ def add(e: Event, out: HookAnswer, *told: str) -> HookAnswer:
     """
     said = line(level_of(told), card(told))
     if said and shows(e):
-        out["systemMessage"] = re.sub(r"\x1b\[[0-9;]*m", "", said) if agents.find_agent(e) == "codex" else said
+        plain = not agents.get_profile(agents.find_agent(e)).line_colours
+        out["systemMessage"] = re.sub(r"\x1b\[[0-9;]*m", "", said) if plain else said
     return out
 
 

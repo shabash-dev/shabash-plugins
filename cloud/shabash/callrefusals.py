@@ -81,6 +81,19 @@ def _task_fields(args: Mapping[str, object]) -> list[str]:
     return out
 
 
+def _hands_off_unsaid(args: Mapping[str, object], facts: Facts) -> list[str]:
+    """Return what's wrong with the words that ask for a task to be done hands-off, if anything.
+
+    It lifts keep going's limits for the task, so an agent can't give it to itself: it's the person's own words asking
+    for it, found in their last message in this chat (facts' hands_off_typed), or false to take it back."""
+    words = args.get("hands_off")
+    if words is None or words is False:
+        return []
+    if not isinstance(words, str) or not words.strip():
+        return ["hands_off isn't the person's words, or false"]
+    return [] if facts["hands_off_typed"] else ["hands_off isn't words from the person's last message"]
+
+
 def _spec_plain(args: Mapping[str, object], facts: Facts) -> list[str]:
     """Return what's wrong with a product spec's words, if anything.
 
@@ -181,7 +194,7 @@ def refuse_task(args: Mapping[str, object], record: Record, facts: Facts, out: l
         out += callwords.refuse_long_button(name, q)
         if callwords.list_given(q.get("ask")):
             out += callwords.find_unknown_id(q.get("ask"), known, "R", f"{name}'s ask ")
-    out += _task_fields(args) + callwords.find_line_breaks(args)
+    out += _task_fields(args) + _hands_off_unsaid(args, facts) + callwords.find_line_breaks(args)
 
 
 def read_due(record: Record) -> bool:
@@ -429,7 +442,7 @@ def list_missing(call: str, args: Mapping[str, object], record: Record, facts: F
     """
     if call not in callwords.CALLS:
         raise ValueError("not one of the helper's calls")
-    asked = any(args.get(f) is not None for f in ("asks", "questions"))  # what only a typed thread takes
+    asked = any(args.get(f) is not None for f in ("asks", "questions", "hands_off"))  # what only a typed thread takes
     if call == "save_task" and args.get("work") is None and not asked and not record["typed"]:
         return []  # a thread made the old way: nothing here is asked of it
     if facts["old"]:

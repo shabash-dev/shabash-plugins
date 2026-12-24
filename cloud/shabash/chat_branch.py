@@ -125,7 +125,7 @@ class NewBranch:
         self.chat, self.new_chat = (
             (None, False) if self.direct else chatbranches.keep_chat_branch(p["key"], root, home_chat, tid, title)
         )
-        self.co = taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished)
+        self.co = taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished, repo=p["key"])
         # at the chat's first thread nothing uncommitted here is its own (taskbranch.new_work's first)
         how = taskbranch.new_work(
             lv, self.co, self.chat or self.default, fetch=self.fetch and not self.chat, first=self.new_chat
@@ -240,11 +240,15 @@ def commitless(home: str, c: ListFile, tid: str | None, w: ChatPlace | None, lv:
 def has_own_work(home: str, tid: str) -> bool:
     """Whether the thread has a commit or a PR of its own: what makes it code work.
 
-    A commit stamped with its ID on any branch, or a PR in threadstore. A branch name kept for it and never made is
-    neither."""
-    if any(chat_marks.thread_of(m.get("id")) == tid and m.get("sha") for m in chat_marks.current_stamps(home)):
+    A commit on any branch or a PR that's its own now (threadstore): one another task claimed isn't. A branch name kept
+    for it and never made is neither. Stamps that can't be read count as work: nothing is told it has none."""
+    import base, threadstore
+
+    try:
+        return bool(threadstore.list_commits(home, tid) or stored(home, tid).get("pr"))
+    except OSError:
+        base.log_failure("chat_branch.stamps")
         return True
-    return bool(stored(home, tid).get("pr"))
 
 
 def stored(home: str, tid: str) -> "StoreThread":
@@ -404,14 +408,14 @@ def _said(branch: str | None, note: str, line: str | None = None) -> ThreadBranc
     return out
 
 
-def _checkout_here(cwd: str | None, sid: str | None) -> GitCheckout:
+def _checkout_here(cwd: str | None, sid: str | None, repo: str | None) -> GitCheckout:
     """Return the checkout this chat is in, and whether its folder holds another chat's unfinished work.
 
-    As taskbranch.folder_state gives it. checklist answers whether that work is finished, because gitwho can't read
-    lists."""
+    As taskbranch.folder_state gives it, for the repo by its key. checklist answers whether that work is finished,
+    because gitwho can't read lists."""
     import listprogress, taskbranch
 
-    return taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished) or {}
+    return taskbranch.read_checkout_state(cwd, sid, finished=listprogress.thread_finished, repo=repo) or {}
 
 
 def task_branch(p: Project, c: ListFile, root: str, branch: str | None) -> str | None:
@@ -474,7 +478,7 @@ def task_branch_note(
         return say + "."
     if lv == "hand":
         return say + ": tell the person, and don't switch branches. The person does git."
-    co = _checkout_here(cwd, sid)
+    co = _checkout_here(cwd, sid, p["key"])
     if co.get("busy"):
         return (
             say
@@ -699,18 +703,24 @@ def dropped_line(c: ListFile) -> str:
 
 
 def merged_next(
-    lv: str | None, cwd: str | None, sid: str | None, default: str | None, chat: str | None = None, fetch: bool = False
+    lv: str | None,
+    cwd: str | None,
+    repo: str | None,
+    sid: str | None,
+    default: str | None,
+    chat: str | None = None,
+    fetch: bool = False,
 ) -> str:
     """Say where new work goes after a merge, in the words the thread note uses.
 
     The end of the merged-branch note, worded as thread_branch's, so the two never name different bases. chat: the
     chat's own branch, which new work starts from where it has one, brought up to GitHub's first; else the latest
-    default branch. fetch: Claude may fetch here (work_level.may_pull)."""
+    default branch. fetch: Claude may fetch here (work_level.may_pull). repo: the project's key."""
     if lv is None:
         return "."
     import taskbranch
 
-    co = None if lv == "hand" else _checkout_here(cwd, sid)  # the person does git: no checkout of theirs is asked
+    co = None if lv == "hand" else _checkout_here(cwd, sid, repo)  # the person does git: no checkout of theirs is asked
     how = taskbranch.new_work(lv, co, chat or default, fetch=fetch and not chat, merged=True)
     first = chat_branch_current(lv, chat, fetch) if chat else ""
     # after the fetch's own sentence, new_work's clause starts one too: it can be two sentences itself (a checkout

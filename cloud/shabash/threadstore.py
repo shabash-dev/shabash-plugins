@@ -21,11 +21,16 @@ threads carried on it are chatbranches.py's, in each company's sessions.json.
   ran_on(home, sid, branch)       a chat's turn ran on a branch
   record_commit(home, tid, branch, repo)  a commit of the thread's is on a branch, in a repo
   pr_opened(home, tid, number)    the thread's PR
-  has_work(home, tid, made, repo) a commit or a PR of the thread's is recorded, or a branch of its is made: something a
-                                  merge in that repo can wait on
+  has_work(home, tid, made, repo) a commit or a PR is the thread's, or a branch of its is made: something a merge in
+                                  that repo can wait on
   read_thread(home, tid)          the thread's entry, {} when it has none
-  on_branch(home, branch)         the threads whose commits are on a branch, by ID
+  list_commits(home, tid)         where each commit that's the thread's now was made
+  on_branch(home, branch, repo)   the threads whose commits are on a repo's branch, by ID
   read_store(home)                the store; made first from what the hooks kept before it (_replay), once
+
+Whose a commit or PR is, the stamps say (commit-marks.jsonl, prmarks): a claim, or the app filing a PR, changes them
+and not the store. So those four answer from the stamps, and the store's branch and PR stand only where no stamp took
+them back: an older build's store is the one record of a branch from before stamps had a repo.
 
 It lives in Shabash's own folder, beside marks/, where Claude can't edit it. A change is one line added
 (base.append_lines), so two hooks at once never lose each other's and neither waits for the other: the store's
@@ -48,14 +53,14 @@ from __future__ import annotations
 import json, os
 
 import own  # Shabash's own files, never recorded as a read of the person's
-from base import append_lines, filter_texts  # one line at a file's end; a list's text items, as a JSON file has them
+from base import append_lines, filter_texts, maybe_text  # one line at a file's end; the text a JSON file has
 from base import log_failure  # a failure a step carries on past, in errors.log
 import prmarks  # which thread each PR is the work of, by its number
 import threadid  # a thread's ID as it is now
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from typing import Iterable, Iterator, Mapping
+    from typing import Iterable, Iterator, Mapping, Optional
 
     from records_session import (
         StoreChat,
@@ -63,8 +68,13 @@ if TYPE_CHECKING:
         ThreadStore,
     )  # the engine's: the hooks' copy has none, read only here
 
+    Place = tuple[Optional[str], Optional[str]]  # a commit's repo, by its key, and its branch
+    # a task's commits that are still its own, in the order they were made, and everywhere it ever had one stamped
+    Commits = tuple[list[Place], set[Place]]
+
 FILE = "threadstore.json"
 LOG = "threadstore.jsonl"
+MARKS = "commit-marks.jsonl"  # each commit's stamps, whose last line says whose task it is
 
 
 def _path(home: str) -> str:
@@ -368,27 +378,146 @@ def pr_opened(home: str, tid: str, number: int | None) -> None:
 def has_work(home: str, tid: str, made: Iterable[str] | None = None, repo: str | None = None) -> bool:
     """Whether a task may have anything to merge, such as a commit, a PR or a branch.
 
-    It does with a commit stamped for it (record_commit), a PR (pr_opened), or, with made (the thread's branches
-    that git has, here or on GitHub, as the caller reads them), any branch of its at all: the person's own commits
-    and a PR opened outside Claude Code are never stamped, but they need its branch made. A merge never waits on a
-    thread with none of them, such as one whose work was all in ignored files (its branch's name is kept and never
-    made). repo: the repo the merge is in; a branch stored in another repo is no work here. One stored with no
-    repo, by a build before repos were kept (which drops the key when it writes the store), counts in every repo:
-    the merge waits, the safe answer.
+    It does with a commit or a PR that's its own now (list_commits, _prs), or, with made (the thread's branches that
+    git has, here or on GitHub, as the caller reads them), any branch of its at all: the person's own commits and a PR
+    opened outside Claude Code are never stamped, but they need its branch made. A merge never waits on a thread with
+    none of them, such as one whose work was all in ignored files (its branch's name is kept and never made). repo:
+    the repo the merge is in; a commit or PR in another repo is no work here. A branch stored with no repo, by a
+    build before repos were kept, and a PR stamped with none count in every repo: the merge waits, the safe answer.
+    So does a merge whose stamps can't be read.
     """
-    t = read_thread(home, tid)
-    here = bool(t.get("branch")) and (repo is None or t.get("repo") in (None, repo))
-    return bool(here or t.get("pr") or any(True for _ in made or ()))
+    if any(True for _ in made or ()):
+        return True
+    tid = threadid.resolve_any_id(tid) or tid
+    v = read_store(home, (tid,))["threads"].get(tid) or {}
+    try:
+        at = _branch_now(v, _commits(home).get(tid) or ([], set()))
+        places = [r for r, _ in list_commits(home, tid) if r] + ([at[0]] if at else [])
+        prs = _prs(home, tid, v)
+    except OSError:
+        log_failure("threadstore.stamps")
+        return True
+    return any(repo is None or r in (None, repo) for r in [*places, *(r for _, r in prs)])
 
 
 def read_thread(home: str, tid: str) -> StoreThread:
-    """Return what the store has for one task, or an empty entry when it has none.
+    """Return one task's entry with the branch and PR its stamps give, or an empty one without any.
 
+    Its branch and PR are its own now: a commit or PR another task claimed isn't here, and one this task claimed is.
     Only the changes naming it are read: a merge asks this of each of its chat's threads, within the hook's few
     seconds.
     """
     tid = threadid.resolve_any_id(tid) or tid
-    return read_store(home, (tid,))["threads"].get(tid) or {}
+    v = read_store(home, (tid,))["threads"].get(tid) or {}
+    try:
+        return _own_now(home, tid, v)
+    except OSError:  # not a shortcut: stamps that can't be read take nothing back, so what's stored stands
+        log_failure("threadstore.stamps")
+        return v
+
+
+def _own_now(home: str, tid: str, v: StoreThread) -> StoreThread:
+    """Return a stored entry with the branch and PR its task has now, by the stamps."""
+    out: StoreThread = {}
+    if "session" in v:
+        out["session"] = v["session"]
+    if at := _branch_now(v, _commits(home).get(tid) or ([], set())):
+        out["branch"] = at[1]
+        if at[0]:
+            out["repo"] = at[0]
+    prs = _prs(home, tid, v)
+    if prs:
+        out["pr"] = v["pr"] if any(n == v.get("pr") for n, _ in prs) else prs[-1][0]
+    return out
+
+
+def _branch_now(v: StoreThread, commits: Commits) -> tuple[str | None, str] | None:
+    """Return the repo and branch a task's commits are on now, or None when it has none.
+
+    It's the stored one, which its last commit wrote, unless every commit the task had stamped there is another
+    task's now. Then it's that of its last commit still its own. The repo is None for a branch stored before repos
+    were kept.
+    """
+    live, ever = commits
+    branch, repo = v.get("branch"), v.get("repo")
+
+    def there(places: Iterable[Place]) -> bool:
+        return any(b == branch and (repo is None or r == repo) for r, b in places)
+
+    if branch and (there(live) or not there(ever)):
+        return repo, branch
+    return next(((r, b) for r, b in reversed(live) if r and b), None)
+
+
+def _prs(home: str, tid: str, v: StoreThread) -> list[tuple[int, str | None]]:
+    """Return a task's PRs, each its number and the repo it was stamped in, the last stamped last.
+
+    Two repos can each have a PR of one number, so a PR is known by both. They're its stamps in force (prmarks), and the stored PR when no stamp ever named it for this task. The repo is
+    None when nothing says which.
+    """
+    out: list[tuple[int, str | None]] = []
+    for m in prmarks.stamps_of(tid, home):
+        n, repo = m.get("number"), m.get("repo")
+        if isinstance(n, int):
+            pr = (n, repo if isinstance(repo, str) and repo else None)
+            out = [*(x for x in out if x != pr), pr]
+    n = v.get("pr")
+    if n is not None and all(n != x for x, _ in out) and not prmarks.was_stamped(tid, n, home):
+        out.append((n, None))
+    return out
+
+
+def list_commits(home: str, tid: str) -> list[Place]:
+    """Return the repo and branch of each commit that's a task's own now, in the order they were made.
+
+    By its stamps in commit-marks.jsonl, where a commit's last one says whose it is. The repo is None for a commit
+    made where Shabash knows no repo, and the branch when nothing said it.
+    """
+    return (_commits(home).get(threadid.resolve_any_id(tid) or tid) or ([], set()))[0]
+
+
+# the commit stamps as last read, by the file's identity: each task's commits (_commits)
+_COMMITS: list[tuple[tuple[str, int, int], dict[str, Commits]]] = []
+
+
+def _commits(home: str) -> dict[str, Commits]:
+    """Return each task's commits by its ID: the ones it still has, and each place it ever had one.
+
+    The file is commit-marks.jsonl, read again only when it changes, so a merge asking about each of a chat's tasks
+    reads it once. A commit's last line that names a task or takes the stamp back (`unfiled`) says whose it is, and
+    a rebase's newest copy stands in for its original (rewrites.py). No file is no commit stamped yet; one that can't
+    be read raises.
+    """
+    p = os.path.join(home, MARKS)
+    try:
+        st = own.read_stat(p)
+    except FileNotFoundError:
+        return {}
+    at = (p, st.st_mtime_ns, st.st_size)
+    if _COMMITS and _COMMITS[0][0] == at:
+        return _COMMITS[0][1]
+    resolve = threadid.load_resolver()
+    out: dict[str, Commits] = {}
+    whose: dict[str, tuple[str | None, Place]] = {}  # each commit's last line, in the order they were first stamped
+    newest: dict[str, str] = {}  # {a commit: the copy a rebase made of it last}
+    replaced: set[str] = set()  # the commits a newer copy stands in for
+    for m in _whole(p):
+        sha, tid, repo, branch = m.get("sha"), resolve(m.get("id")), m.get("repo"), m.get("branch")
+        if not isinstance(sha, str) or not (tid or m.get("unfiled")):
+            continue  # a line naming no task says nothing of whose the commit is
+        place = (maybe_text(repo) or None, maybe_text(branch) or None)
+        whose[sha] = (None if m.get("unfiled") else tid, place)
+        of = m.get("copy_of")
+        if isinstance(of, str) and of != sha:
+            replaced |= {of, newest.get(of, of)} - {sha}
+            newest[of] = sha
+        if tid and not m.get("unfiled"):
+            out.setdefault(tid, ([], set()))[1].add(place)
+    for sha, (tid, place) in whose.items():
+        if tid and sha not in replaced:
+            out[tid][0].append(place)
+    _COMMITS[:] = [(at, out)]
+    return out
 
 
 def read_store(home: str, ids: tuple[str, ...] = ()) -> ThreadStore:
@@ -401,17 +530,41 @@ def read_store(home: str, ids: tuple[str, ...] = ()) -> ThreadStore:
     return {"sessions": dict(sorted(d["sessions"].items())), "threads": dict(sorted(d["threads"].items()))}
 
 
-def on_branch(home: str, branch: str) -> dict[str, StoreThread]:
-    """Return the tasks whose commits are on a branch now, by ID.
+def on_branch(home: str, branch: str, repo: str | None = None) -> dict[str, StoreThread]:
+    """Return the tasks whose commits are on a repo's branch now, by ID.
 
-    It doesn't read the whole store (a prompt's hook asks it), only those the file or a change ever put there,
-    then only the changes naming those, as one may have moved since.
+    repo: the repo's key, None when it isn't known: then the branch of that name in any repo is a possible match, and
+    so is a branch stored with no repo. It doesn't look at the whole store (a prompt's hook asks it), only at the
+    tasks the file, a change or a stamp ever put there, then only at the changes naming those, as one may have moved
+    since.
     """
     d = _since(home, _before(home), (branch,))
-    put = tuple(t for t, v in d["threads"].items() if v.get("branch") == branch)
-    if put:
-        d = _since(home, d, put)
-    return {t: d["threads"][t] for t in put if d["threads"][t].get("branch") == branch}
+    put = [t for t, v in d["threads"].items() if v.get("branch") == branch]
+    commits: dict[str, Commits] = {}
+    try:
+        commits = _commits(home)
+    except OSError:  # not a shortcut: stamps that can't be read take nothing back, so what's stored stands
+        log_failure("threadstore.stamps")
+    # the branch each task's last commit in each repo is on, for those with a commit of their own on this one
+    last = {
+        t: {r: b for r, b in live if r and b} for t, (live, _) in commits.items() if any(b == branch for _, b in live)
+    }
+    ids = tuple(dict.fromkeys([*put, *last]))
+    if ids:
+        d = _since(home, d, ids)
+    out: dict[str, StoreThread] = {}
+    for t in ids:
+        v = d["threads"].get(t) or {}
+        at = _branch_now(v, commits.get(t) or ([], set()))
+        places = [*last.get(t, {}).items(), *([at] if at else [])]
+        its = [r for r, b in places if b == branch and (repo is None or r in (None, repo))]
+        if its:
+            entry = v.copy()
+            entry["branch"] = branch
+            if its[0]:
+                entry["repo"] = its[0]
+            out[t] = entry
+    return out
 
 
 def _before(home: str) -> ThreadStore:
@@ -484,7 +637,7 @@ def _replay(home: str, d: ThreadStore) -> ThreadStore:
     chats = [n[: -len(".jsonl")] for n in names if n.endswith(".jsonl")]  # each file is named by its chat's ID
     _take(d, [m for sid in chats for m in _marks(home, sid)])
     resolve = threadid.load_resolver()
-    for c in _lines(os.path.join(home, "commit-marks.jsonl")):
+    for c in _lines(os.path.join(home, MARKS)):
         cid, branch, csid = c.get("id"), c.get("branch"), c.get("sid")
         repo = c.get("repo")  # none: made in no repo Shabash knows (record_commit)
         if isinstance(cid, str) and isinstance(branch, str) and isinstance(repo, str):

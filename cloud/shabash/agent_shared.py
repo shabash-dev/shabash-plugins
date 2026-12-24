@@ -29,8 +29,7 @@ def step_folder(cwd: str, workdir: object) -> str:
 def never_said(_e: Mapping[str, object]) -> bool | None:
     """Say nothing of whether a shell step passed, for an agent whose hooks never report it.
 
-    Always None, so no check's result is recorded from it (check_runs). Codex's, Grok Build's, Copilot CLI's and
-    Goose's."""
+    Always None, so no check's result is recorded from it (check_runs). Codex's, Grok Build's and Copilot CLI's."""
     return None
 
 
@@ -65,7 +64,7 @@ HOOK_SHAPES: dict[str, object] = dict(
 NO_AGENTS: dict[str, str | None] = {"SubagentStart": None, "SubagentStop": None, "reviewer": None, "reader": None}
 
 # no SessionStart it can answer (its prompt's runs instead), no hook for an agent it sends, and no reviewer or plan
-# reader: Codex's and Goose's
+# reader: the HOOKS_ONLY agents'
 NO_START_ANSWER: dict[str, str | None] = {"SessionStart": "UserPromptSubmit", **NO_AGENTS}
 
 # the hook entries for a chat ending, a message sent and a turn ending, under Claude Code's event names
@@ -141,11 +140,23 @@ OWN_CLAUDE_SHAPED_HOOKS: dict[str, object] = dict(
 WATCHED_PROMPT_HOOKS: dict[str, object] = {**OWN_CLAUDE_SHAPED_HOOKS, "note_each_prompt": False, "says_waiting": False}
 
 # what only Claude Code does, off: write a task's file under ~/.shabash without
-# asking; and no refusal keys of its own beside Claude Code's, which Copilot CLI and Goose add over this
-NO_CLAUDE_EXTRAS: dict[str, object] = dict(deny_fields=None, writes_lists_unasked=False)
+# asking; no refusal keys of its own beside Claude Code's, which Copilot CLI and Goose add over this; and a
+# Shabash line in plain text, since only Claude Code's terminal is known to draw colour codes
+NO_CLAUDE_EXTRAS: dict[str, object] = dict(
+    deny_fields=None, writes_lists_unasked=False, rule_flags=None, sees_card=False, line_colours=False
+)
 
-# an agent that gets Shabash's hooks and nothing else: no helper, no thread commands, no line of its own (Goose's and
-# OpenCode's, each a plugin of Shabash's own), its hooks able only to hold a step or send it on
+# Settings' Off line and managed settings for an agent of which Shabash reads only its sessions, and whose hooks no
+# company's managed settings hold: every agent but Claude Code
+SESSIONS_ONLY: dict[str, object] = dict(off_says="Shabash stops reading its sessions.", managed_settings=False)
+
+# an agent with no saves it may call without asking and no JSON helper file: Grok Build's, Goose's and the agent Shabash
+# doesn't list (agents.Profile's saves)
+NO_SAVES: dict[str, object] = dict(saves=(), saves_before=(), save_form=None, servers_key=None)
+
+# an agent that gets Shabash's hooks, each a plugin of Shabash's own, and no thread commands or line of its own (Goose's
+# and OpenCode's), its hooks able only to hold a step or send it on; no helper unless its profile names its file
+# (OpenCode's)
 HOOKS_ONLY: dict[str, object] = dict(
     commands_dir=None,
     typed="/",
@@ -167,4 +178,16 @@ HOOKS_ONLY: dict[str, object] = dict(
     row_link=False,
     commands_copied=False,
     start_session_flag=None,
+    takes_notes=False,
+    takes_messages=False,
 )
+
+
+def same_file_says(agent: str) -> str:
+    """Return what an agent's after-a-step hook entry does with the files it edits, in the agent's name.
+
+    The list is sessionfiles.py's."""
+    return (
+        f"Keeps which files {agent} edits in each repo, in ~/.shabash/edited, and tells {agent} when another of your "
+        "sessions edits one of them too. Same-file warnings in Settings → Access turns it off."
+    )

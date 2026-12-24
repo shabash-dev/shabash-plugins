@@ -30,9 +30,19 @@ TOOLS = {
     "task": "Agent",
 }
 
-# the Claude Code events Copilot runs a hook under, by that name, on its own matching event (`copilot help config`):
-# the only ones whose input comes in Claude Code's field names, so Shabash's entries are on these alone
-CLAUDE_NAMED = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart")
+# the Claude Code events Copilot runs a hook under, by that name, on its own matching event (`copilot help config`),
+# its input then in Claude Code's field names ("VS Code compatible", cli-hooks-reference: "Hook event input
+# payloads"), so Shabash's entries are on these alone: SessionEnd ends the session (/clear sends it, reason
+# user_exit), and Notification says the agent waits on the person (notification_type permission_prompt or
+# elicitation_dialog), its session's ID as sessionId (HOOK_FIELDS). Not here: PermissionRequest, whose input the
+# reference doesn't give, so its Notification stands for it; SubagentStart, which has no PascalCase name, so an
+# agent's start and end can't be paired (NO_AGENTS); and PreCompact, notification only, so it can't hand the agent
+# its note (says_compacted)
+CLAUDE_NAMED = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "Notification")
+
+# its input's own field names, each as Claude Code's: Notification's input names its session sessionId, in the
+# camelCase of Copilot's own events, beside the snake_case of the rest (cli-hooks-reference: "notification hook")
+HOOK_FIELDS = {"sessionId": "session_id"}
 
 PROFILE: dict[str, object] = dict(
     id="copilot",
@@ -64,10 +74,13 @@ PROFILE: dict[str, object] = dict(
     **agent_shared.TERMINAL_ONLY,
     procs=("copilot",),
     # one prompt with nobody at the keyboard; a tool it would ask for is refused, not run
-    headless=("copilot", "--no-color", "-p"),
-    # its prompt hook's answer is dropped (a hooks file's userPromptSubmitted: cli-hooks-reference), and its
-    # Notification hooks aren't among the events given Claude's input (CLAUDE_NAMED)
-    **agent_shared.WATCHED_PROMPT_HOOKS,
+    headless=("copilot", "--no-color"),
+    run_prompt_with=("-p",),  # its prompt is -p's value, and -i's in a terminal (`copilot --help`)
+    start_args=(),
+    prompt_with=("-i",),
+    # its prompt hook's answer is dropped (a hooks file's userPromptSubmitted: cli-hooks-reference); its Notification
+    # says when it waits on the person, though not in the cloud, where nobody is asked (cli-hooks-reference)
+    **{**agent_shared.WATCHED_PROMPT_HOOKS, "says_waiting": True},
     # its own MCP servers' file, where the helper can go later (`copilot mcp add`)
     helper_file="~/.copilot/mcp-config.json",
     typed_from_hooks=True,
@@ -95,6 +108,7 @@ PROFILE: dict[str, object] = dict(
     **{
         **agent_shared.HOOK_SHAPES,
         "hook_tools": TOOLS,
+        "hook_fields": HOOK_FIELDS,
         "helper_fields": {"agent_type": "subagent_type"},
         "helpers_in_folder": frozenset({"explore"}),
     },
@@ -120,4 +134,23 @@ PROFILE: dict[str, object] = dict(
     subagent_lookups="send broad searches to the explore agent and screenshot checks to the general-purpose agent; ",
     # its own refusal keys are read at the top too (cli-hooks-reference)
     **{**agent_shared.NO_CLAUDE_EXTRAS, "deny_fields": ("permissionDecision", "deny", "permissionDecisionReason")},
+    takes_notes=True,
+    hooks_say=("They also run when a session ends, and when Copilot asks you something.",),
+    helper_says=(
+        "Helper: added by Copilot's own <code>copilot mcp add shabash</code>, in <code>~/.copilot/mcp-config.json</code>.",
+        "Copilot asks you before each save.",
+    ),
+    saves_says=None,
+    allow_at=None,
+    hooks_own="a file of Shabash's own among Copilot's hooks",
+    reads_says=("Its sessions: each one's folder and events.",),
+    history_missing="<p><b>Copilot CLI:</b> no sessions in <code>~/.copilot/session-state</code>. Use Copilot CLI once in a repo, then check again.</p>",
+    history_place=4,
+    tag_tip="Opens in Copilot CLI",
+    **agent_shared.SESSIONS_ONLY,
+    saves=(),
+    saves_before=(),
+    save_form=None,
+    servers_key="mcpServers",
+    takes_messages=True,  # postToolUse "can ... inject additional context for the model" (cli-hooks-reference)
 )

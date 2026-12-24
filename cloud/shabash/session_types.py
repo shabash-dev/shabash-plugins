@@ -24,7 +24,7 @@ __all__ = [
 
 if TYPE_CHECKING:
     from records_thread import HookEvent as Event  # the hook's input, in Claude's shape (agentio.normalize)
-    from records_carried import ListFile
+    from records_carried import ListFile, ListStep
     from records_thread import Project
     from kinds import GitLevel
     from typing import List, TypedDict
@@ -73,6 +73,25 @@ class StopDecision(NamedTuple):
     text: str
 
 
+class SendLimits(NamedTuple):
+    """Hold how often one run may send the agent on.
+
+    stop_sends.send_limits builds it."""
+
+    task: str  # the session's current task's ID, "" with none
+    hands_off: bool  # the person asked for the task to be done without them
+    tries: int  # the most sends for one target
+    run: int  # the most sends in all
+
+    def key(self, line: str, step: str = "") -> str:
+        """Return what a send is counted by: its line, or on a hands-off task the task's ID and its step's.
+
+        step: the ID of the step the send is for, "" for a send that's for none, counted there by its line. So a step
+        reworded keeps its tries, and two hands-off tasks' steps each get their own. Any other send is
+        counted by its line alone, so a session that starts a task every turn can't have more of them."""
+        return f"{self.task} {step or line}" if self.hands_off else line
+
+
 class WorkLeft(NamedTuple):
     """Hold what's left of a chat's work at a Stop, as keep going reads it.
 
@@ -92,6 +111,8 @@ class WorkLeft(NamedTuple):
     fix: list[tuple[str, str]]  # what its work reports isn't working: (the row's label, what the agent is told)
     back: tuple[str, str] | None  # the thread this chat moved on from with steps open (stop_sends.left_open)
     by: float  # when GitHub's answers about its PRs are due, in time.monotonic's seconds (fix_ask.as_now)
+    aside: list[ListStep]  # the steps a hands-off run has used up its tries on and left (stop_sends.set_aside)
+    unfixed: list[str]  # the same of fixes, by the row's label
 
     @property
     def work(self) -> bool:

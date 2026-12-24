@@ -18,13 +18,26 @@ Agent (TOOLS), its instructions as the prompt.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import agent_shared  # Claude Code's event names and entries, and a hooks-only plugin: Goose's are the same
 
-# whether the shell step a hook event reports passed: never said here, since Shabash runs nothing on Goose's
-# PostToolUseFailure (which fires for a step its result flags is_error: a non-zero exit or a timeout, its
-# state_machine/tool_hooks.rs) and its PostToolUse carries no result; the checks blocks read how each step ended from
-# its database instead (commitchecks._goose), so no check's result is recorded from Goose (check_runs)
-read_step_result = agent_shared.never_said
+
+def read_step_result(e: Mapping[str, object]) -> bool | None:
+    """Whether a Goose shell step passed, by its result's exit code, or None when the event doesn't say.
+
+    True for 0, False for another. Goose sends PostToolUse after a step whose result isn't flagged is_error
+    and PostToolUseFailure after one that is, each with tool_output, the step's whole result (aaif-goose/goose
+    crates/goose/src/agents/state_machine/tool_hooks.rs emit_post_tool_use). Its shell's result
+    carries structuredContent's exit_code (platform_extensions/developer/shell.rs ShellOutput), absent for a step
+    killed by its timeout; a denied step or one that never ran has no tool_output. Those say nothing.
+    """
+    out = e.get("tool_response")  # Goose's tool_output (HOOK_FIELDS)
+    told = out.get("structuredContent") if isinstance(out, dict) else None
+    code = told.get("exit_code") if isinstance(told, dict) else None
+    ends = e.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure")
+    return code == 0 if ends and type(code) is int else None
+
 
 # Goose's one database, where it keeps every chat and each step's result (goose.py reads its history from it)
 SESSIONS_DB = "~/.local/share/goose/sessions/sessions.db"
@@ -49,8 +62,15 @@ TOOLS = {
 }
 
 # its input's own field names, each as Claude Code's (HookContext in its hooks/mod.rs): the event, the folder, the
-# prompt (message, on UserPromptSubmit) and a tool's result
-HOOK_FIELDS = {"event": "hook_event_name", "working_dir": "cwd", "message": "prompt", "tool_output": "tool_response"}
+# prompt (message, on UserPromptSubmit), a tool's result, and the ID one tool call's events share, which a check's
+# start is kept under (check_runs.keep_step_start)
+HOOK_FIELDS = {
+    "event": "hook_event_name",
+    "working_dir": "cwd",
+    "message": "prompt",
+    "tool_output": "tool_response",
+    "tool_call_id": "tool_use_id",
+}
 
 PROFILE: dict[str, object] = dict(
     id="goose",
@@ -76,8 +96,27 @@ PROFILE: dict[str, object] = dict(
     install="Install Goose from goose-docs.ai",
     procs=("goose",),
     # one prompt with nobody at the keyboard (`goose run --help`)
-    headless=("goose", "run", "--no-session", "-t"),
-    **agent_shared.HOOKS_ONLY,  # its hooks, and no helper, commands or line of its own
+    headless=("goose", "run", "--no-session"),
+    run_prompt_with=("-t",),  # its prompt is -t's value (`goose run --help`); -s keeps a terminal's open
+    start_args=("run", "-s"),
+    prompt_with=("-t",),
+    # its hooks, and no helper, commands or line of its own; its shell steps' exit codes say whether a check passed
+    **{**agent_shared.HOOKS_ONLY, "tells_passed": True},
+    hooks_say=(
+        "They also run when a step fails.",
+        "Shabash reads a folder's commit and uncommitted changes with git before and after Goose runs a task's check "
+        "there.",
+    ),
+    helper_says=(),
+    saves_says=None,
+    allow_at=None,
+    hooks_own="a plugin of Shabash's own that Goose loads, with its <code>plugin.json</code>",
+    reads_says=("Its sessions database: each session's folder and name, and its messages.",),
+    history_missing="<p><b>Goose:</b> no sessions in <code>~/.local/share/goose/sessions/sessions.db</code>. Use Goose once in a repo, then check again.</p>",
+    history_place=5,
+    tag_tip="Opens in Goose",
+    **agent_shared.SESSIONS_ONLY,
+    **agent_shared.NO_SAVES,
     repo_files=("AGENTS.md", ".goosehints"),
     repo_dirs=(".agents/skills", ".goose/skills"),
     reader="goose",
@@ -94,10 +133,11 @@ PROFILE: dict[str, object] = dict(
         "helper_fields": {"instructions": "prompt"},  # delegate's task (summon.rs DelegateParams)
     },
     # Claude Code's entries on the events Goose has; a PR receipt after a shell step (its matcher a regex on Goose's
-    # own tool name)
+    # own tool name); and a failed step, whose check's result is kept as Claude Code's is (session_event.step_failed)
     hook_entries={
         **agent_shared.CHAT_ENTRIES,
         "PostToolUse": [("shell", "pr_receipt.py"), (None, "session_event.py")],
+        "PostToolUseFailure": [(None, "session_event.py")],
         "PreToolUse": [(None, "before_tool.py")],
     },
     commands_record="commands_goose",

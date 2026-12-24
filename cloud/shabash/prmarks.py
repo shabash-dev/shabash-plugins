@@ -256,6 +256,16 @@ def stamps_of(tid: str, home: str | None = None) -> list[dict[str, object]]:
     return [dict(lines[i]) for i in sorted(_in_force(home).get(tid, ()))]  # copies: the cache stays as read
 
 
+def was_stamped(tid: str, number: int, home: str | None = None) -> bool:
+    """Return whether any stamp ever named one PR number as a thread's, one taken back since included.
+
+    The thread is tid, by its ID as it is now. With no stamp in force too (stamps_of), the PR is another thread's."""
+    resolve = threadid.load_resolver()
+    return any(
+        m.get("number") == number and not m.get("unfiled") and resolve(m.get("id")) == tid for m in _read(home)[2]
+    )
+
+
 # each thread's stamps in force, by the file's identity as _READ last read it (_in_force)
 _IN_FORCE: list[tuple[_At, dict[str, set[int]]]] = []
 

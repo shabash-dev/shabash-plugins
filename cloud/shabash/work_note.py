@@ -140,7 +140,7 @@ def _merged_note(
         "Shabash: the work on this branch has merged. "
         + chat_branch.into_main(lv, p, tid, default, home)
         + "Anything new asked here is a new task"
-        + chat_branch.merged_next(lv, cwd, sid, default, chat, work_level.may_pull(p, root, lv) is True)
+        + chat_branch.merged_next(lv, cwd, p["key"], sid, default, chat, work_level.may_pull(p, root, lv) is True)
         + (f" {chat_branch.follow_ask(tid, tool)}" if mine else "")
         + " Don't mention this note."
     )
@@ -234,6 +234,7 @@ def _branch_rules(w: ChatPlace, ask: _BranchAsk, new_work: bool) -> str:
             ask.tool,
             chatbranches.pr_base(p["key"], branch),
             new_work=new_work,
+            repo=p["key"],
         ),
         ask.reminds,
         root,

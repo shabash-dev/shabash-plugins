@@ -12,7 +12,8 @@ v1.19.6 packages/opencode/src/plugin). Shabash's plugin, ~/.config/opencode/plug
 shape and tool names, and its tool.execute.before throws to refuse a step. Its prompt hook only watches
 (nothing it says reaches the agent's context), and its Stop answer goes in as the chat's next prompt. A
 subagent's child session runs its tools through the same tool.execute.before (session/tools.ts,
-tool/task.ts), so a block holds there too, under the chat that sent it.
+tool/task.ts), so a block holds there too, under the chat that sent it. Since no hook can hand it a note, a hold
+that names one of the helper's calls says the session id to pass with it (before_tool._held_for).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import agent_shared  # Claude Code's event names, and a hooks-only plugin: OpenCode's hands its events on in them
+import kinds  # the helper's saves (kinds.SAVES), those it may call without asking
 
 # OpenCode's one database, where it keeps every chat and each step's result (opencode.py reads its history from it)
 SESSIONS_DB = "~/.local/share/opencode/opencode.db"
@@ -59,8 +61,32 @@ PROFILE: dict[str, object] = dict(
     procs=("opencode",),
     # one prompt with nobody at the keyboard (`opencode run --help`)
     headless=("opencode", "run"),
-    # its hooks, and no helper, commands or line of its own; its plugin hands on each shell step's exit code
-    **{**agent_shared.HOOKS_ONLY, "tells_passed": True},
+    run_prompt_with=("--",),
+    start_args=(),
+    prompt_with=("--prompt",),  # in a terminal its prompt is --prompt's value (`opencode --help`)
+    # its hooks, and no commands or line of its own; its plugin hands on each shell step's exit code. Its helper is a
+    # local server in its global config's "mcp", its saves allowed in the same file's "permission"
+    # (opencode.ai/docs/mcp-servers, opencode.ai/docs/permissions; hooks_opencode.install_opencode_helper)
+    **{**agent_shared.HOOKS_ONLY, "tells_passed": True, "helper_file": "~/.config/opencode/opencode.json"},
+    hooks_say=(),
+    helper_says=(
+        "Helper: in <code>~/.config/opencode/opencode.json</code>.",
+        "When OpenCode runs a task's check in a folder you selected, Shabash reads that folder with git before and after.",
+        "It reads the folder's commit and uncommitted changes, and keeps whether the check passed.",
+        "It never keeps the command or what it printed.",
+    ),
+    saves_says='It saves without asking you, because these tools are set to <code>"allow"</code> in the same file\'s <code>permission</code>:',
+    allow_at=("permission", "a set of rules"),
+    hooks_own="a plugin of Shabash's own that OpenCode loads",
+    reads_says=("Its database: each session's folder and title, and its messages.",),
+    history_missing="<p><b>OpenCode:</b> no sessions in <code>~/.local/share/opencode/opencode.db</code>. Use OpenCode once in a repo, then check again.</p>",
+    history_place=6,
+    tag_tip="Opens in OpenCode",
+    **agent_shared.SESSIONS_ONLY,
+    saves=kinds.SAVES,
+    saves_before=(),
+    save_form=("shabash_", ""),
+    servers_key="mcp",
     repo_files=("AGENTS.md", "opencode.json"),
     repo_dirs=(".opencode",),
     reader="opencode",

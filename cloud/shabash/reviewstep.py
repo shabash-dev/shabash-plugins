@@ -84,16 +84,28 @@ def docs_read(lst: str | None, step: str) -> str:
     return docsread.name_sections(docsread.read_for(lst, step))
 
 
+def runs_review(agent: str) -> bool:
+    """Whether this agent runs Shabash's PR reviewer, so its PRs are held for the review.
+
+    It's R-pr-review's agents (rulebook: those whose profile hears its review moment, hook_fallback["reviewer"]).
+    Setup writes the reviewer into Claude Code's agents folder only (hooks_own_agents.own_agent_file), so an agent that
+    can't start it is never held for a part it can't write.
+    """
+    import rulebook  # lazy: start-up
+
+    return agent in rulebook.BY_ID["R-pr-review"].agents
+
+
 def review_step(name: str, agent: str = "claude", lst: str | None = None, held: bool = False) -> str:
     """Return the review step in /pr's and /merge's steps when the person added the review-first block.
 
     held is that block for the thread's repo, which prompt_note reads as the hold does, by R-pr-review's yes in the
     chat's folder. A fresh agent cleans the branch to the team's guidelines and the review page, and the PR's
     description carries what it did. mergegate holds `gh pr ready` and `gh pr merge` while that part is missing under
-    that same block, so a draft PR opened by Done is reviewed too. Only Claude Code has the agent (Setup writes it
-    into its agents folder).
+    that same block, so a draft PR opened by Done is reviewed too. Only an agent that runs the reviewer is given the
+    step (runs_review), as only its merge is held for it.
     """
-    if name not in ("pr", "merge") or agent != "claude" or not held:  # Claude Code only
+    if name not in ("pr", "merge") or not runs_review(agent) or not held:
         return ""
     if name == "pr":
         return f" Before the push, review the branch: {review_run(lst)}."

@@ -21,7 +21,8 @@ Every agent whose record says how a run ended is read into the same calls, so bo
 Codex's session file records each command, its folder and its exit code, and each file an edit changed (_codex);
 Copilot CLI's session events.jsonl records each shell step's exit code and each file an edit changed (_copilot); and
 Goose's (_goose) and OpenCode's (_opencode) databases keep each shell step's result with its exit code. Cursor's
-transcripts carry no result, and Grok Build's have no session to check against, so theirs go on.
+transcripts carry no result, so what its hooks said of each step is kept as it runs and read back (hook_steps,
+_cursor). Grok Build's have no session to check against, so theirs go on.
 
 A git step that changes a checkout's files with no edit (`git reset --hard <other>`, `git checkout <other> -- .`,
 `git stash pop`, `gh pr checkout`...) would let a commit or a merge through on code the checks never ran on, so each
@@ -52,7 +53,8 @@ WHY = "chat-tracking"
 _OPS = ("&&", "||", "|", ";", "&")  # what joins two parts of a command line
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]+")  # Claude Code's agent IDs: a file name, never a path
 # the agents whose record of a run says how it ended: Claude Code's transcript, Codex's rollout, Copilot CLI's events,
-# Goose's and OpenCode's databases (each profile's checks_unread, which Settings and Workflow say too)
+# Goose's and OpenCode's databases, and what Cursor's hooks said (hook_steps) (each profile's checks_unread, which
+# Settings and Workflow say too)
 READS = tuple(a for a, p in agents.PROFILES.items() if p.checks_unread is None)
 
 # How a check's last run since the last change ended: "passed", or one of these, each with its words; "none"
@@ -649,6 +651,58 @@ def _held_call(e: Event) -> List[Judged]:
     return [("Bash", cmd.strip(), str(e.get("cwd") or ""), "", "", "held")]
 
 
+def _cursor(e: Event) -> List[Judged]:
+    """Read what Cursor's hooks said of this chat's steps into the calls a Claude Code transcript gives.
+
+    Cursor's transcripts carry no step's result, so its hooks' are read (hook_steps): each shell step the hook before
+    it let run, with its command and folder, ended as the hook after it said by the same tool_use_id ("passed" or
+    "failed"), "waiting" while no end says either; and each file an edit changed. The step being held was never let
+    run, so it isn't there."""
+    import flags, hook_steps
+
+    out: List[Judged] = []
+    at: dict[str, int] = {}  # a shell step's place in out, by its tool_use_id
+    for d in hook_steps.read(flags.find_data_home(), agentio.session_id(e)):
+        step, cwd, when = str(d.get("step") or ""), str(d.get("cwd") or ""), str(d.get("at") or "")
+        cmd, edit, ended = d.get("cmd"), d.get("edit"), d.get("ended")
+        if isinstance(cmd, str):
+            at[step] = len(out)
+            out.append(("Bash", cmd, cwd, "", when, "waiting"))
+        elif isinstance(edit, str) and edit:
+            out.append(_edit_of(edit, cwd, when))
+        elif ended in ("passed", "failed") and step in at:
+            out[at[step]] = (*out[at[step]][:5], str(ended))
+    return out
+
+
+def reads_step(cmd: str, paths: List[str], cwd: str) -> bool:
+    """Whether a step Cursor is about to run is in a repo with checks set.
+
+    Only there do commits or merges read it back. By every folder it names, as not_passed places it (_folders): the one
+    it runs in, each its command goes to, and each edited file's. In any other repo nothing reads the step, so nothing of it is kept (before_tool.kept_step)."""
+    calls: List[Judged] = [_edit_of(p, cwd, "") for p in paths] + ([("Bash", cmd, cwd, "", "", "")] if cmd else [])
+    repos = map(repotop.choices, dict.fromkeys(_folders(calls)))
+    return any(c["checks"] or c["checks_main"] for c in repos)
+
+
+def _codex_of(e: Event) -> List[Judged]:
+    """Read the Codex session file this event names into calls, as _codex does; none where it names none.
+
+    The file is the event's transcript_path."""
+    path = e.get("transcript_path")
+    return _codex(path) if isinstance(path, str) and path else []
+
+
+# each agent whose own record isn't a Claude Code transcript, by the reader of its calls; Claude Code's is the default
+_READERS: dict[str, Callable[[Event], List[Judged]]] = {
+    "codex": _codex_of,
+    "copilot": _copilot,
+    "goose": _goose,
+    "opencode": _opencode,
+    "cursor": _cursor,
+}
+
+
 def _transcript(e: Event) -> str:
     """Find the record of the calls this commit's agent made.
 
@@ -672,16 +726,11 @@ def _together(e: Event) -> List[Judged]:
     too, in the order they were made, so a check the chat ran after the agent's last edit counts for the agent's
     commit, and an edit the chat made after the agent's run restarts it, so an agent never reruns the whole suite its
     chat just ran. Without a time on every call they can't be put
-    in order, so the agent's own are read alone, as before. Codex's: its rollout (_codex), then the call being held."""
-    if agentio.agent_of(e) == "codex":
-        path = e.get("transcript_path")
-        return (_codex(path) if isinstance(path, str) and path else []) + _held_call(e)
-    if agentio.agent_of(e) == "copilot":
-        return _copilot(e) + _held_call(e)
-    if agentio.agent_of(e) == "goose":
-        return _goose(e) + _held_call(e)
-    if agentio.agent_of(e) == "opencode":
-        return _opencode(e) + _held_call(e)
+    in order, so the agent's own are read alone, as before. Every other agent in READS: its own record (_READERS), then
+    the call being held."""
+    reader = _READERS.get(agentio.agent_of(e))
+    if reader:
+        return reader(e) + _held_call(e)
     mine, results, notices = _read(_transcript(e))
     found, mine = bool(mine), _without_held(e, mine, results)
     chat = e.get("transcript_path")
@@ -702,8 +751,8 @@ def _together(e: Event) -> List[Judged]:
 def held(yes: rulebook.Yes, e: Event, cmd: object) -> Optional[rulebook.Said]:
     """Say why a commit waits, naming each check not passed since the last edit, or None.
 
-    cmd: the Bash command about to run (preflight read it), else None. the agents in READS:
-    Cursor's transcripts carry no result, and Grok Build's had none to read, so theirs go on as before."""
+    cmd: the Bash command about to run (preflight read it), else None. the agents in READS: Grok Build's
+    transcripts had no session to check against, so its commits go on as before."""
     if agentio.agent_of(e) not in READS or not isinstance(cmd, str):
         return None
     folder = _commit_in(cmd, str(e.get("cwd") or ""))

@@ -52,10 +52,6 @@ NEEDS_YOU_DAYS = 1
 # A branch untouched this long drops out of work in progress: it isn't listed or compared for overlapping files,
 # and uncommitted changes in its checkout count as quiet.
 BRANCH_DAYS = 21
-# chats Shabash has no thread for (from before its hooks) that changed files on the default branch, newest first, shown
-# under Done: enough of a new person's own work to see how Shabash works, never their whole history; read from the
-# chat's record, no AI
-EARLIER_CHATS_KEPT = 10
 # A permission rule for one exact command is a leftover once that command hasn't run in the repo's chats for this many
 # days (rulesmap.ran_lately): `npm test` saved once and run daily stays.
 RULES_EXACT_DAYS = 30
@@ -83,7 +79,8 @@ REPO_FILE_CHARS = 9000
 # fits many times over, and what's read is kept in the file each hook opens
 TEAM_BLOCKS_CHARS = 20_000
 ASKS_READ_SECONDS = 2.0
-# Merged work stays under Done this long, and your merged PRs are fetched from this far back.
+# Merged work stays under Done this long, your merged PRs are fetched from this far back, and a session from before
+# Shabash's hooks that changed files shows under Done if it ended this recently (chat_rows.earlier_chats).
 DONE_SHOWN_DAYS = 14
 # A chat closed in the middle of its work needs you this long; after that it's left mid-work, not an alarm.
 CLOSED_MID_WORK_ALARM_DAYS = 2
@@ -123,6 +120,11 @@ STOP_SENDS_IN_A_ROW_MAX = 10
 # A run sends the agent on for one target (a step, a fix, the merge) at most this many times: one not settled after
 # that is stuck, and the row says so
 SENDS_PER_TARGET_MAX = 2
+# The same two limits for a task the person asked to have done without them (save_task's `hands_off`, their own words):
+# one step can take a send each for its start, its commit and its check, then more to fix what a review finds, so six
+# tries before it's set aside. The run's end is a backstop: 100 sends is about 16 steps that each use all six
+HANDS_OFF_TRIES_MAX = 6
+HANDS_OFF_SENDS_MAX = 100
 # Keep going hands the next piece to a fresh subagent once the chat's context is past this many tokens: every step
 # re-reads the whole chat, and the heaviest chats re-read a median 350k to 450k tokens a step, most of a week's usage.
 # Anthropic's own guide hands long work to fresh subagents with a written handoff; below this a subagent's own start
@@ -489,6 +491,11 @@ CHECK_SHOT_BYTES_MAX = 50 * 1024 * 1024
 # put on its PR stays there (shotpost.py).
 CHECK_SHOTS_KEPT_DAYS = 30
 
+# ---------- A message to a working session (sessionmessage.py) ----------
+# The longest message the person can leave for their agent from a session's row, in characters: a few sentences
+# ("use the staging database, not prod"), since a longer brief belongs in the session's window. The box stops there.
+MESSAGE_CHARS = 1000
+
 # ---------- Tickets ----------
 
 # A guessed ticket prefix counts once PR titles use it with this many different numbers (so "run-13" isn't a ticket).
@@ -566,6 +573,11 @@ HOOK_FILE_WAIT_SECONDS = 1.0
 # The most bytes a chat's log of what it was told (fixcheck.change) grows to before it's cut to one line of the marks
 # it holds (base.trim_log): each hook reads it whole, and a line holds all the chat's marks of one kind, a few KB at most.
 MARKS_LOG_BYTES_MAX = 64 * 1024
+# The most bytes a chat's file of the shell steps and edits its hooks reported (hook_steps.py, for an agent whose own record
+# says no step's result: Cursor) grows to before it's cut to its newest half: the commit checks read it whole at each
+# commit, and a check counts only since the last edit, so the newest steps are the ones that decide. A step is a command
+# of a few hundred bytes, so this holds thousands of a chat's steps.
+HOOK_STEPS_BYTES_MAX = 1_000_000
 # The most of a branch's own commits (those its default branch doesn't have) the prompt hook reads when it asks whether
 # the branch is another thread's work before linking it to the chat's task: a task's branch has a handful, and the
 # answer comes from the newest, so this only bounds the hook's time on a branch with an unrelated history.
@@ -646,7 +658,7 @@ STATUS_STEP_CHARS = 40
 
 # ---------- an update's release notes (changelog.py, tools/release_notes.py) ----------
 # What's new shows each update as a few one-line bullets a pilot can try, not everything that merged: past this many,
-# the release-notes skill keeps the ones a pilot would notice most and lists the rest for the release's approver.
+# the release-notes skill keeps the ones a pilot would notice most and leaves the rest out.
 RELEASE_NOTES_MAX = 5
 RELEASE_NOTE_CHARS = 120  # one line each: what changed, then how to try it
 

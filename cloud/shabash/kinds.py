@@ -199,7 +199,8 @@ HOOKS_ADDED, HELPER_NOTES = "hooks-added.json", "helper-notes.json"
 # mcp add refused; its file couldn't be read (Codex's, Cursor's); a server named shabash of the person's own (Claude
 # Code, Grok Build); in, with saves this build allows that no install has recorded yet; an allow
 # list Update couldn't write: it isn't a list; its file isn't JSON; a hook entry no press has shown; an agent of
-# Shabash's (hooks_own_agents.OWN_AGENTS) the person chose that no press has written yet
+# Shabash's (hooks_own_agents.OWN_AGENTS) the person chose that no press has written yet; a helper no press has shown,
+# for an agent that had Shabash's hooks before it had one
 HELPER_STATES = (
     "in",
     "no_claude",
@@ -211,78 +212,27 @@ HELPER_STATES = (
     "not_json",
     "fail_hook",
     "agent_left",
+    "helper_left",
 )
-# the hook entries this build has that an install from before was never shown, by agent, each (its event, its
-# script): one goes in only when Add these or Update, which show it, is pressed, never at a launch (rule 7;
-# hooks_claude.entry_waits), and so does one this build gives other tools than it was shown with (hooks_claude.shown_as).
-# Until then Settings says what Update adds (HELPER_STATES' "fail_hook")
+# the hook entries this build has that an install from before was never shown, by agent, each (its event, its script),
+# and OpenCode's helper, as (its key in opencode.json, its server's name): one goes in only when Add these or Update,
+# which show it, is pressed, never at a launch (rule 7; hooks_claude.entry_waits), and so does one this build
+# gives other tools than it was shown with (hooks_claude.shown_as).
+# Until then Settings says what Update adds (HELPER_STATES' "fail_hook", and "helper_left" for OpenCode's)
 ENTRIES_PRESSED: dict[str, tuple[tuple[str, str], ...]] = {
     "claude": (("PostToolUseFailure", "session_event.py"), ("PermissionRequest", "session_event.py")),
     "cursor": (("postToolUseFailure", "session_event.py"),),
+    "codex": (
+        ("SessionStart", "session_event.py"),
+        ("SubagentStart", "session_event.py"),
+        ("SubagentStop", "session_event.py"),
+    ),
+    "copilot": (("SessionEnd", "session_end.py"), ("Notification", "session_event.py")),
+    "goose": (("PostToolUseFailure", "session_event.py"),),
+    "opencode": (("mcp", "shabash"),),
 }
 # the helper's calls that save, approved in each agent so none stops to ask; its four questions are approved nowhere
 SAVES = ("save_task", "save_checklist", "save_plan", "start_ask", "add_decision", "name_issue")
-# each agent's: Claude Code's leave out save_checklist; Grok Build's none, as it asks before each save
-# with its own "Always allow" (hooks.HELPERS); and the ones an older install showed and wrote, when there
-# was no record of them (saves_shown)
-SAVES_OF = {
-    "claude": tuple(s for s in SAVES if s not in ("save_checklist", "name_issue")),
-    "codex": SAVES,
-    "cursor": SAVES,
-    "grok": (),
-    "copilot": (),
-    "goose": (),
-    "opencode": (),
-    "other": (),
-}
-SAVES_BEFORE: dict[str, tuple[str, ...]] = {
-    "claude": (),
-    "codex": SAVES[:2],
-    "cursor": SAVES[:2],
-    "grok": (),
-    "copilot": (),
-    "goose": (),
-    "opencode": (),
-    "other": (),
-}
-# a save's entry as written in each agent's file: what goes before and after its name; none for an agent with no saves
-SAVE_FORMS = {
-    "claude": ("mcp__shabash__", ""),
-    "codex": ("[mcp_servers.shabash.tools.", "]"),
-    "cursor": ("Mcp(shabash:", ")"),
-}
-
-
-def save_entries(agent: str, names: tuple[str, ...] = SAVES) -> list[str]:
-    """List the saves an agent may call, each as the entry written in its settings file.
-
-    They're the helper's saves for the agent (those of names that are its: SAVES_OF), each as Shabash
-    writes it in its file and Setup shows it before Add these (SAVE_FORMS).
-    """
-    before, after = SAVE_FORMS.get(agent, ("", ""))
-    return [before + s + after for s in names if s in SAVES_OF[agent]]
-
-
-def saves_shown(agent: str, added: Mapping[str, object]) -> dict[str, bool | None]:
-    """Map each save entry the person has been shown for an agent to whose it is.
-
-    It goes by the record of what Shabash added (added["saves"], HOOKS_ADDED): True for one Shabash put
-    in, False for one that was the person's own already, which Remove leaves, None for one shown while the
-    agent had no file to write it in.
-
-    Only entries of Shabash's own form for the agent count, whatever else the record names. With none, an install from
-    before the record: the saves it showed and wrote (SAVES_BEFORE), Shabash's. hooks reads it to install and remove
-    them; agentio.helper_ready to tell a save the agent may call without asking.
-    """
-    if agent not in SAVE_FORMS:
-        return {}  # an agent with no saves (SAVES_OF): nothing of its is Shabash's
-    was = added.get("saves")
-    start = SAVE_FORMS[agent][0]
-    its = {r: v for r, v in (was.items() if isinstance(was, dict) else ()) if str(r).startswith(start)}
-    mine: dict[str, bool | None] = {r: None if v is None else v is True for r, v in its.items()}
-    return mine or {r: True for r in save_entries(agent, SAVES_BEFORE[agent])}
-
-
 # ---------- A row's key and a list's name in the checklists' index ----------
 
 # A key is "<kind>:<value>". A row of All work is keyed by its branch name, or by a kind: a thread's own row
@@ -405,6 +355,10 @@ RUN_ENDS = ("ran", "not_started", "timed_out")
 # else opened as a draft (still in progress), else opened; and work on the team's repo with no PR:
 # a branch pushed with commits not in the default branch, and a commit on the default branch that came from no PR
 FEED_KINDS = ("opened", "draft", "failing", "merged", "branch", "pushed")
+# a unit All work is read from (sources.py): what it is, where its read stands, and the kind of step that fixes it
+SOURCE_KINDS = ("history", "git", "github", "setup")
+SOURCE_STATUSES = ("reading", "done", "failed")
+SOURCE_FIXES = ("notice", "setup", "settings", "pane", "refresh")
 GITHUB_DUES = ("looked", "opened", "refreshed", "pushed", "turned", "ci_running")
 # the ones the page posts (/api/github/due); Refresh's is its own read (srv_work.check_github)
 PAGE_GITHUB_DUES = frozenset({"looked", "opened"})
@@ -925,6 +879,9 @@ SETS = {
     "RunEnd": RUN_ENDS,
     "GithubDue": GITHUB_DUES,
     "FeedKind": FEED_KINDS,
+    "SourceKind": SOURCE_KINDS,
+    "SourceStatus": SOURCE_STATUSES,
+    "SourceFixKind": SOURCE_FIXES,
     "PageGithubDue": PAGE_GITHUB_DUES,
     "Agent": AGENTS,
     "RunsIn": RUNS_IN,
@@ -965,7 +922,7 @@ SETS = {
 
 if TYPE_CHECKING:
     # the same words as the constants above, for the type checker (tools/layout.py checks they match)
-    from typing import Final, Literal, Mapping, Union
+    from typing import Final, Literal, Union
 
     from typing_extensions import TypeGuard  # typing's own from 3.10
 
@@ -981,10 +938,14 @@ if TYPE_CHECKING:
         "not_json",
         "fail_hook",
         "agent_left",
+        "helper_left",
     ]
     RunEnd = Literal["ran", "not_started", "timed_out"]
     GithubDue = Literal["looked", "opened", "refreshed", "pushed", "turned", "ci_running"]
     FeedKind = Literal["opened", "draft", "failing", "merged", "branch", "pushed"]
+    SourceKind = Literal["history", "git", "github", "setup"]
+    SourceStatus = Literal["reading", "done", "failed"]
+    SourceFixKind = Literal["notice", "setup", "settings", "pane", "refresh"]
     PageGithubDue = Literal["looked", "opened"]
     Agent = Literal["claude", "codex", "cursor", "grok", "copilot", "goose", "opencode", "other"]
     RunsIn = Literal["terminal", "app", "editor", "cloud"]

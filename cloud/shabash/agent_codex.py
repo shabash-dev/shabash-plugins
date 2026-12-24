@@ -8,6 +8,7 @@ shapes from a hooks file of its own, so it reads those pieces of agent_shared.py
 from __future__ import annotations
 
 import agent_shared  # its hooks send Claude Code's shapes, from a hooks file of its own
+import kinds  # the helper's saves (kinds.SAVES), those it may call without asking
 
 # whether the shell step a hook event reports passed: never said. Codex's hooks (learn.chatgpt.com/docs/hooks) have no
 # event for a failed step, PostToolUse "also runs after commands that exit with a non-zero status", and no field of its
@@ -23,10 +24,17 @@ read_step_result = agent_shared.never_said
 # `message` and its role `agent_type` (codex 0.179.0's spawn_agent tool), read as Claude Code's prompt and subagent_type
 TOOLS = {"spawn_agent": "Agent"}
 
-# what each Codex event runs. Codex now sends SessionStart and SubagentStart (learn.chatgpt.com/docs/hooks), but Shabash
-# has no entry at either yet and runs no reviewer agent there (hook_fallback)
+# what each Codex event runs. SessionStart, SubagentStart and SubagentStop come in Claude Code's fields and answers
+# (learn.chatgpt.com/docs/hooks: SessionStart's source startup|resume|clear|compact|fork and additionalContext;
+# SubagentStart's agent_id, agent_type and additionalContext for the agent alone; SubagentStop's agent_id,
+# stop_hook_active and {"decision": "block", "reason"}), so they go to the same answers as Claude Code's: a compacted
+# chat's note at once (session_event.given_again), and the agents a chat sends written down, told how to work for its
+# thread and held for what they left (agentwork)
 HOOK_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
     **agent_shared.CHAT_ENTRIES,
+    "SessionStart": [(None, "session_event.py")],
+    "SubagentStart": [(None, "session_event.py")],
+    "SubagentStop": [(None, "session_event.py")],
     "PermissionRequest": [(None, "session_event.py")],
     "PostToolUse": agent_shared.BASH_AFTER,
     # GitHub's MCP merge tool too, as Codex names an MCP tool (mcp__<server>__<tool>: learn.chatgpt.com/docs/hooks,
@@ -84,6 +92,9 @@ PROFILE: dict[str, object] = dict(
     procs=("codex",),
     # exec inside its workspace sandbox: it never stops to ask, and a step the sandbox blocks fails
     headless=("codex", "exec", "--sandbox", "workspace-write"),
+    run_prompt_with=("--",),
+    start_args=(),
+    prompt_with=("--",),
     **agent_shared.OWN_CLAUDE_SHAPED_HOOKS,
     helper_file="~/.codex/config.toml",
     typed_from_hooks=False,
@@ -107,8 +118,9 @@ PROFILE: dict[str, object] = dict(
         "hook_tools": TOOLS,
         "helper_fields": {"message": "prompt", "agent_type": "subagent_type"},
     },
-    # no Shabash entry at SessionStart or SubagentStart (hook_entries), and no reviewer agent
-    hook_fallback=agent_shared.NO_START_ANSWER,
+    # the start's notes come with each prompt instead (note_each_prompt), as the rules said at a chat's start do; no
+    # reviewer or plan reader agent of Shabash's
+    hook_fallback={"SessionStart": "UserPromptSubmit", "reviewer": None, "reader": None},
     blocked_says=None,  # how it shows a blocked prompt isn't in its docs
     hook_entries=HOOK_ENTRIES,
     row_link=False,
@@ -123,4 +135,25 @@ PROFILE: dict[str, object] = dict(
     missing_command="which codex",
     subagent_lookups="",  # Codex starts a subagent only when the person asks for one (learn.chatgpt.com/docs/agent-configuration/subagents)
     **agent_shared.NO_CLAUDE_EXTRAS,
+    takes_notes=True,
+    hooks_say=("They also run when a session starts, and when Codex starts a subagent or one finishes.",),
+    helper_says=(
+        "Helper: in <code>~/.codex/config.toml</code>.",
+        "Shabash also reads in that file whether you trusted its hooks. It never changes that.",
+    ),
+    saves_says='It saves without asking you, because these are in the same file, each with <code>approval_mode = "approve"</code>:',
+    allow_at=None,
+    hooks_own=None,
+    reads_says=("Its sessions and their titles, archived ones too, and the list of prompts you typed.",),
+    history_missing="<p><b>Codex:</b> no sessions in <code>~/.codex/sessions</code>. Use Codex once in a repo, then check again.</p>",
+    history_place=2,
+    tag_tip="Opens in Codex",
+    **agent_shared.SESSIONS_ONLY,
+    saves=kinds.SAVES,
+    saves_before=kinds.SAVES[:2],
+    save_form=("[mcp_servers.shabash.tools.", "]"),
+    servers_key=None,
+    # PostToolUse's additionalContext, "as extra developer context" (learn.chatgpt.com/docs/hooks); its PostToolUse
+    # runs after shell steps only (BASH_AFTER), so a message waits for the next one
+    takes_messages=True,
 )

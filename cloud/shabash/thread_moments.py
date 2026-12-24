@@ -26,6 +26,8 @@ NO_ASK = (
     "commit {sha} counts for no ask. Call add_decision with its ask, commit, text and why; start_ask before the next."
 )
 PR_SHORT = "PR #{number} opened with {left}. Finish each, or call add_decision with what shipped and why."
+# in a repo that asks for it (gates.decisions_wanted). Before the merge and not now: what PR_SHORT asks for comes after
+DECIDED = "Before merging PR #{number}, list this task's decisions, each with its why, under `## Decisions` in its description."
 # said whether the person approved the plan or not: the hook can't tell which
 PLAN_ENDED = "Plan mode ended: save the plan with save_plan before editing."
 ELSEWHERE = "commit {sha} is on `{default}`; this thread's work goes on {mine}."
@@ -162,7 +164,10 @@ def opened(e: Event, home: str, sid: str, stamps: list[PrStamp] | None) -> Said 
     """
     if not stamps or not opens_ready(e):
         return None  # a draft opens before the work is done: marking it ready says the line
-    return at_pr(e, home, sid, [(int(s["number"]), str(s["id"])) for s in stamps if s.get("id")])
+    import tool_call
+
+    folder = tool_call.pr_folder(e)
+    return at_pr(e, home, sid, [(int(s["number"]), str(s["id"]), folder) for s in stamps if s.get("id")])
 
 
 def opens_ready(e: Event) -> bool:
@@ -237,7 +242,7 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
     shell = _shell(e)
     # the words of each `gh pr merge` or `gh pr ready`, in merges' order, for the one flag merges doesn't keep
     words = [w for w, _ in mergegate.pr_steps(shell, e.get("cwd")) if w[0] in ("merge", "ready")]  # merges' verbs
-    prs: list[tuple[int, str]] = []
+    prs: list[tuple[int, str, str | None]] = []
     for (verb, pick, folder, _), said in zip(mergegate.merges(shell, e.get("cwd")), words):
         w = chat_place.where(folder, home) if verb == "ready" and not _undo(said[1:]) else None
         if not w or mergegate.not_given(pick, folder):
@@ -248,11 +253,11 @@ def made_ready(e: Event, home: str, sid: str) -> Said | None:
         number = pr_of_branch(named, folder) if named and not number.isdigit() else number
         if number.isdigit():
             tid = prmarks.thread_of(repo, int(number), home=home, sure=True)
-            prs += [(int(number), tid)] if tid else []
+            prs += [(int(number), tid, folder)] if tid else []
         elif not named:
             now = chat_marks.current_task(home, sid)
             ns = prmarks.of_thread(repo, str(now.thread_id), home=home) if now and now.thread_id else []
-            prs += [(ns[0], str(now.thread_id))] if now and len(ns) == 1 else []
+            prs += [(ns[0], str(now.thread_id), folder)] if now and len(ns) == 1 else []
     return at_pr(e, home, sid, prs)
 
 
@@ -277,27 +282,48 @@ def pr_of_branch(branch: str, folder: str | None) -> str:
     return str(n) if isinstance(n, int) and not isinstance(n, bool) else ""
 
 
-def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str]]) -> Said | None:
-    """Tell the agent which asks and commits its PRs leave unsettled, once for each PR.
+def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str, str | None]]) -> Said | None:
+    """Tell the agent what its PRs leave unsettled, and to put the decisions in them, once for each PR.
 
-    prs: each (PR number, its thread). It's PR_SHORT, naming them, for a typed thread whose record has an ask
-    neither done nor closed, or a commit in Record.undecided.
+    prs: each (PR number, its thread, the folder its command ran in). It's PR_SHORT, naming them, for a typed
+    thread whose record has an ask neither done nor closed, or a commit in Record.undecided; and DECIDED, in a repo
+    that asks for it, for a thread with a decision or with one of those, which a decision may settle.
 
     None for a subagent's step and when nothing is due.
     """
     if e.get("agent_id"):
         return None
     out: list[str] = []
-    for number, tid in prs:
+    for number, tid, folder in prs:
         record = record_of(home, tid)
         left = _open(record) if record else []
         shas = [c["sha"] for c in record["undecided"]] if record else []
-        if not (left or shas) or not fixcheck.once(home, SAID, sid, f"{tid} PR {number}"):
-            continue
-        parts = [f"{' and '.join(left)} not done"] if left else []
-        parts += [f"commit{'s' if len(shas) > 1 else ''} {' and '.join(shas)} outside the plan"] if shas else []
-        out.append(PR_SHORT.format(number=number, left=" and ".join(parts)))
+        if (left or shas) and fixcheck.once(home, SAID, sid, f"{tid} PR {number}"):
+            parts = [f"{' and '.join(left)} not done"] if left else []
+            parts += [f"commit{'s' if len(shas) > 1 else ''} {' and '.join(shas)} outside the plan"] if shas else []
+            out.append(PR_SHORT.format(number=number, left=" and ".join(parts)))
+        if (
+            record
+            and (left or shas or _decided(record))
+            and _wanted(folder, home)
+            and fixcheck.once(home, SAID, sid, f"{tid} PR {number} decisions")
+        ):
+            out.append(DECIDED.format(number=number))
     return said(out)
+
+
+def _decided(record: Record) -> bool:
+    """Whether a task has a decision to give: one made as it went, or a way its plan picked or turned down."""
+    plan = record["plan"] or {}
+    return bool(record["decisions"] or plan.get("decisions") or plan.get("turned_down"))
+
+
+def _wanted(folder: str | None, home: str) -> bool:
+    """Whether the repo a PR's command ran in asks for the task's decisions in its description."""
+    import chat_place, gates
+
+    w = chat_place.where(folder, home)
+    return w is not None and gates.decisions_wanted(w.folder)
 
 
 def plan_ended(e: Event, home: str, sid: str) -> Said | None:

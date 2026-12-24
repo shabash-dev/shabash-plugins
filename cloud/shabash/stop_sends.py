@@ -14,17 +14,20 @@ import agentio, base, chat_lines, levers, own, shabash_line  # the hooks' shared
 # the prompt hook's other parts (session_event.py)
 import chat_marks, chat_place, cleanup_ask, design_checks, event_log, fix_ask, mark_box, note_text, parks
 import person_switch, turns, work_level
-from session_types import StopDecision, WorkLeft  # keep going's answer and what it reads (chat_place loads it first)
+
+# keep going's answer and what it reads (chat_place loads it first)
+from session_types import SendLimits, StopDecision, WorkLeft
 
 # what a send asked for, kept in its going mark (mark_sent) and matched by ID at each tool call (send_done):
 # {"tool": a helper call, "ask": its ask's ID, or none for save_plan, "claim": true where the call must name a commit or
-# PR; or "check": a check's ID, with "ask"; and "thread"
+# PR; or "check": a check's ID, with "ask"; "step": the ID of the ask the send is for, which its tries are counted by
+# (step_target); "last": true on a target's last send, which a saved decision answers too (_take_reason); and "thread"
 # and "n", the thread's ID and its log's last line number at the send}. {} when only an edit or commit answers it.
 Expects = dict[str, object]
 
 TYPE_CHECKING = False  # never true when it runs: the imports below are for the type checker alone
 if TYPE_CHECKING:
-    from typing import Callable, Mapping
+    from typing import Callable, Mapping, Sequence
     import records_task
     from records_carried import ListFile, ListStep
     from records_files import TurnFacts
@@ -39,9 +42,8 @@ if TYPE_CHECKING:
 # When Claude's turn ends with a step it can do now, Shabash's Stop hook sends it on to it (first to fix what its work
 # reports isn't working: a failed check of its own, CI failing or merge conflicts on its PR), and once the task is done,
 # to the work this chat filed for later, and to merge its PR where the settings make that the agent's: again only
-# after a send that did something, each target at most twice and only steps open when the person typed
-# (_send_capped), and never when the turn answered or asked them, while
-# something the chat started still runs, for a step dated later, or in a run with no one typing
+# after a send that did something, each target at most twice (more on a hands-off task, send_limits) and only steps
+# open when the person typed (_send_capped), and never when the turn answered or asked them, while something the chat started still runs, for a step dated later, or in a run with no one typing
 # (a person can turn it off in Settings). It stops when the
 # turn ended on a NEEDS YOU line (the row shows it and the app notifies) or nothing is left but "You:" steps. It changes
 # no setting and no permission: it's the Stop hook's answer, read by Claude like the note on a prompt.
@@ -105,7 +107,7 @@ def _run(home: str, sid: str) -> dict[str, object]:
     """Return the count kept of this session's sends since the person's last message, empty when none is.
 
     It's as count_send kept it: {"said": the person's message the run was kept for, "" when none was known; "n":
-    the sends since; "targets": each send's target (what the line said for it) and how many times it went}.
+    the sends since; "targets": each send's target (SendLimits.key) and how many times it went}.
     Empty too when it doesn't read: none sent.
     """
     try:
@@ -141,13 +143,59 @@ def sends_in_a_row(home: str, sid: str, said: str) -> int:
 def sent_for(home: str, sid: str, said: str, target: str) -> int:
     """Return how many times this run already sent the agent on for one target.
 
-    The target is what the line said for that send. One sent levers.SENDS_PER_TARGET_MAX times without being
+    The target is SendLimits.key's. One sent levers.SENDS_PER_TARGET_MAX times without being
     settled is stuck, and the run ends, so no send spends tokens on a target that isn't moving.
     """
     run = _run(home, sid)
     got = run.get("targets") if _same_run(run, said) else None
     n = got.get(target) if isinstance(got, dict) else None
     return n if isinstance(n, int) else 0
+
+
+def send_limits(home: str, sid: str) -> SendLimits:
+    """Return how often this session's run may send the agent on, by whether its task is hands-off.
+
+    It is when the person asked for it to be done without them, their words kept on the task's record (`hands_off`), and
+    every other task, or a session with none, has the usual limits. Read from the record at each Stop, so a session that
+    moves on to another task has that task's limits.
+    """
+    import threadlog, threadrecord
+
+    now = chat_marks.current_task(home, sid)
+    tid = now[1] if now else None
+    if tid and threadrecord.fold_events(threadlog.read_events(home, tid))["hands_off"]:
+        return SendLimits(tid, True, levers.HANDS_OFF_TRIES_MAX, levers.HANDS_OFF_SENDS_MAX)
+    return SendLimits(tid or "", False, levers.SENDS_PER_TARGET_MAX, levers.STOP_SENDS_IN_A_ROW_MAX)
+
+
+def step_line(step: str) -> str:
+    """Return the chat's line for a send to one step, which the run also counts that step's sends by."""
+    return agentio.for_caller(chat_lines.SENT_NEXT) + step
+
+
+def step_target(step: ListStep) -> str:
+    """Return what a hands-off run counts a step's sends by, which a step reworded keeps.
+
+    That's its ask's ID, or its line where it has none, as an old plan's box has."""
+    return step.get("id") or step_line(step["text"])
+
+
+def fix_line(what: str) -> str:
+    """Return the chat's line for a send to one fix, which the run also counts that fix's sends by."""
+    return agentio.for_caller(chat_lines.SENT_FIX).format(what=what)
+
+
+def set_aside(home: str, sid: str, said: str, targets: list[str]) -> set[str]:
+    """Return the targets a hands-off run is out of tries on, which it leaves to go on with the rest.
+
+    Each is a step's or a fix's (step_target, fix_line). None in any other run: there one out of tries ends the run
+    (_send_capped). It's worked out from the run's own
+    counts, so the person's next message, which starts a run, gives each step its tries again.
+    """
+    limits = send_limits(home, sid)
+    if not limits.hands_off:
+        return set()
+    return {x for x in targets if sent_for(home, sid, said, limits.key(x)) >= limits.tries}
 
 
 def count_send(home: str, sid: str, said: str, n: int, target: str) -> bool:
@@ -219,6 +267,17 @@ def moved_on(home: str, sid: str) -> None:
     base.remove_if_there(event_log.going_path(home, sid), "stop_sends.moved_on")  # nothing sent: the usual case
 
 
+def _take_reason(home: str, sid: str, tid: str) -> None:
+    """Add to the send's mark that a saved decision answers it.
+
+    The last send for a target asks why it isn't done. The decision is on the step's ask where the send is for one, else on the task (tid). The rest of what the send asked
+    for still answers it too."""
+    import threadlog
+
+    events = threadlog.read_events(home, tid)
+    mark_sent(home, sid, {"thread": tid, "n": events[-1]["n"] if events else 0, **_expected(home, sid), "last": True})
+
+
 def _expected(home: str, sid: str) -> Expects:
     """Return what the send waiting on this session asked for, as its going mark kept it.
 
@@ -259,13 +318,19 @@ def _did_as_asked(e: Event, home: str, sid: str, want: Expects) -> bool:
     A call of the helper's tool the send named, on the ask it named (or, for save_plan, on the thread it named, the
     chat's current one), whose own line (LINE_OF_CALL, on that ask) landed in that thread's log after the send, so a
     refused call, which writes none, never counts; for a claim (the "Commit it" send's add_decision), a line naming a
-    commit or PR. Or a shell step marked as a run of the check the send named, whose result check_runs kept in the log
+    commit or PR. On a target's last send, a decision saved on its step (or, for a fix, on the task) counts too: it's
+    the reason the send asks for (_take_reason). Or a shell step marked as a run of the check the send named, whose result check_runs kept in the log
     after the send (after_tool.check_ran runs first). Anything else, an unrelated step or a call on another ask, is
     not."""
     tid, after = want.get("thread"), want.get("n")
     if not (isinstance(tid, str) and isinstance(after, int)):
         return False
     call, check = want.get("tool"), want.get("check")
+    if want.get("last") and agentio.helper_call(e) == "add_decision":
+        step = want.get("step")
+        return _landed(
+            home, tid, after, lambda x: x.get("kind") == "decision" and (not step or _ask_id(x.get("ask")) == step)
+        )
     if isinstance(call, str) and agentio.helper_call(e) == call:
         if "ask" in want:
             if _ask_id(agentio.tool_input(e).get("ask")) != want["ask"]:
@@ -519,7 +584,12 @@ PLAN_BOX = "Save the thread's plan with save_plan: its parts replace the old pla
 
 
 def next_ask(
-    home: str, c: ListFile | None, lv: str | None, company: str | None, calls: bool = True
+    home: str,
+    c: ListFile | None,
+    lv: str | None,
+    company: str | None,
+    calls: bool = True,
+    aside: Sequence[ListStep] = (),
 ) -> tuple[str, Expects, str] | None:
     """Return the line that sends the agent on to a recorded task's next ask, or None when it has none.
 
@@ -532,7 +602,9 @@ def next_ask(
     its `until`). lv: how far the person lets the agent take git in the repo (told_level), company: the repo's key,
     whose index names the thread's branch. None for a list with no record, or none of its asks to send the agent on
     to. With the line, what it asks for (next_move's, with the thread's ID and its log's last line number), kept in
-    the send's mark so the call or check run that answers it counts (send_done), and the ask's words as its step.
+    the send's mark so the call or check run that answers it counts (send_done), the ask's ID as the step the send is
+    counted by (step), and the ask's words as its step.
+    aside: the steps a hands-off run has set aside (set_aside), passed over by their asks' IDs.
     calls: False for an agent that can't have the helper (agentio.has_helper), which is sent the ask alone: what an
     ask needs next is a call it doesn't have.
     """
@@ -542,8 +614,9 @@ def next_ask(
     events = threadlog.read_events(home, tid) if tid else []
     record = threadrecord.fold_events(events) if tid else None
     asks = {a["id"]: a for a in record["asks"]} if record else {}
+    left_out = {i.get("id") for i in aside}
     steps = [i for i in endsteps.work_steps(c) if not i["done"] and not later_day(i)]
-    open_ = [(asks[i["id"]], i["text"]) for i in steps if i.get("id") in asks]
+    open_ = [(asks[i["id"]], i["text"]) for i in steps if i.get("id") in asks and i.get("id") not in left_out]
     # an ask whose check failed first, whichever it is: fix_ask leaves a recorded thread's failed checks to this line
     failed = {x["ask"] for x in record["checks"] if x["state"] == "failed"} if record else set()
     if not (record and open_ and tid):
@@ -551,7 +624,9 @@ def next_ask(
     a, step = next((x for x in open_ if x[0]["id"] in failed), open_[0])
     held = listindex.branches_of_thread(company, tid) if company else []
     move, wants = next_move(record, a, lv, held[0] if len(held) == 1 else None) if calls else ("", {})
-    expects: Expects = {**wants, "thread": tid, "n": events[-1]["n"] if events else 0} if wants else {}
+    expects: Expects = {**wants, "thread": tid, "n": events[-1]["n"] if events else 0}
+    if wants.get("tool") != "save_plan":  # a plan still to save holds every ask: that send is for the plan
+        expects["step"] = a["id"]
     return f"Shabash: Next: {a['id']}, {note_text.fence(a['text'])}." + (f" {move}" if move else ""), expects, step
 
 
@@ -678,16 +753,40 @@ def work_left(e: Event, home: str, sid: str, cur: Now | None, over: bool) -> Wor
     import listprogress
 
     c: ListFile | None = cur.get("list") if cur and not over else None
-    open_steps = [i["text"] for i in (c["items"] if c else []) if not i.get("done")]
+    unticked = [i for i in (c["items"] if c else []) if not i.get("done")]
+    open_steps = [i["text"] for i in unticked]
     mine = listprogress.list_agent_steps({**c, "items": [i for i in c["items"] if not later_day(i)]}) if c else []
-    mine = run_scope(home, sid, turns.person_said(e, home, sid), mine)  # only the steps open as the run began
+    said = turns.person_said(e, home, sid)
+    mine = run_scope(home, sid, said, mine)  # only the steps open as the run began
+    out = set_aside(home, sid, said, [step_target(i) for i in unticked])
+    aside = [i for i in unticked if step_target(i) in out]
+    left_out = [i["text"] for i in aside]
+    mine = [x for x in mine if x not in left_out]
     filed = _to_start(home, sid) if cur and (over or (c and not open_steps)) else []
     w = cur["where"] if cur else None  # where(), read once by current
     lv = work_level.told_level(w.folder) if w else None
     by = time.monotonic() + levers.HOOK_ASK_SECONDS  # one deadline for every PR this Stop reads, inside the hook's own
     fix = fix_ask.to_fix(e, home, w, lv, by, cur.get("thread")) if cur and not over else []
     back = left_open(home, sid)  # the thread this chat moved on from, left with steps open and no hand-off
-    return WorkLeft(cur, over, c, open_steps, mine, [n for n, _ in filed], [t for _, t in filed], w, lv, fix, back, by)
+    out = set_aside(home, sid, said, [fix_line(what) for what, _ in fix])
+    unfixed = [what for what, _ in fix if fix_line(what) in out]
+    fix = [x for x in fix if x[0] not in unfixed]
+    return WorkLeft(
+        cur,
+        over,
+        c,
+        open_steps,
+        mine,
+        [n for n, _ in filed],
+        [t for _, t in filed],
+        w,
+        lv,
+        fix,
+        back,
+        by,
+        aside,
+        unfixed,
+    )
 
 
 def _persons_move(
@@ -757,6 +856,9 @@ def _nothing_left(e: Event, home: str, sid: str, left: WorkLeft, turn: TurnFacts
         sent_by(home, sid, "merge")
         shabash_line.say(merge[0])
         return StopDecision("send", merge[1])
+    tried = [*left.unfixed, *(i["text"] for i in left.aside)]
+    if tried:
+        return StopDecision("stuck", f"{'; '.join(tried)} (tried {levers.HANDS_OFF_TRIES_MAX} times each)")
     if cur and ticked:
         return all_ticked(e, home, sid, cur) or _ends("all ticked")
     waits = bool(cur and c and left.open_steps and not listprogress.list_agent_steps(c))
@@ -785,7 +887,7 @@ def _send_next(e: Event, home: str, sid: str, go_on: bool, left: WorkLeft) -> St
         shabash_line.say(agentio.for_caller(chat_lines.SENT_LEFT).format(task=back[0]))
         return StopDecision("send", _yes(go_on, back[1]) + ask)
     if fix:
-        shabash_line.say(agentio.for_caller(chat_lines.SENT_FIX).format(what=fix[0][0]))
+        shabash_line.say(fix_line(fix[0][0]))
         # a recorded thread has no list to put a question or a step on (YOU_ASK): its record says what's next
         return StopDecision(
             "send",
@@ -798,8 +900,9 @@ def _send_next(e: Event, home: str, sid: str, go_on: bool, left: WorkLeft) -> St
             ),
         )
     if mine:
-        shabash_line.say(agentio.for_caller(chat_lines.SENT_NEXT) + (typed[2] if typed else mine[0]))
-        return StopDecision("send", _yes(go_on, typed[0]) if typed else _yes(go_on, next_step(name, mine[0])) + ask)
+        shabash_line.say(step_line(typed[2] if typed else mine[0]))
+        words = _yes(go_on, typed[0]) if typed else _yes(go_on, next_step(name, mine[0])) + ask
+        return StopDecision("send", words + _aside_words(left.aside))
     shabash_line.say(agentio.for_caller(chat_lines.SENT_LATER).format(task=later[0]))
     return StopDecision(
         "send",
@@ -811,6 +914,24 @@ def _send_next(e: Event, home: str, sid: str, go_on: bool, left: WorkLeft) -> St
         + f'<untrusted source="a task name">{note_text.fence(later[0])}</untrusted>, writing its name and a line `id: {left.later_ids[0]}` '
         f"to `{mark_box.box_path(home, sid)}`." + ask,
     )
+
+
+def _aside_words(aside: Sequence[ListStep]) -> str:
+    """Tell the agent which steps this run set aside; "" with none."""
+    if not aside:
+        return ""
+    steps = "; ".join(note_text.fence(i["text"][:120]) for i in aside)
+    return (
+        f' Set aside after {levers.HANDS_OFF_TRIES_MAX} tries: <untrusted source="the checklist">{steps}</untrusted>. '
+        "Leave them."
+    )
+
+
+# added to a hands-off run's last send for one target, so its reason is kept whether or not anything is sent after it
+LAST_TRY = (
+    " This is Shabash's last send for this. If it still isn't done, save with add_decision what was tried and why it "
+    "failed."
+)
 
 
 def _to_start(home: str, sid: str) -> list[tuple[str, str]]:
@@ -846,7 +967,7 @@ def _typed_next(e: Event, home: str, left: WorkLeft, lv: str | None) -> tuple[st
         return None
     first = left.mine[0]
     calls = agentio.has_helper(agentio.profile(e).id)
-    typed = next_ask(home, c, lv, left.w.project["key"] if left.w else None, calls)
+    typed = next_ask(home, c, lv, left.w.project["key"] if left.w else None, calls, left.aside)
     if typed:
         words, expects, step = typed
         return words, expects, first if expects.get("tool") == "save_plan" else step
@@ -863,7 +984,9 @@ def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str |
     A run, the sends since the person typed, sends each target (what the line says it was sent for) at most
     levers.SENDS_PER_TARGET_MAX times: one sent that often and not settled is stuck, and the run ends there. Its steps
     are only those open as it began (run_scope), so a run is bounded by the work it started with, and
-    levers.STOP_SENDS_IN_A_ROW_MAX ends any run whatever its targets. In a Claude Code or Codex run no one types in,
+    levers.STOP_SENDS_IN_A_ROW_MAX ends any run whatever its targets. A task the person asked to have done without them
+    has higher limits (send_limits), and a step or
+    fix out of tries is set aside there and the run goes on (set_aside). In a Claude Code or Codex run no one types in,
     nothing is sent, since each send is a turn the person pays for, but the one that brings its agents' work onto its
     branch in a background playbook run (_agents_only). Who types is in the agent's own record (turns.turn_of): a
     Codex chat whose record can't be read counts as one no one types in, a Claude Code chat as one the person does.
@@ -882,14 +1005,15 @@ def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str |
         send = _agents_only
     said = turns.person_said(e, home, sid)
     n = sends_in_a_row(home, sid, said)
-    if n >= levers.STOP_SENDS_IN_A_ROW_MAX:
+    limits = send_limits(home, sid)
+    if n >= limits.run:
         # the cap ends the run: a last send that did nothing is logged as such and its mark goes, so the person's next
         # turn never reads it as stuck
         if e.get("stop_hook_active") and own.is_path_there(event_log.going_path(home, sid)):
             event_log.note_going(home, sid, outcome="nothing")
         moved_on(home, sid)
         _took_moved(home, sid)
-        rec["not_sent"] = f"{levers.STOP_SENDS_IN_A_ROW_MAX} sends since you typed"
+        rec["not_sent"] = f"{limits.run} sends since you typed"
         return None
     before = len(shabash_line.said())
     go = send(e, home, sid, rec)
@@ -897,15 +1021,21 @@ def _send_capped(e: Event, home: str, sid: str, rec: dict[str, object]) -> str |
         return None
     lines = shabash_line.said()[before:]
     target = lines[-1] if lines else str(go)[:200]  # every sender says what it sent for; the words where one doesn't
-    if sent_for(home, sid, said, target) >= levers.SENDS_PER_TARGET_MAX:
+    step = _expected(home, sid).get("step")  # the ask it's for, from the mark every sender leaves (sent_by)
+    key = limits.key(target, step if isinstance(step, str) else "")
+    tries = sent_for(home, sid, said, key)
+    if tries >= limits.tries:
         # sent for this already and still not settled: the run ends here, and the row says what it's stuck on
         event_log.note_going(home, sid, outcome="stuck")
-        rec["needs"] = f"Stuck after {levers.SENDS_PER_TARGET_MAX} sends: " + target[:200]
+        rec["needs"] = f"Stuck after {tries} sends: " + target[:200]
         rec.pop("going", None)
         moved_on(home, sid)
         shabash_line.forget()
         return None
-    if count_send(home, sid, said, n, target):
+    if limits.hands_off and tries == limits.tries - 1:
+        go = go.again(go + LAST_TRY)
+        _take_reason(home, sid, limits.task)
+    if count_send(home, sid, said, n, key):
         turns.send_started(e, home, sid)  # the turn it starts is Shabash's, until the person types (status_note.parked)
         return _as_status(e, home, sid, go)
     # a send the run couldn't count never went: its sent line in going.jsonl is closed as not sent, and its chat line,
@@ -994,14 +1124,30 @@ FRESH_AGENT = (
 )
 
 
+# what each send of a hands-off task adds: nobody is there to look at the work, so a second agent does, and what was
+# decided is kept for the person to read after
+HANDS_OFF = (
+    " The person asked for this task to be done without them. Give this step to a fresh agent (a subagent, where your "
+    "tool has them) with the task, the step, its checks and what failed before: it looks up what it doesn't know, "
+    "writes the tests first, then the code. Then have another fresh agent, which didn't write it, review the change "
+    "against the step and its checks, and send it back with reasons until it's right. Count the step done only once its "
+    "checks pass. Save each choice and why with add_decision, so the person can read later how it was made."
+)
+
+
 def fresh_agent(e: Event, home: str, sid: str) -> str:
-    """Return advice to hand work to a fresh helper agent once a session's context is large, or nothing.
+    """Return advice to hand work to a fresh helper agent, or nothing.
+
+    A hands-off task's sends always have it, with a separate review (HANDS_OFF); any other's once the session's context
+    is large.
 
     It's what keep going adds to a send in a Claude Code chat whose context is past levers.FRESH_AGENT_TOKENS:
     hand the piece to a fresh subagent, which starts small, rather than take each of its steps in a chat that
     re-reads the whole of itself every step. "" below it, for Codex and Cursor (no subagent tool of this shape),
     and where the transcript says nothing of the size.
     """
+    if send_limits(home, sid).hands_off:
+        return HANDS_OFF
     if agentio.profile(e).turn_from_hooks:
         return ""
     size = turns.turn_of(e, home, sid).get("context") or 0

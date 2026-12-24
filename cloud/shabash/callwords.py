@@ -28,7 +28,7 @@ PLACES = {"asks": "ask", "questions": "question", "checks": "check", "decisions"
 # every field each call takes: its own ("") and those of each record in one of its lists (a plan's `asks`: of each
 # ask's part). The helper's schema only names them; a field that isn't here is refused by its name
 _TASK = (
-    "session task work asks questions did id follows ignored short owner later not_before park until repos route scope "
+    "session task work asks questions did id follows ignored short owner hands_off later not_before park until repos route scope "
     "problem success non_goals before after"
 )
 PICTURE = ("before", "after")  # the spec's picture: What changes, on the Work tab

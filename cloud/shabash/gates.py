@@ -188,6 +188,16 @@ def receipts_written(root: str | None, person: bool) -> bool:
     return person if said is None else said
 
 
+def decisions_wanted(root: str | None) -> bool:
+    """Whether this repo asks for each task's decisions in its PR's description.
+
+    Only a plain true in .shabash/rules.json ("work": {"decisions": true}) asks: a description is read by everyone
+    who can read the repo, so one that says nothing, or can't be read, asks for none.
+    """
+    work = repo_rules(root).get("work")
+    return isinstance(work, dict) and work.get("decisions") is True
+
+
 def _builtin_gates(f: str, dirs: list[str], base: str) -> list[str]:
     """List the kinds of sign-off Shabash itself asks for that one file meets.
 

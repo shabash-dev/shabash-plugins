@@ -57,7 +57,11 @@ FOLDER_STATES = kinds.FOLDER_STATES
 
 
 def folder_state(
-    top: str, sid: str | None, default: str | None = None, finished: Callable[[str], bool] | None = None
+    top: str,
+    sid: str | None,
+    default: str | None = None,
+    finished: Callable[[str], bool] | None = None,
+    repo: str | None = None,
 ) -> FolderState:
     """Return whether a checkout is free for a session's work, or taken by another session's.
 
@@ -68,6 +72,9 @@ def folder_state(
     reading to-do lists, and checklist reads the repo's rules, which read this module: this asks the question
     and whoever knows about lists answers it. Without it, a folder another chat's thread holds reads as taken,
     which is the safe answer (never remove the hold on someone else's work on a guess).
+
+    repo is the key of the repo the checkout is of: a thread on a branch of that name in another repo doesn't hold
+    this folder. Without it, one in any repo might.
     """
     import gitplace, threadstore  # lazy: start-up
 
@@ -82,9 +89,8 @@ def folder_state(
     if default and branch == default:
         return "free-default"
     # a thread no chat is recorded taking up (its commit stored before any mark named it) is in no chat: nobody's work
-    on = {
-        t: v["session"] for t, v in threadstore.on_branch(gitallowed.find_data_home(), branch).items() if "session" in v
-    }
+    there = threadstore.on_branch(gitallowed.find_data_home(), branch, repo)
+    on = {t: v["session"] for t, v in there.items() if "session" in v}
     if not on:
         return "free-no-thread"  # nobody's thread holds it
     # several chats' threads can be on one branch: one other chat's unfinished one is enough to keep the folder
@@ -95,14 +101,21 @@ def folder_state(
 
 
 def folder_taken(
-    top: str, sid: str | None, default: str | None = None, finished: Callable[[str], bool] | None = None
+    top: str,
+    sid: str | None,
+    default: str | None = None,
+    finished: Callable[[str], bool] | None = None,
+    repo: str | None = None,
 ) -> bool:
     """Whether this checkout holds another chat's unfinished work, so a chat here needs a copy of its own."""
-    return folder_state(top, sid, default, finished) == "taken"
+    return folder_state(top, sid, default, finished, repo) == "taken"
 
 
 def read_checkout_state(
-    cwd: str | None, sid: str | None = None, finished: Callable[[str], bool] | None = None
+    cwd: str | None,
+    sid: str | None = None,
+    finished: Callable[[str], bool] | None = None,
+    repo: str | None = None,
 ) -> GitCheckout | None:
     """Return the checkout a folder is in, whether another session uses it, and its uncommitted changes.
 
@@ -112,7 +125,8 @@ def read_checkout_state(
     there's no top, busy is False and both counts are None. None outside git, and for a folder the person didn't
     tick. Cached a minute.
 
-    finished(tid) -> bool: see folder_state. The hooks pass checklist's; nothing else needs to.
+    finished(tid) -> bool, and repo, the key of the checkout's repo: see folder_state. The hooks pass checklist's and
+    the project's; nothing else needs to.
     """
     import gitplace  # lazy: start-up
 
@@ -156,7 +170,7 @@ def read_checkout_state(
     changed = None if st is None or st.returncode else [x for x in st.stdout.splitlines() if x.strip()]
     v: GitCheckout = {
         "top": top,
-        "busy": folder_taken(top, sid, finished=finished),
+        "busy": folder_taken(top, sid, finished=finished, repo=repo),
         "dirty": None if changed is None else len(changed),
         # `??` marks a file git doesn't track
         "edited": None if changed is None else len([x for x in changed if not x.startswith("??")]),

@@ -15,11 +15,11 @@ PR receipt carry a copy of each (plugin/hooks/, plugin/scripts/, mac/build.sh) a
 from __future__ import annotations
 
 import agent_claude, agent_codex, agent_copilot, agent_cursor, agent_goose, agent_grok, agent_opencode, agent_other  # each agent's own file: its record, as plain data
-from kinds import AGENTS
+from kinds import AGENTS, SAVES
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
 if TYPE_CHECKING:
-    from typing import Callable, Literal, Mapping
+    from typing import Callable, Literal, Mapping, Sequence
 
     from kinds import RunsIn
 
@@ -76,6 +76,9 @@ class Profile:
         "app_opens_work",
         "procs",
         "headless",
+        "run_prompt_with",
+        "start_args",
+        "prompt_with",
         "own_switch",
         "says_waiting",
         "note_each_prompt",
@@ -128,6 +131,26 @@ class Profile:
         "subagent_lookups",
         "deny_fields",
         "writes_lists_unasked",
+        "rule_flags",
+        "sees_card",
+        "line_colours",
+        "takes_notes",
+        "hooks_say",
+        "helper_says",
+        "saves_says",
+        "allow_at",
+        "hooks_own",
+        "reads_says",
+        "history_missing",
+        "history_place",
+        "tag_tip",
+        "off_says",
+        "managed_settings",
+        "saves",
+        "saves_before",
+        "save_form",
+        "servers_key",
+        "takes_messages",
     )
 
     id: str
@@ -156,6 +179,9 @@ class Profile:
     app_opens_work: bool
     procs: tuple[str, ...]
     headless: tuple[str, ...]
+    run_prompt_with: tuple[str, ...]
+    start_args: tuple[str, ...]
+    prompt_with: tuple[str, ...]
     own_switch: bool
     says_waiting: bool
     note_each_prompt: bool
@@ -210,6 +236,26 @@ class Profile:
         tuple[Literal["permissionDecision", "decision"], str, Literal["permissionDecisionReason", "reason"]] | None
     )
     writes_lists_unasked: bool
+    rule_flags: tuple[str, str, bool] | None
+    sees_card: bool
+    line_colours: bool
+    takes_notes: bool
+    hooks_say: tuple[str, ...]
+    helper_says: tuple[str, ...]
+    saves_says: str | None
+    allow_at: tuple[str, str] | None
+    hooks_own: str | None
+    reads_says: tuple[str, ...]
+    history_missing: str
+    history_place: int
+    tag_tip: str
+    off_says: str
+    managed_settings: bool
+    saves: tuple[str, ...]
+    saves_before: tuple[str, ...]
+    save_form: tuple[str, str] | None
+    servers_key: str | None
+    takes_messages: bool
 
     def __init__(self, **fields: object) -> None:
         missing = [f for f in self.__slots__ if f not in fields]
@@ -285,6 +331,10 @@ class Profile:
 #                     program, and Cursor's editor is found as Cursor (srv_launch.HERE)
 #   procs             its processes' names (agentprocs.read_agent_processes, agentio's twin)
 #   headless          the start of the command that runs it with nobody at the keyboard (runs.py's playbooks)
+#   run_prompt_with   what goes between that command (and its tool options) and the prompt: "--", which ends its
+#                     options, or the option whose value the prompt is (Copilot's -p, Goose's -t, Grok's -p)
+#   start_args        what follows its program when it opens in a terminal (Goose's `run -s`) (opening_command)
+#   prompt_with       what goes before the prompt there: "--", the option that takes it (Copilot's -i), or nothing
 #   own_switch        Shabash writes into its own files (Codex's, Cursor's), not Claude Code's (hooks_state.has_own_switch)
 #   says_waiting      its hooks say when it waits on the person (Cursor's have no such event: cursor.com/docs/agent/hooks)
 #   note_each_prompt  its prompt hook can add the to-do note to every message (Cursor's only at the chat's start)
@@ -298,7 +348,7 @@ class Profile:
 #                     Code compatibility", and Cursor's hooks file too), so that copy steps aside for its own entry's,
 #                     marked --<its id> (agentio.twin)
 #   helper_file       where Shabash's helper (shabash_mcp.py), which saves its task and checklists, is set up; None for
-#                     Claude Code, which writes their files itself (agentio.helper_ready)
+#                     Claude Code, which writes their files itself, and Goose, which gets none (agentio.helper_ready)
 #   turn_from_hooks   its hooks note each tool call of a turn for the Stop to read (turns.note_turn): its
 #                     records aren't Claude Code's, whose transcript turn_facts reads
 #   typed_from_hooks  its prompt hook keeps what the person typed, for the ask check (turns.typed): Cursor's
@@ -308,7 +358,8 @@ class Profile:
 #   tells_passed      its hooks say whether a shell step passed or failed, so a check its agent ran has a result
 #                     (threadview.list_tab_checks: where they can't, the check reads No result, never passed)
 #   checks_unread     why its own record of a chat can't say whether a check passed, so the person's checks never hold its
-#                     commits and merges (Cursor's, Grok Build's), or None where commitchecks.py reads it
+#                     commits and merges (Grok Build's), or None where commitchecks.py reads it (Cursor's: what its
+#                     hooks said, hook_steps)
 #   archived_at_end   its transcript is copied into Shabash's archive as its session ends (session_end starts
 #                     archive_one); Cursor's are copied after a Refresh (archive.keep_cursor), and no other agent's are
 #   if_missing        who opens its work when its program isn't on this Mac (srv_launch.launch_one): itself (Claude
@@ -317,8 +368,8 @@ class Profile:
 #   app_resumes       its Mac app can be handed a session to resume, when that's where you work (the Claude app)
 #   reads_claude_skills  "/name" starts a repo's .claude skill or command in it (Codex doesn't look in .claude/, so a
 #                     run's prompt points it at the file: runs.agent_prompt)
-#   held_to_tools     a background run's declared tools (allowed_tools) bind it, as --allowedTools; the others' own
-#                     sandbox is the limit (runs.build_command)
+#   held_to_tools     a background run's declared tools (allowed_tools) bind it, given as its rule_flags' allow
+#                     option; the others' own sandbox is the limit (runs.build_command)
 #   runs_checkout_guard Shabash's before-tool hook runs a Shabash checkout's own shared-checkout guard for it
 #                     (before_tool.shared_checkout_answer): its hooks don't load the repo's .claude/settings.json
 #   repo_files        the files of its own in a repo that a background run's yes covers (runs.COVERED_FILES, every
@@ -363,10 +414,10 @@ class Profile:
 #   row_link          its settings carry Shabash's status line and /thread (hooks_commands.install_row_link)
 #   commands_copied   its thread commands are the app's files copied as they are, not thread_cmd.convert_command's copy
 #   commands_record   the key of its thread commands in the record of what Shabash added (hooks_state.ADDED)
-#   resume_args       what follows its program to reopen a chat, "{}" the chat's ID (srv_launch.COMMAND)
+#   resume_args       what follows its program to reopen a chat, "{}" the chat's ID (srv_launch.launch_command)
 #   resume_mark       the session record's field and value that say it reopens in a terminal (its CLI's chats), or
 #                     None where the terminal or app it was seen in says (sessionroute.resume_place)
-#   start_session_flag  the flag that starts a run with a session ID Shabash chose, or None (runs.with_session)
+#   start_session_flag  the flag that starts a run with a session ID Shabash chose, or None (runs.session_args)
 #   missing_says      what Continue says when its program isn't on this Mac, with missing_title and the command
 #                     (missing_command) that finds it (rule 8; srv_launch.MISSING_AGENT); None where if_missing is
 #                     itself (Claude Code's request is turned away first: srv_launch.claude_missing)
@@ -377,6 +428,50 @@ class Profile:
 #                     where Claude Code's answer or Cursor's (hook_format) is all it reads (agentio.decide)
 #   writes_lists_unasked  it writes the task's file under ~/.shabash without asking the person, so a chat without
 #                     Shabash's tools is told to save a task there (chat_tools.without); Codex would ask each time
+#   rule_flags        the options of its command that allow and deny tools by permission rule (Bash(git log:*),
+#                     Read, ...), and whether one option takes the whole list (True) or one rule each time it's given;
+#                     None where it has none, and then a run's tools and a session's denials aren't sent to it
+#                     (rule_args)
+#   sees_card         a hold's card (chat_lines.Card) shows in the chat beside the step it held, so the agent is told
+#                     the person saw it (chat_lines.SHOWN, before_tool.refuse); Codex's systemMessage may go to its
+#                     event stream instead, so it isn't
+#   line_colours      Shabash's line keeps its colour codes (shabash_line.add): only Claude Code's terminal is known to
+#                     draw them; Codex shows systemMessage as a warning in its UI or event stream, so it goes plain
+#   takes_notes       a hook of Shabash's can hand it a note for the chat (its prompt or session hook's answer), not only
+#                     hold a step or send it on (Goose's and OpenCode's can't), so a hold that names its session is
+#                     needed only where it doesn't (before_tool.plan_first_words)
+#   hooks_say         what Setup and Settings say its hooks do or read beyond what every agent's do, as HTML lines after
+#                     its hooks' line (appearance.filesWritten); none where another screen says it whole
+#   helper_says       what Setup and Settings say of its helper and what Shabash reads beside it, as HTML lines after its
+#                     hooks' line (appearance.filesWritten); none for an agent with no helper
+#   saves_says        the line above the save tools it may call without asking (SAVE_ENTRIES), as HTML; None where it
+#                     asks before each save (Grok Build's, Copilot CLI's)
+#   allow_at          the rules its saves are allowed in and the shape Shabash adds to (hooks_saves.ALLOW_FILES), for
+#                     the note when that can't be added; None where its saves aren't allowed in a JSON file
+#   hooks_own         whose file its hooks go in where that file is Shabash's alone, as HTML; None where they go in its
+#                     own settings
+#   reads_says        what Setup and Settings say Shabash reads of it, one line each (What it reads)
+#   history_missing   Setup's fix, as HTML, when none of its sessions are where Shabash looked; "" for Claude Code's,
+#                     whose fix takes its folder, and for Other agent's, whose files aren't looked for (check_histories)
+#   history_place     its place in Setup's list of agents
+#   tag_tip           the tip on its session's agent tag; "" for Claude Code's, which gets no tag
+#   off_says          the first line of Settings' If you turn it off
+#   managed_settings  whether its company's managed settings can hold Shabash's hooks (hooks.managed), which Off leaves
+#   saves             the helper's saves (kinds.SAVES) it may call without asking, each allowed in its own settings (Claude
+#                     Code's leave out save_checklist and name_issue; OpenCode's are in its opencode.json's `permission`,
+#                     opencode.ai/docs/permissions); none where its docs name no settings entry that allows an MCP tool:
+#                     Grok Build asks before each save with its own "Always allow" (docs.grok.com/build/features/
+#                     permissions names no MCP tool pattern), Copilot CLI only with --allow-tool at each start
+#                     (docs.github.com/en/copilot/reference/cli-command-reference), and Goose gets no helper
+#   saves_before      the saves an older install showed and wrote, Shabash's when there's no record of them (saves_shown)
+#   save_form         what goes before and after a save's name in its settings file; None for an agent with no saves
+#   servers_key       the key of its helper_file that holds its MCP servers by name, where that file is JSON; None for
+#                     Codex's and Grok's TOML tables, [mcp_servers.<name>], and an agent with no helper
+#   takes_messages    what its hook answers after a tool step reaches it before its turn ends, so a message the person
+#                     writes on a working session's row is given at its next step or prompt (sessionmessage.py,
+#                     give_message.give) and the page offers Message (web/app/session-message.js). Grok
+#                     Build's terminal ignores a passive event's answer, Goose's and OpenCode's hooks can't add to the
+#                     chat, and another agent's can't be known
 # each agent's file, in kinds.AGENTS' order: a new agent is its file here and its id there (test_agents checks they agree).
 # A new agent is a new read and write on the person's Mac, so it needs the owner's yes (AGENTS.md rule 1)
 FILES = (agent_claude, agent_codex, agent_cursor, agent_grok, agent_copilot, agent_goose, agent_opencode, agent_other)
@@ -408,7 +503,54 @@ PAGE_FIELDS = (
     "trust_steps",
     "mac_app",
     "headless",
+    "run_prompt_with",
+    "takes_notes",
+    "hooks_say",
+    "helper_says",
+    "saves_says",
+    "allow_at",
+    "hooks_own",
+    "reads_says",
+    "history_missing",
+    "history_place",
+    "tag_tip",
+    "off_says",
+    "managed_settings",
+    "takes_messages",
+    "held_to_tools",
 )
+
+
+def save_entries(agent: str, names: tuple[str, ...] = SAVES) -> list[str]:
+    """List the saves an agent may call, each as the entry written in its settings file.
+
+    They're the helper's saves for the agent (those of names its profile's saves holds), each as Shabash writes it in
+    its file and Setup shows it before Add these (its save_form).
+    """
+    p = PROFILES[agent]
+    before, after = p.save_form or ("", "")
+    return [before + s + after for s in names if s in p.saves]
+
+
+def saves_shown(agent: str, added: Mapping[str, object]) -> dict[str, bool | None]:
+    """Map each save entry the person has been shown for an agent to whose it is.
+
+    It goes by the record of what Shabash added (added["saves"], HOOKS_ADDED): True for one Shabash put
+    in, False for one that was the person's own already, which Remove leaves, None for one shown while the
+    agent had no file to write it in.
+
+    Only entries of Shabash's own form for the agent count, whatever else the record names. With none, an install from
+    before the record: the saves it showed and wrote (its profile's saves_before), Shabash's. hooks reads it to install and remove
+    them; agentio.helper_ready to tell a save the agent may call without asking.
+    """
+    form = PROFILES[agent].save_form
+    if form is None:
+        return {}  # an agent with no saves: nothing of its is Shabash's
+    was = added.get("saves")
+    start = form[0]
+    its = {r: v for r, v in (was.items() if isinstance(was, dict) else ()) if str(r).startswith(start)}
+    mine: dict[str, bool | None] = {r: None if v is None else v is True for r, v in its.items()}
+    return mine or {r: True for r in save_entries(agent, PROFILES[agent].saves_before)}
 
 
 def get_profile(agent: str) -> Profile:
@@ -447,9 +589,10 @@ def says_ran(agent: str) -> bool:
     """Whether this agent's hooks ever say whether a shell step passed.
 
     It's the profile's tells_passed: Claude Code's and Cursor's do, as tools/hook_probe.py showed, and OpenCode's,
-    whose plugin hands on each shell step's exit code (docs/SETTINGS.md §4.9).
+    whose plugin hands on each shell step's exit code (docs/SETTINGS.md §4.9), and Goose's, whose PostToolUse and
+    PostToolUseFailure carry it. docs/AGENT-SUPPORT.md lists which agents do.
 
-    Nothing is kept of a check's run for one that doesn't (Codex, Grok Build).
+    Nothing is kept of a check's run for one that doesn't.
     """
     return get_profile(agent).tells_passed
 
@@ -464,6 +607,48 @@ def find_unsaid_reason(e: Mapping[str, object]) -> str | None:
     differently, and nothing Codex does makes its hooks say.
     """
     return agent_claude.find_unsaid_reason(e) if find_agent(e) == agent_claude.PROFILE["id"] else None
+
+
+def rule_args(agent: str, rules: Sequence[str], deny: bool = False) -> list[str]:
+    """Return the options that allow these permission rules in the agent's command, or deny them with deny.
+
+    It's the profile's rule_flags: Claude Code's `--allowedTools A B`, Grok Build's `--allow A --allow B`. Nothing
+    for no rules, or for an agent whose command takes none.
+    """
+    flags = get_profile(agent).rule_flags
+    if not rules or flags is None:
+        return []
+    allow, refuse, takes_list = flags
+    flag = refuse if deny else allow
+    return [flag, *rules] if takes_list else [x for r in rules for x in (flag, r)]
+
+
+def opening_command(agent: str, program: str, resume: Sequence[str] = (), title: str | None = None) -> list[str]:
+    """Return the command that opens the agent in a terminal, up to its prompt.
+
+    Its program, its profile's start_args, the arguments that reopen a session, and the title where it names its
+    sessions (title_args). The prompt goes after prompt_with, so the Terminal launch and a run opened there agree.
+    """
+    p = get_profile(agent)
+    return [program, *p.start_args, *resume, *(title_args(agent, title) if title else [])]
+
+
+def title_args(agent: str, title: str) -> list[str]:
+    """Return the option that names a session in the agent.
+
+    Nothing for an agent with none (names_chat)."""
+    return ["-n", title] if get_profile(agent).names_chat else []
+
+
+def run_command(agent: str, rules: Sequence[str], prompt: str, session: Sequence[str] = ()) -> list[str]:
+    """Return the command that runs one prompt for a background run, with nobody at the keyboard.
+
+    Its profile's headless command, the options that allow these rules (rule_args), the options that give it the
+    session ID Shabash chose (runs.session_args), then the prompt after
+    run_prompt_with: "--", so a prompt starting with "-" is never one of its options and a list option ends, or the
+    option whose value the prompt is."""
+    p = get_profile(agent)
+    return [*p.headless, *rule_args(agent, rules), *session, *p.run_prompt_with, prompt]
 
 
 def make_agent_field(agent: str) -> dict[str, str]:

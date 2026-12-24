@@ -44,6 +44,7 @@ def after(lead: str, line: str) -> Card:
 # Holds: a step Shabash refused, said as what was held (here, and in the cloud hook, cloud/cloud_hook.mjs, held equal
 # by tests/test_cloud_sends.py)
 # a step made around gh, which any merge block turns on (mergeroutes)
+MESSAGE_GIVEN = "Gave your agent your message"  # give_message.give: the person's words from a session's row
 HELD_ROUTE = Card("Held a merge made around gh pr merge", place="step:merge")
 HELD_OPENED = Card("Held a PR opened around gh pr create", place="step:merge")  # a PR opened through the API
 HELD_MARKED_READY = Card("Held a PR marked ready around gh pr ready", place="step:merge")  # a mark-ready, the same

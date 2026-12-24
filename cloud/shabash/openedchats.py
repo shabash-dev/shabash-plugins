@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 
 import contextlib
 
-import base, flags, levers, own
+import base, flags, levers, keptbeside, own
 
 # the one git step a chat's save mark lets through: Save, Restore and init commit, Back up pushes
 STEPS = ("commit", "push")
@@ -90,6 +90,7 @@ def _load() -> OpenedChats:
 
 def _save(d: OpenedChats) -> None:
     was, path = _file(), os.path.join(flags.find_data_home(), "opened-chats.json")
+    keptbeside.keep_unreadable(was)
     own.write_json(path, d)
     if was != path:
         base.remove_if_there(was)  # another hook saved a moment ago

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import agent_shared  # its commands are typed, named and filed as Claude Code's, and it runs where Codex runs
+import kinds  # the helper's saves (kinds.SAVES), those it may call without asking
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook pays for every import)
 if TYPE_CHECKING:
@@ -77,6 +78,9 @@ PROFILE: dict[str, object] = dict(
     procs=("cursor-agent", "agent"),
     # print mode with its sandbox on
     headless=("cursor-agent", "-p", "--sandbox", "enabled", "--trust", "--output-format", "text"),
+    run_prompt_with=("--",),
+    start_args=(),
+    prompt_with=("--",),
     own_switch=True,
     says_waiting=False,
     note_each_prompt=False,
@@ -107,7 +111,7 @@ PROFILE: dict[str, object] = dict(
     says_compacted=False,
     reader="cursor",
     runs_checkout_guard=False,
-    checks_unread="Cursor keeps no record of whether a check passed",
+    checks_unread=None,  # its hooks say how each shell step ended, kept for its commit checks (hook_steps)
     settings_files=("cli-config.json",),
     version_field="cursor_version",
     # seen with Cursor 3.22 (cursor.com/docs/agent/hooks); a shell step reported on its own is Bash
@@ -147,7 +151,8 @@ PROFILE: dict[str, object] = dict(
     },
     hook_fields={},  # its fields are Claude Code's, but cwd (workspace_roots: agentio.normalize)
     shell_events=("beforeShellExecution", "afterShellExecution"),
-    # a subagent about to start, its fields as docs.grok.com/build/agents-window/hooks gives them: the prompt it's
+    # a subagent about to start, its fields as Cursor's hooks page gives them (cursor.com/docs/agent/hooks, which now
+    # redirects to docs.grok.com/build/agents-window/hooks, where Cursor's docs are kept): the prompt it's
     # sent (task), its type, and the branch it will work on; its built-ins that only read (Explore, Browser) by the ids
     # the subagents page's FAQ gives them
     helper_events=("subagentStart",),
@@ -159,7 +164,9 @@ PROFILE: dict[str, object] = dict(
     blocked_says=None,  # how it shows a blocked prompt isn't in its docs
     # in ~/.cursor/hooks.json (cursor.com/docs/agent/hooks). A matcher is a regex over its own tool name (hook_tools). A
     # shell command is checked before it runs, an edit in preToolUse; either is refused with its reason
-    # (agentio.decide). It has no event for "the agent is asking you"
+    # (agentio.decide). It has no event for "the agent is asking you". No entry on preCompact, which hook_events maps:
+    # it only watches, its one output a user_message for the person (cursor.com/docs/agent/hooks, preCompact), so it
+    # can't hand the agent the note compact_note gives Claude Code
     hook_entries={
         "sessionStart": [(None, "session_event.py")],
         "sessionEnd": [(None, "session_end.py")],
@@ -201,6 +208,7 @@ PROFILE: dict[str, object] = dict(
         ("postToolUse", "session_event.py"): (
             "Notes that Cursor is still working.",
             "Notes that a check Cursor ran for its thread passed.",
+            agent_shared.same_file_says("Cursor"),
         ),
         ("postToolUseFailure", "session_event.py"): ("Notes that a check Cursor ran for its thread failed.",),
     },
@@ -222,4 +230,28 @@ PROFILE: dict[str, object] = dict(
     # cursor.com/docs/subagents now redirects)
     subagent_lookups="send broad searches to the Explore subagent and screenshot checks to the Browser subagent; ",
     **agent_shared.NO_CLAUDE_EXTRAS,
+    takes_notes=True,
+    hooks_say=(
+        "Where you set Checks to run first in Workflow, Shabash keeps what Cursor does in that repo, to know the "
+        "checks ran.",
+        "It keeps each command, whether it passed, and the path of each file edited.",
+        "It takes out keys it recognizes, keeps this on your Mac, and deletes it when the session ends.",
+    ),
+    helper_says=("Helper: in <code>~/.cursor/mcp.json</code>.",),
+    saves_says="If you have <code>~/.cursor/cli-config.json</code>, these tools are allowed there, so it saves without asking you:",
+    allow_at=("permissions.allow", "a list"),
+    hooks_own=None,
+    reads_says=(
+        "Its session databases: the main one, and one for each folder.",
+        "Its sessions' own files, and which version of Cursor you have.",
+    ),
+    history_missing="<p><b>Cursor:</b> no sessions where Cursor keeps them. Send one message to Cursor's agent in a repo, then check again.</p>",
+    history_place=1,
+    tag_tip="Opens in Cursor",
+    **agent_shared.SESSIONS_ONLY,
+    saves=kinds.SAVES,
+    saves_before=kinds.SAVES[:2],
+    save_form=("Mcp(shabash:", ")"),
+    servers_key="mcpServers",
+    takes_messages=True,  # postToolUse's additional_context (cursor.com/docs/agent/hooks)
 )

@@ -55,6 +55,19 @@ def main() -> None:
         check_runs.clear_session_starts(home, agentio.session_id(event))
     except OSError:
         agentio.trace("session_end check starts")
+    try:  # nor the shell steps and edits its hooks said, kept for its commit checks (hook_steps)
+        import hook_steps
+
+        hook_steps.forget(home, agentio.session_id(event))
+    except OSError:
+        agentio.trace("session_end hook steps")
+    try:  # the files it edited (sessionfiles): they go with it, unless it's on a task, whose edits count until it's Done
+        import chat_marks, sessionfiles
+
+        if chat_marks.current_task(home, agentio.session_id(event)) is None:
+            sessionfiles.forget_session(home, agentio.session_id(event))
+    except OSError:
+        agentio.trace("session_end same files")
     try:  # a Tidy up chat: a step it was in the middle of isn't running any more (tidystate.record_turn_end)
         import openedchats
 

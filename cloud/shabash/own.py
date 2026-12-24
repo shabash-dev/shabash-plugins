@@ -789,3 +789,10 @@ def replace_process(argv: Sequence[str]) -> None:
     _program(argv)
     whole = list(argv) if base.COMPILED else [sys.executable, *argv]
     os.execv(whole[0], whole)
+
+
+def session_file(home: str, folder: str, sid: str) -> str | None:
+    """Return a session's own file in one of the data home's folders, or None for no usable session ID.
+
+    sid is agentio.session_id's: letters, digits and "-" alone, so it names a file and never a path."""
+    return os.path.join(home, folder, sid + ".jsonl") if sid and os.path.basename(sid) == sid else None

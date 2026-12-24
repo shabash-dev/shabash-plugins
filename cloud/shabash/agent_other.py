@@ -44,8 +44,27 @@ PROFILE: dict[str, object] = dict(
     install="Paste its path in Settings → Advanced → Command-line tools",
     procs=(),  # its program's own name, read from its saved path (programpaths.list_agent_processes)
     headless=(),  # how it runs one prompt with nobody there isn't known, so no background run uses it
+    run_prompt_with=(),
+    start_args=(),
+    prompt_with=(),  # its prompt goes last as a word of its own: whether it reads "--" isn't known
     # it may add a hook's answer to the chat, so its to-do note goes in with each prompt; it may say it's waiting
-    **{**agent_shared.HOOKS_ONLY, "note_each_prompt": True, "says_waiting": True},
+    **{**agent_shared.HOOKS_ONLY, "note_each_prompt": True, "says_waiting": True, "takes_notes": True},
+    hooks_say=(),
+    helper_says=(),
+    saves_says=None,
+    allow_at=None,
+    hooks_own=None,
+    reads_says=(
+        "For a coding agent that isn't on this list. After Sign in, a screen shows how to connect it.",
+        "None of its files. Its hooks tell Shabash when a session starts, you send a prompt, it uses a tool and it finishes.",
+        "Shabash keeps on this Mac your prompts, what it asks you, the last line of each turn, and when and in which folder.",
+        "Sessions from before you connect it don't show.",
+    ),
+    history_missing="",
+    history_place=7,
+    tag_tip="Opens in your own agent",
+    **agent_shared.SESSIONS_ONLY,
+    **agent_shared.NO_SAVES,
     repo_files=("AGENTS.md",),
     repo_dirs=(),
     reader="othersessions",

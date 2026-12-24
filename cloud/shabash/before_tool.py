@@ -69,6 +69,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 if TYPE_CHECKING:
     from rulebook import Said, Yes  # a rule that is on, and its refusal
 import agentio  # Codex and Cursor run this hook too
+import agents  # each agent's profile: whether a hook can hand it a note (takes_notes)
 import blocks  # the blocks the person added for each repo, each refusal of a commit, push, PR or merge
 import flags, programpaths  # the person's own switches, and the folders they ticked in Setup
 import othersessions  # what the person's own agent's sessions are made from
@@ -115,6 +116,7 @@ def main() -> None:
     if not agentio.answered(e):
         return  # a settings file that can't be read: the refusals above hold, and nothing is kept or said
     _tidy_step(e)
+    kept_step(e)
     check_starts(e)
     commit_count(e)
     # the turn's prompt is in the transcript by now: a rewind that cut out the note it got as one line (standing_rules)
@@ -171,6 +173,33 @@ def commit_count(e: Event) -> None:
         import reflog_commits
 
         reflog_commits.keep_newest(e)
+
+
+def kept_step(e: Event) -> None:
+    """Keep a shell step or edit this hook lets run, for the agents whose hooks say how a step ended.
+
+    That's hook_steps.KEPT_FOR (Cursor): its own record says no step's result, so the hook after the step keeps how
+    it ended (session_event.kept_end). Kept only once the step is let run in a chat Shabash is in, as every refusal
+    above has been asked: a refused step never ran. Kept only in a repo with checks set, the only one whose steps are
+    read back (commitchecks.reads_step). Any other agent's step keeps nothing."""
+    import hook_steps, tool_call
+
+    if agentio.agent_of(e) not in hook_steps.KEPT_FOR:
+        return
+    tool, inp = e.get("tool_name"), agentio.tool_input(e)
+    home, sid, cwd, step = flags.find_data_home(), agentio.session_id(e), str(e.get("cwd") or ""), e.get("tool_use_id")
+    cmd = inp.get("command")
+    with agentio.traced("before_tool hook step"):  # the step runs; the commit checks read it as never run
+        import commitchecks
+
+        shell = cmd.strip() if tool == "Bash" and isinstance(cmd, str) else ""
+        paths = agentio.edited_paths(str(tool), inp) if tool in tool_call.EDIT_TOOLS else []
+        if not commitchecks.reads_step(shell, paths, cwd):
+            return
+        if shell:
+            hook_steps.keep_step(home, sid, step if isinstance(step, str) else "", shell, cwd)
+        else:
+            hook_steps.keep_edits(home, sid, paths, cwd)
 
 
 def check_starts(e: Event) -> None:
@@ -320,7 +349,7 @@ def _pr_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> t
 
     A merge that names another repo isn't theirs to hold (mergegate._steps).
     """
-    import mergegate, repotop
+    import mergegate, repotop, reviewstep
 
     cwd = e.get("cwd")
     steps = mergegate.steps_in(cmd, cwd, github)
@@ -328,11 +357,11 @@ def _pr_held(e: Event, home: str, cmd: str, began: float, github: OnGitHub) -> t
         return None
     # a merge waits for its checks (checks-before-merge) and for its review (review-first: the `## Review` part the
     # reviewer agent writes in its description), each where the person added its block for the repo the command runs
-    # in; the review only Claude Code's, the one tool Setup gives the reviewer agent
+    # in; the review only for an agent that runs the reviewer agent (reviewstep.runs_review: Setup gives it to Claude Code)
     # and for the person's merge choices and the PR's stage (mergestage.py): a merge only, where one of its blocks is on
     due = repotop.due(*mergegate.folders(cmd, cwd, github))  # each folder one may run in, after a `cd`
     checks = due.rule("R-merge-checks")
-    review = due.rule("R-pr-review") if e.get("agent", "claude") == "claude" else None
+    review = due.rule("R-pr-review") if reviewstep.runs_review(agentio.profile(e).id) else None
     staged = due.rule("R-merge-choices") if "merge" in steps else None
     past_rules = due.rule("R-merge-admin") if "merge" in steps and "--admin" in cmd else None
     if past_rules:  # past GitHub's own rules (mergegate.admin_held)
@@ -592,17 +621,17 @@ def _routes_in(folder: str, agent: str) -> tuple[str, ...]:
     Each is named by the line the person sees, for the repo folder is in: a merge, a mark-ready and a PR opened with
     checks-before-merge added, and a merge with any other block that holds one, or where the person merges one kind of
     PR themselves, since none of them can check a merge Shabash can't read. A block counts only where it holds a `gh
-    pr merge`: review-first in Claude Code, and main-checks in an agent whose record says how a check ended;
-    who-does-git by who merges (blocks.agent_merges).
+    pr merge`: review-first in an agent that runs the reviewer (reviewstep.runs_review), and main-checks in an agent
+    whose record says how a check ended; who-does-git by who merges (blocks.agent_merges).
     """
-    import repotop
+    import repotop, reviewstep
 
     choices = repotop.choices(folder)
     on = set(choices["blocks"])
     if "checks-before-merge" in on:
         return chat_lines.HELD_ROUTE, chat_lines.HELD_MARKED_READY, chat_lines.HELD_OPENED
     on &= {*blocks.MERGE_STAGE, "review-first"}
-    if agent != "claude":
+    if not reviewstep.runs_review(agent):
         on.discard("review-first")
     if "main-checks" in on:
         import commitchecks
@@ -850,6 +879,8 @@ PLAN_APPROVAL_WAIT = (
     "turn; change it with save_plan on their notes, and once they say yes, call approve_plan. A new file isn't held."
 )
 PLAN_FIRST_AGENT = " You were sent by a chat: stop and tell it this."  # a subagent has no session to save a plan with
+# the session the call it names takes: an agent no other hook can hand a note to (takes_notes) learns it here alone
+PLAN_FIRST_SESSION = " Your session is `{}`."
 
 
 # the reason that lets an agent work in its chat's own folder: a line of its own in the agent's prompt (rulebook.reason_given)
@@ -984,7 +1015,8 @@ def _plan_first(e: Event, home: str, tool: str, inp: Mapping[str, object]) -> Sa
 def _held_for(e: Event, tid: str, call: str, words: str, step: str = "") -> str | None:
     """Return a refusal's words for this session, or None when the step goes through.
 
-    The words name a call.
+    The words name a call; a subagent, which has no session to pass, is told to tell its chat, and an agent no hook can
+    hand a note to (its profile's takes_notes), so it never heard its session, is told it here.
 
     A chat that may not have the tool is told to make the step again, and that one does (chat_tools.lets_by), so no
     chat is held for a call it can't make.
@@ -993,6 +1025,8 @@ def _held_for(e: Event, tid: str, call: str, words: str, step: str = "") -> str 
 
     if e.get("agent_id"):
         words += PLAN_FIRST_AGENT
+    elif not agents.get_profile(agentio.agent_of(e)).takes_notes:
+        words += PLAN_FIRST_SESSION.format(agentio.session_id(e))
     if not chat_tools.may_lack(e):
         return words
     return None if chat_tools.lets_by(e, tid, call, step) else words + chat_tools.AGAIN
@@ -1391,9 +1425,7 @@ def refuse(e: Event, reason: Said, line: str | None = None) -> None:
     if words:
         shabash_line.say(words if isinstance(words, chat_lines.Card) else chat_lines.Card(words))
     # a helper agent reports a hold to the chat that sent it, so it's never told not to
-    told = (
-        reason + chat_lines.SHOWN if words and agentio.profile(e).id == "claude" and not e.get("agent_id") else reason
-    )
+    told = reason + chat_lines.SHOWN if words and agentio.profile(e).sees_card and not e.get("agent_id") else reason
     print(json.dumps(shabash_line.add(e, agentio.decide(e, told), reason)))
 
 

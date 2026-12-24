@@ -73,6 +73,7 @@ def _list(record: records_task.Record) -> str:
         ("Company", record["company"]),
         ("Route", record["route"]),
         ("Scope", record["scope"]),
+        ("Hands-off", record["hands_off"]),
     )
     head = [f"# {base.make_plain_line(record['title']) or 'Work'}"]
     head += [f"{name}: {base.make_plain_line(v)}" for name, v in said if v]

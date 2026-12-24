@@ -10,7 +10,7 @@ import agentio, agents, flags, gitcmd, gitplace, own, programpaths  # the hooks'
 
 # the prompt hook's other parts (session_event.py)
 import chat_marks, chat_place, commit_stamps, design_checks, event_log, mark_box, note_text, prompt_note
-import chat_lines, notes_left, shabash_line, standing_rules, tool_call, work_level  # list_note, stop_sends: where used
+import chat_lines, notes_left, same_file, shabash_line, standing_rules, tool_call, work_level  # list_note, stop_sends: where used
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -567,14 +567,12 @@ def log_sent(e: Event, home: str) -> None:
 
 
 def log_applied(e: Event, home: str) -> None:
-    """Log a database migration Claude Code applied.
+    """Log a database migration an agent applied, once its hook says the command worked.
 
-    Written to migrations-applied.jsonl (migration_apply.py): its
-    shell tool's PostToolUse fires only when the command succeeded. Codex's
-    and Cursor's aren't read: their after-tool events don't say whether the command worked."""
-    if agentio.profile(e).helper_file:
-        return
-    if e.get("tool_name") != "Bash":
+    Written to migrations-applied.jsonl (migration_apply.py). Whether it worked is the agent's own reading of its
+    event (agents.read_step_result): a failed step, one sent to the background and an agent whose hooks never say
+    are not logged, since "applied" then would say a migration ran that may not have."""
+    if e.get("tool_name") != "Bash" or agents.read_step_result(e) is not True:
         return
     try:
         rec = applied_record(e)
@@ -791,6 +789,7 @@ def said_after_tool(e: Event, home: str, sid: str, took: TookMark | None) -> lis
             merged_moment(e),  # every agent's: each one's notes said it before it moved here
             migration_moment(e, home, sid) if claude else None,
             check_ran(e, home, sid),  # a check the agent marked: its result kept, in its thread's log
+            same_file.tell_same_file(e, home, sid),  # every agent's whose hook names the files a step edits
         ]
         if x
     ]

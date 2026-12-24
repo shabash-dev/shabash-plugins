@@ -87,8 +87,12 @@ PROFILE: dict[str, object] = dict(
     install="Install Grok Build from x.ai/cli",
     **agent_shared.TERMINAL_ONLY,
     procs=("grok", "xai-grok-pager"),
-    # headless one-shot; refine flags once a sample headless run is checked
-    headless=("grok", "-p", "--output-format", "text"),
+    # -p (--single) takes the prompt as its value; --output-format is plain, json or streaming-json
+    # (docs.grok.com/build/cli/headless-scripting)
+    headless=("grok", "--output-format", "plain"),
+    run_prompt_with=("-p",),
+    start_args=(),
+    prompt_with=("--",),
     # Claude-compatible events in a hooks file of its own, and Grok keeps its sessions (no archive at the end). It also
     # runs the hooks in ~/.claude/settings.json and ~/.cursor/hooks.json, Shabash's copies there included, which step
     # aside for its own entry's (agentio.twin); Shabash writes only ~/.grok/hooks
@@ -96,7 +100,7 @@ PROFILE: dict[str, object] = dict(
     helper_file="~/.grok/config.toml",  # MCP helper can land here later
     typed_from_hooks=True,
     reads_claude_skills=True,  # also reads .claude/skills and Claude marketplaces
-    held_to_tools=True,  # --tools / --disallowed-tools
+    held_to_tools=True,  # by its --allow rules (rule_flags)
     repo_files=(
         "AGENTS.md",
         "AGENT.md",
@@ -132,9 +136,11 @@ PROFILE: dict[str, object] = dict(
             "lastAssistantMessage": "last_assistant_message",
         },
     },
-    # Grok has the full Claude event set, but Shabash's plan reader is installed in Claude Code's agents folder only
-    # (planread: save_plan's answer asks for it, and its start and return are recorded, in Claude Code alone)
-    hook_fallback={"reader": None},
+    # Grok has the full Claude event set, but Shabash's own agents, the plan reader and the PR reviewer, are written
+    # into Claude Code's agents folder only (hooks_own_agents.own_agent_file), and Grok's are ~/.grok/agents: so it
+    # runs neither (planread.runs_reader; reviewstep.runs_review, which holds a merge for the review only where the
+    # agent can start the reviewer)
+    hook_fallback={"reader": None, "reviewer": None},
     blocked_says=None,
     # the same scripts on the same events as Claude Code's, but the failed step's (agent_claude.FAILED_STEP) and
     # PreCompact: what Grok does with its output isn't in its docs (compact_note). Each tool an entry of its own, by
@@ -159,5 +165,25 @@ PROFILE: dict[str, object] = dict(
     missing_command="which grok",
     # its built-in explore and general-purpose subagents (docs.x.ai/build/features/subagents)
     subagent_lookups="send broad searches to an explore subagent and screenshot checks to a general-purpose subagent; ",
-    **agent_shared.NO_CLAUDE_EXTRAS,
+    # --allow and --deny take one permission rule each, in Claude Code's syntax, in the terminal and headless alike
+    # (Grok Build's user guide, 22-permissions-and-safety.md); --tools and --disallowed-tools take its tool IDs instead
+    **{**agent_shared.NO_CLAUDE_EXTRAS, "rule_flags": ("--allow", "--deny", False)},
+    takes_notes=True,
+    hooks_say=(),
+    helper_says=(
+        "Helper: added by Grok's own <code>grok mcp add --scope user shabash</code>, in <code>~/.grok/config.toml</code>.",
+        "Grok asks you before each save. You can choose Always allow there.",
+    ),
+    saves_says=None,
+    allow_at=None,
+    hooks_own="a file of Shabash's own among Grok's hooks",
+    reads_says=("Its sessions: each one's summary, messages and updates.",),
+    history_missing="<p><b>Grok Build:</b> no sessions in <code>~/.grok/sessions</code>. Use Grok Build once in a repo, then check again.</p>",
+    history_place=3,
+    tag_tip="Opens in Grok Build",
+    **agent_shared.SESSIONS_ONLY,
+    **agent_shared.NO_SAVES,
+    # its terminal ignores a passive event's answer ("For passive events, stdout is ignored": its hooks docs), so
+    # nothing reaches it after a tool step
+    takes_messages=False,
 )
