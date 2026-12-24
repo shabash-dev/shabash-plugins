@@ -465,8 +465,8 @@ RESEARCH_LINES = (
 # what a plan's Design part says it costs and builds on: said in the plan guide, standards/docs.md
 DESIGN_LINES = (
     "a line `Cost: <each loop, lookup or call it adds, and its time at ten times the data>` and a line `Reuses: <the "
-    "helpers and parts it builds on, by name, in backticks>`, and for a screen a line `Pattern: <how GitHub, Linear or "
-    "macOS show the same thing>`"
+    "helpers and parts it builds on, by name, in backticks>`, and for a screen a line `Pattern: <how a "
+    "product these people already use shows the same thing>`"
 )
 # what a plan's Review Focus part holds: said in the plan guide, standards/docs.md, in these words
 FOCUS_LINES = (
@@ -475,12 +475,13 @@ FOCUS_LINES = (
     "most likely first and at most five, each naming the case and what a person would expect, and a `Test:` line for "
     "each, under the to-do step whose code it covers; when there are none, one line saying so and why"
 )
-# how Claude marks a check it ran, where the check is written, the one form checklist_text.TEST_LINE reads and the drawer's
+# how an agent marks a check it ran, where the check is written, the one form checklist_text.TEST_LINE reads and the drawer's
 # Testing tab shows: a check is marked only when the note asking for it says how, so every note that has Claude run a
 # thread's checks says it
 MARK_RUN = (
-    "When you run a `Test:` line's check, rewrite that line where it is: `Test passed: <its words> · by Claude`, or "
-    "`Test failed: <its words> · Problem: <what you saw> · by Claude`."
+    "When you run a `Test:` line's check, rewrite that line where it is: `Test passed: <its words> · by <your name, "
+    "such as Claude or Codex>`, or `Test failed: <its words> · Problem: <what you saw> · by <your name, such as "
+    "Claude or Codex>`."
 )
 
 

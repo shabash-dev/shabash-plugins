@@ -467,8 +467,8 @@ TOOLS += [
         cause=_text("A fix: what caused the bug"),
         approach=_text(
             "A change: how it's built, naming every place in the code that already does what it changes and how many "
-            "there are; for a set of cases, the one type that lists them; for a screen, how GitHub, Linear or macOS "
-            "show the same thing"
+            "there are; for a set of cases, the one type that lists them; for a screen, how a product "
+            "these people already use shows the same thing"
         ),
         decisions=_list(
             "What you picked, of two ways or more you weighed",

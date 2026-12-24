@@ -181,7 +181,7 @@ def name_items(
 # `shaba.sh/security` are words; a file's name counts only when the thread's repo has that file (Facts' `file`), so
 # `Next.js` and `shaba.sh` are words too. A check's `run` is where code goes, and is never read for it
 TICKS = re.compile(r"`[^`]*`?")  # a backtick's span, to its closing one or the line's end
-EDGES = "()[]{}<>,;:!?\"'"  # what may stand around a file's name in a line: `(lift.swift + plantdeck.py)`
+EDGES = "()[]{}<>,;:!?\"'"  # what may stand around a file's name in a line: `(export.py + csv_writer.py)`
 
 
 def _path(word: str, folder: Callable[[str], bool]) -> bool:

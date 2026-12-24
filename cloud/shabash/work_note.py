@@ -685,9 +685,9 @@ def going_rule(helper: bool) -> str:
             # end. "If" comes first: told to end with the line, agents with nothing to ask wrote "NEEDS YOU: nothing",
             # and the row said Needs input
             "Carry on with the asks that don't wait on them. If a decision only they can make is left (access, money, "
-            "publishing, a trust rule, taste), end with one `NEEDS YOU:` line asking it, with your pick."
+            "publishing, security, taste), end with one `NEEDS YOU:` line asking it, with your pick."
             if helper
-            else "A decision only they can make (access, money, publishing, a trust rule, taste) goes on the list as a "
+            else "A decision only they can make (access, money, publishing, security, taste) goes on the list as a "
             "`You:` step with your pick; carry on with the steps that don't wait on it, then ask it on one `NEEDS YOU:` "
             "line."
         )

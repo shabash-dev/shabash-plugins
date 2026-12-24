@@ -267,7 +267,7 @@ BUTTON_WORDS_MAX = 3
 CHECK_WORDS_MAX = 10
 NAME_WORDS_MAX = 10  # a thread's name
 # a task's before and after, each what the person sees, are refused past this: two lines in the drawer, room to name the
-# exact screen, number or message. At PICTURE_WORDS_MAX they were too vague to use ("each is merged or awaits Dana")
+# exact screen, number or message. At PICTURE_WORDS_MAX they were too vague to use ("exports are handled properly")
 BEFORE_AFTER_WORDS_MAX = 16
 # a short label of a plan (a product part an ask changes, what the plan decides, each outcome, where a risk leads) is
 # refused past this
