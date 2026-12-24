@@ -238,6 +238,7 @@ PROFILE: dict[str, object] = dict(
         "It takes out keys it recognizes, keeps this on your Mac, and deletes it when the session ends.",
     ),
     helper_says=("Helper: in <code>~/.cursor/mcp.json</code>.",),
+    mcp_scope=(),
     saves_says="If you have <code>~/.cursor/cli-config.json</code>, these tools are allowed there, so it saves without asking you:",
     allow_at=("permissions.allow", "a list"),
     hooks_own=None,

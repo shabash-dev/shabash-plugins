@@ -162,6 +162,7 @@ PROFILE: dict[str, object] = dict(
     takes_notes=True,
     hooks_say=(),
     helper_says=("Helper: added by Claude Code's own <code>claude mcp add --scope user shabash</code>.",),
+    mcp_scope=("--scope", "user"),
     saves_says="It saves without asking you, because these tools are allowed in <code>~/.claude/settings.json</code>:",
     allow_at=("permissions.allow", "a list"),
     hooks_own=None,

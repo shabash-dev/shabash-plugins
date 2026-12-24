@@ -50,9 +50,7 @@ PROFILE: dict[str, object] = dict(
     # it may add a hook's answer to the chat, so its to-do note goes in with each prompt; it may say it's waiting
     **{**agent_shared.HOOKS_ONLY, "note_each_prompt": True, "says_waiting": True, "takes_notes": True},
     hooks_say=(),
-    helper_says=(),
-    saves_says=None,
-    allow_at=None,
+    **agent_shared.NO_HELPER,
     hooks_own=None,
     reads_says=(
         "For a coding agent that isn't on this list. After Sign in, a screen shows how to connect it.",

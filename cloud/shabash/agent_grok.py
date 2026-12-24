@@ -174,6 +174,7 @@ PROFILE: dict[str, object] = dict(
         "Helper: added by Grok's own <code>grok mcp add --scope user shabash</code>, in <code>~/.grok/config.toml</code>.",
         "Grok asks you before each save. You can choose Always allow there.",
     ),
+    mcp_scope=("--scope", "user"),
     saves_says=None,
     allow_at=None,
     hooks_own="a file of Shabash's own among Grok's hooks",

@@ -141,6 +141,7 @@ PROFILE: dict[str, object] = dict(
         "Helper: in <code>~/.codex/config.toml</code>.",
         "Shabash also reads in that file whether you trusted its hooks. It never changes that.",
     ),
+    mcp_scope=(),
     saves_says='It saves without asking you, because these are in the same file, each with <code>approval_mode = "approve"</code>:',
     allow_at=None,
     hooks_own=None,

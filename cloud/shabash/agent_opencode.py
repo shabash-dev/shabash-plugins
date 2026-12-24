@@ -75,6 +75,7 @@ PROFILE: dict[str, object] = dict(
         "It reads the folder's commit and uncommitted changes, and keeps whether the check passed.",
         "It never keeps the command or what it printed.",
     ),
+    mcp_scope=(),
     saves_says='It saves without asking you, because these tools are set to <code>"allow"</code> in the same file\'s <code>permission</code>:',
     allow_at=("permission", "a set of rules"),
     hooks_own="a plugin of Shabash's own that OpenCode loads",

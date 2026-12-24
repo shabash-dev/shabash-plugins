@@ -146,6 +146,9 @@ NO_CLAUDE_EXTRAS: dict[str, object] = dict(
     deny_fields=None, writes_lists_unasked=False, rule_flags=None, sees_card=False, line_colours=False
 )
 
+# an agent with no helper: nothing to say of one, add, or allow its saves in (Goose, and one of the person's own)
+NO_HELPER: dict[str, object] = dict(helper_says=(), mcp_scope=(), saves_says=None, allow_at=None)
+
 # Settings' Off line and managed settings for an agent of which Shabash reads only its sessions, and whose hooks no
 # company's managed settings hold: every agent but Claude Code
 SESSIONS_ONLY: dict[str, object] = dict(off_says="Shabash stops reading its sessions.", managed_settings=False)

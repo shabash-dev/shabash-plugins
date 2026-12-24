@@ -137,6 +137,7 @@ class Profile:
         "takes_notes",
         "hooks_say",
         "helper_says",
+        "mcp_scope",
         "saves_says",
         "allow_at",
         "hooks_own",
@@ -242,6 +243,7 @@ class Profile:
     takes_notes: bool
     hooks_say: tuple[str, ...]
     helper_says: tuple[str, ...]
+    mcp_scope: tuple[str, ...]
     saves_says: str | None
     allow_at: tuple[str, str] | None
     hooks_own: str | None
@@ -444,6 +446,8 @@ class Profile:
 #                     its hooks' line (appearance.filesWritten); none where another screen says it whole
 #   helper_says       what Setup and Settings say of its helper and what Shabash reads beside it, as HTML lines after its
 #                     hooks' line (appearance.filesWritten); none for an agent with no helper
+#   mcp_scope         the words after `<program> mcp add` that put the helper in the person's own file, not the repo's
+#                     (hooks_helper._agent_mcp); none where its `mcp add` writes only that file or it has no `mcp add`
 #   saves_says        the line above the save tools it may call without asking (SAVE_ENTRIES), as HTML; None where it
 #                     asks before each save (Grok Build's, Copilot CLI's)
 #   allow_at          the rules its saves are allowed in and the shape Shabash adds to (hooks_saves.ALLOW_FILES), for

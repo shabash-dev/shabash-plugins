@@ -107,9 +107,7 @@ PROFILE: dict[str, object] = dict(
         "Shabash reads a folder's commit and uncommitted changes with git before and after Goose runs a task's check "
         "there.",
     ),
-    helper_says=(),
-    saves_says=None,
-    allow_at=None,
+    **agent_shared.NO_HELPER,
     hooks_own="a plugin of Shabash's own that Goose loads, with its <code>plugin.json</code>",
     reads_says=("Its sessions database: each session's folder and name, and its messages.",),
     history_missing="<p><b>Goose:</b> no sessions in <code>~/.local/share/goose/sessions/sessions.db</code>. Use Goose once in a repo, then check again.</p>",

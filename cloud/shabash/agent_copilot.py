@@ -140,6 +140,8 @@ PROFILE: dict[str, object] = dict(
         "Helper: added by Copilot's own <code>copilot mcp add shabash</code>, in <code>~/.copilot/mcp-config.json</code>.",
         "Copilot asks you before each save.",
     ),
+    # its `mcp add` has no --scope: it writes only its user file, ~/.copilot/mcp-config.json
+    mcp_scope=(),
     saves_says=None,
     allow_at=None,
     hooks_own="a file of Shabash's own among Copilot's hooks",
