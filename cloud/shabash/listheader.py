@@ -17,6 +17,8 @@ from checklist_text import (
     ROUTE,
     SCOPE,
     SHORT,
+    as_shown,
+    line_in_place,
     repo_list,
     short_of,
 )
@@ -26,7 +28,7 @@ TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's
 if TYPE_CHECKING:
     from typing import Callable, Literal
 
-    from records_carried import ListFile
+    from records_carried import ListFile, ListHead
 
 
 def add_repos(c: ListFile | None, names: object) -> ListFile | None:
@@ -90,6 +92,14 @@ def set_company(c: ListFile | None, name: object) -> ListFile | None:
     return _set_name_line(c, name, "company", COMPANY, "Company")
 
 
+def names_company(c: ListHead, name: object) -> bool:
+    """Whether naming this company would leave the list as it is.
+
+    It would when the list is put away, or there's no name or the same one: set_company then writes nothing."""
+    name = _name_kept(name)
+    return c["archived"] or not name or c["company"] == name
+
+
 def set_short(c: ListFile | None, name: object) -> ListFile | None:
     """Write the list's Short line, the thread's name in a few words, and return the list as read again.
 
@@ -118,24 +128,48 @@ def set_route(c: ListFile | None, route: object, scope: object = "") -> ListFile
         if now.get("archived"):
             return now
         reason = base.make_plain_line(scope)[:240]
-        lines = now["text"].splitlines()
-        at = next((i for i, line in enumerate(lines) if ROUTE.match(line)), None)
-        if at is None:
-            title = next((i for i, line in enumerate(lines) if line.startswith("# ")), -1)
-            lines[title + 1 : title + 1] = [f"Route: {route}"] + ([f"Scope: {reason}"] if reason else [])
-        else:
-            held = ROUTE.match(lines[at])
-            if held and held.group(1).lower() != route:
-                return c  # its branch base is fixed; changed scope starts a follow-up task
-            lines[at] = f"Route: {route}"
-            scope_at = next((i for i, line in enumerate(lines) if SCOPE.match(line)), None)
+        if now.get("route") not in ("", None, route):
+            return c  # its branch base is fixed; changed scope starts a follow-up task
+
+        reason.encode()  # words from a request that aren't text raise here, with nothing written
+
+        def put(text: str) -> list[tuple[int, int, str]]:
+            at, scope_at = _find_line(text, ROUTE), _find_line(text, SCOPE)
+            if not at:
+                return [_under_title(text, f"Route: {route}" + (f"\nScope: {reason}" if reason else ""))]
+            edits = [line_in_place(text, at, f"Route: {route}")]
             if reason:
-                if scope_at is None:
-                    lines.insert(at + 1, f"Scope: {reason}")
-                else:
-                    lines[scope_at] = f"Scope: {reason}"
-        listindex.write_file(c["path"], "\n".join(lines) + "\n")
+                line = f"Scope: {reason}"
+                edits.append(line_in_place(text, scope_at, line) if scope_at else _line_after(text, at[1], line))
+            return edits
+
+        listindex.edit_file(c["path"], now["text"], put)
         return listread.read_file(c["path"])
+
+
+def _find_line(text: str, pattern: re.Pattern[str]) -> tuple[int, int] | None:
+    """Return where the first line pattern finds starts and ends, its line ending not counted, or None.
+
+    A line starts after a newline alone, as it does for the patterns when a list is read. It ends at the first line
+    break of any kind, as it does for the steps (checklist_text.each_line): what follows a line separator in it can be
+    a step."""
+    lines = re.finditer(r"(?m)^.*$", text)
+    m = next((m for m in lines if pattern.match(as_shown(m.group()))), None)
+    if not m:
+        return None
+    first, rest = m.group().splitlines()[0], m.group().splitlines()[1:]
+    return m.start(), m.start() + len(first) if rest else m.end()
+
+
+def _under_title(text: str, line: str) -> tuple[int, int, str]:
+    """Return the edit that puts a new header line under the list's title, or at the top when it has none."""
+    title = re.search(r"(?m)^# .*$", text)
+    return _line_after(text, title.end(), line) if title else (0, 0, line + "\n")
+
+
+def _line_after(text: str, end: int, line: str) -> tuple[int, int, str]:
+    """Return the edit that puts a new line after the one that ends here, which keeps its own line ending."""
+    return (end + 1, end + 1, line + "\n") if end < len(text) else (end, end, "\n" + line)
 
 
 def _set_name_line(
@@ -148,10 +182,14 @@ def _set_name_line(
     The name is plain text, at most 60 characters. With no list, a list put away, an empty name or the one the list's
     key already holds, the list comes back unchanged and nothing is written.
     """
-    name = base.make_plain_line(name)[:60]
+    name = _name_kept(name)
     if not c or not name:
         return c
     return header_line(c, pattern, lambda now: f"{label}: " + name if now.get(key) != name else False)
+
+
+def _name_kept(name: object) -> str:
+    return base.make_plain_line(name)[:60]
 
 
 def header_line(
@@ -169,18 +207,15 @@ def header_line(
         line = False if now.get("archived") else make(now)
         if line is False:
             return now
-        lines = now["text"].splitlines()
-        at = next((k for k, l in enumerate(lines) if pattern.match(l)), None)
-        if line is None:
-            if at is None:
-                return now
-            del lines[at]
-        elif at is not None:
-            lines[at] = line
-        else:
-            title = next((k for k, l in enumerate(lines) if l.startswith("# ")), -1)
-            lines.insert(title + 1, line)
-        listindex.write_file(c["path"], "\n".join(lines) + "\n")
+        (line or "").encode()  # words from a request that aren't text raise here, with nothing written
+
+        def put(text: str) -> list[tuple[int, int, str]]:
+            at = _find_line(text, pattern)
+            if line is None:
+                return [(at[0], min(at[1] + 1, len(text)), "")] if at else []
+            return [line_in_place(text, at, line) if at else _under_title(text, line)]
+
+        listindex.edit_file(c["path"], now["text"], put)
         return listread.read_file(c["path"])
 
 

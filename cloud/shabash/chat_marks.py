@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os  # datetime and subprocess load where they're used: after most tool calls neither is needed
 from typing import NamedTuple  # the hooks that load this module have loaded typing already (gitplace)
-import base, own, taskbox, threadid  # the hooks' shared modules, most of them copies of the engine's
+import agentio, base, own, taskbox, threadid  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -181,11 +181,13 @@ def jsonl(path: str) -> list[dict[str, object]]:
 def current_stamps(home: str) -> list[Mapping[str, object]]:
     """List the commits recorded for tasks, as they are now.
 
-    They're those stamped in commit-marks.jsonl (rewrites.list_current_stamps), each with its task (jsonl).
+    They're those stamped in commit-marks.jsonl (rewrites.list_current_stamps), each with its task.
     """
-    import rewrites
+    import commitmarks, rewrites
 
-    return rewrites.list_current_stamps(jsonl(os.path.join(home, rewrites.MARKS)))
+    return rewrites.list_current_stamps(
+        m for m in commitmarks.read_stamps(home) if isinstance(m.get("task"), str) and m["task"]
+    )
 
 
 def _is_mark(m: dict[str, object]) -> TypeGuard[TookMark]:
@@ -233,8 +235,10 @@ def _memo(home: str, sid: str) -> _Marks:
     """Return a session's marks as kept, read again when their files changed or another session was read.
 
     Those are the marks file, the IDs Shabash gave old marks (marks-ids.json) and the map of old IDs to new
-    (threadid.old_to_new, the same object until its file changes).
+    (threadid.old_to_new, the same object until its file changes). sid may be as the agent gives it, as the event log
+    has it: OpenCode's and Goose's have a "_", which the hooks leave out of a file's name.
     """
+    sid = agentio.session_id({"session_id": sid})
     key = (
         own.file_state(os.path.join(home, "marks", sid + ".jsonl")),
         own.file_state(os.path.join(home, "marks-ids.json")),

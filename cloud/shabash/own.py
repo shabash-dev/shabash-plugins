@@ -471,7 +471,12 @@ def read_lines(path: str) -> list[str]:
     read.
     """
     with open_bytes(path) as fh:
-        lines = text_of(fh.read(), path).replace("\r\n", "\n").split("\n")
+        return split_lines(fh.read(), path, 0)
+
+
+def split_lines(raw: bytes, path: str, start: int) -> list[str]:
+    """Split a file's bytes from start to its end into lines, as text without their line ends."""
+    lines = text_of(raw, path, start).replace("\r\n", "\n").split("\n")
     return lines if lines[-1] else lines[:-1]  # the last line's own end starts no line
 
 
@@ -584,14 +589,11 @@ def tarfile_open(path: str) -> tarfile.TarFile:
     return tarfile.open(_mine(path))
 
 
-def copy_file(src: str, dst: str, keep_stat: bool = False) -> str:
-    """Copy one of Shabash's own files to another path, keeping its dates and permissions if asked.
-
-    It's shutil.copy2 when keep_stat, else copyfile, from src to dst.
-    """
+def copy_file(src: str, dst: str) -> str:
+    """Copy one of Shabash's own files to another path: its text alone, never its dates or permissions."""
     import shutil  # lazy: start-up
 
-    return shutil.copy2(_mine(src), dst) if keep_stat else shutil.copyfile(_mine(src), dst)
+    return shutil.copyfile(_mine(src), dst)
 
 
 def copy_folder(

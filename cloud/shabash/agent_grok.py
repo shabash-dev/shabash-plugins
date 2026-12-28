@@ -142,13 +142,11 @@ PROFILE: dict[str, object] = dict(
     # agent can start the reviewer)
     hook_fallback={"reader": None, "reviewer": None},
     blocked_says=None,
-    # the same scripts on the same events as Claude Code's, but the failed step's (agent_claude.FAILED_STEP) and
-    # PreCompact: what Grok does with its output isn't in its docs (compact_note). Each tool an entry of its own, by
-    # Grok's own name (_own_matchers), which is the step agentio.twin's copies step aside for
+    # the same scripts on the same events as Claude Code's, but the failed step's (agent_claude.FAILED_STEP).
+    # Each tool an entry of its own, by Grok's own name (_own_matchers), which is the step agentio.twin's copies step aside for
     hook_entries={
         k: [(own, script) for m, script in v for own in _own_matchers(m)]
         for k, v in agent_shared.CLAUDE_ENTRIES.items()
-        if k != "PreCompact"
     },
     row_link=False,
     commands_copied=False,

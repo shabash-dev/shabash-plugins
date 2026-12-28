@@ -28,15 +28,13 @@ NO_GIT = "no repo Shabash tracks has that commit. Give the whole ID git shows fo
 SEVERAL = "several commits start with that ID. Give the whole ID"
 # names the commit to give rather than the PR: a PR that isn't the thread's is refused back to its commit (NO_NAME)
 MERGE = "it's a merge. Give the last commit on its branch that isn't a merge"
-TAKEN = (
-    "{who} has it: {why}. Name a commit or PR made for this task, or call save_task with that task to record it there"
-)
+TAKEN = "{who} has it: {why}. Name a commit or PR made for this thread, or call save_task with that thread to record it there"
 NO_READ = "git didn't give its message and files. Call it again"
 NO_LINK = "give its link as `pr` (https://github.com/owner/repo/pull/{n})"
-NO_ANSWER = "GitHub didn't say which task its branch or description names. Give its commit's ID as `commit` instead"
+NO_ANSWER = "GitHub didn't say which thread its branch or description names. Give its commit's ID as `commit` instead"
 NO_NAME = (
-    "this chat didn't open it, neither its branch nor its description names this task, and no commit on its branch is "
-    "this chat's or this task's. Give the last commit on its branch that isn't a merge as `commit` instead"
+    "this chat didn't open it, neither its branch nor its description names this thread, and no commit on its branch is "
+    "this chat's or this thread's. Give the last commit on its branch that isn't a merge as `commit` instead"
 )
 
 
@@ -61,7 +59,7 @@ def _now() -> str:
 def _who(home: str, tid: str) -> str:
     """Name a task as a refusal does: its name and ID."""
     title = threadrecord.fold_events(threadlog.read_events(home, tid))["title"]
-    return f"`{title}` ({tid})" if title else f"task {tid}"
+    return f"`{title}` ({tid})" if title else f"thread {tid}"
 
 
 def _links(w: chat_place.ChatPlace | None, branch: object, tid: str) -> bool:
@@ -80,7 +78,7 @@ def _held(home: str, sid: str, was: str, stamp: Mapping[str, object], w: chat_pl
             return f"its {d['id']} names it"
     if stamp.get("sid") != sid:
         return "another chat made it"
-    return "its branch is that task's" if _links(w, stamp.get("branch"), was) else None
+    return "its branch is that thread's" if _links(w, stamp.get("branch"), was) else None
 
 
 def _commit(out: Claim, home: str, sid: str, tid: str, agent: str, now: records_task.Record, said: str) -> None:
@@ -216,12 +214,14 @@ def _pr_why(
     by_branch = commit_stamps.branch_thread(home, w, branch, shas)
     names = threadid.resolve_any_id(carried) if carried else by_branch[1] if by_branch else None
     if names and names != tid:
-        return TAKEN.format(who=_who(home, names), why=f"its {'description' if carried else 'branch'} names that task")
+        return TAKEN.format(
+            who=_who(home, names), why=f"its {'description' if carried else 'branch'} names that thread"
+        )
     how = "line" if carried else "branch"
     if not names and not opened:
         other, made_here = _branch_says(sid, tid, commit_stamps.own_work(commit_stamps.Stamps(home), w, branch, shas))
         if other:
-            return TAKEN.format(who=_who(home, other), why="a commit on its branch is that task's")
+            return TAKEN.format(who=_who(home, other), why="a commit on its branch is that thread's")
         if not made_here:
             return NO_NAME
         how = "commits"

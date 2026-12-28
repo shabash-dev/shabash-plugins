@@ -10,7 +10,7 @@ import agentio, agents, flags, gitcmd, gitplace, own, programpaths  # the hooks'
 
 # the prompt hook's other parts (session_event.py)
 import chat_marks, chat_place, commit_stamps, design_checks, event_log, mark_box, note_text, prompt_note
-import chat_lines, notes_left, same_file, shabash_line, standing_rules, tool_call, work_level  # list_note, stop_sends: where used
+import branch_news, chat_lines, notes_left, same_file, shabash_line, standing_rules, tool_call, work_level  # list_note, stop_sends: where used
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -233,7 +233,7 @@ def commit_notes(
 
 
 # the git rule of a task's list once this chat was given it in full (early, standing_rules.once_text)
-ONE_COMMIT_AGAIN = "The task's git goes the way Shabash said earlier in this chat."
+ONE_COMMIT_AGAIN = "The thread's git goes the way Shabash said earlier in this chat."
 
 
 def moments(
@@ -261,7 +261,7 @@ def moments(
 # what Claude hears when it commits or makes a branch while the chat's task is finished (finished_here)
 FINISHED_NOTE = (
     "Shabash: {task} is finished (every step ticked and its commit made), so this commit or branch isn't counted "
-    "as its work. Name the task this work is for, as the task note says (a fix to it is a new task that carries it on): "
+    "as its work. Name the thread this work is for, as the thread note says (a fix to it is a new thread that carries it on): "
     "a commit made here is counted for it then. Don't mention this note."
 )
 
@@ -415,11 +415,11 @@ def early(e: Event, left: list[str] | None, root: str | None = None, project: Pr
     then = (
         "Tell the person in one line and finish the open steps."  # the person does git: no commit of Claude's, ever
         if told == "hand"
-        else "Tell the person in one line and finish the open steps on the task's branch."
+        else "Tell the person in one line and finish the open steps on the thread's branch."
     )
     return rulebook.get_always_yes("R-early-commit").tell(
         (
-            f"Shabash: that commit or PR came while this task still has {len(left)} step{'s' if len(left) != 1 else ''} open: "
+            f"Shabash: that commit or PR came while this thread still has {len(left)} step{'s' if len(left) != 1 else ''} open: "
             f"{shown_steps}{' and more' if len(left) > 3 else ''}. {standing_rules.once_text(gitwho.one_commit(root, agentio.profile(e).id, project, told=told), ONE_COMMIT_AGAIN)} {then} Don't mention this note "
             "otherwise."
         ),
@@ -789,6 +789,7 @@ def said_after_tool(e: Event, home: str, sid: str, took: TookMark | None) -> lis
             merged_moment(e),  # every agent's: each one's notes said it before it moved here
             migration_moment(e, home, sid) if claude else None,
             check_ran(e, home, sid),  # a check the agent marked: its result kept, in its thread's log
+            branch_news.tell_incoming(e, home, sid),  # every agent's, from what the app last saved
             same_file.tell_same_file(e, home, sid),  # every agent's whose hook names the files a step edits
         ]
         if x

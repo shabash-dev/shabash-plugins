@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 
 def run_captured(
-    argv: Sequence[str], why: str | None, timeout: float, cwd: str | None = None, *, input: str | None = None
+    argv: Sequence[str], why: str | None, timeout: float, *, input: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run a program, recorded first, and capture its output as text.
 
@@ -56,7 +56,7 @@ def run_captured(
     Raises what subprocess.run raises (OSError, TimeoutExpired).
     """
     done: subprocess.CompletedProcess[str] = run_process(
-        argv, why, cwd=cwd, capture_output=True, text=True, input=input, timeout=timeout
+        argv, why, capture_output=True, text=True, input=input, timeout=timeout
     )
     return done
 
@@ -158,7 +158,7 @@ def _prep(
     """Record a program about to run or start, and return it as it will run.
 
     That's argv with its program found, and the environment it gets (env as given, or for git one without the locks it
-    only wants). record_run records it.
+    only wants, and with no signature lines in its logs). record_run records it.
     """
     reads.record_run(argv, why, cwd, name_only)
     found = [find(str(argv[0])), *argv[1:]] if find and argv else list(argv)
@@ -168,6 +168,8 @@ def _prep(
         # checkout until someone deletes it. Locks a write needs
         # are still taken
         env = {**(os.environ if env is None else env), "GIT_OPTIONAL_LOCKS": "0"}
+        # a person's log.showSignature prints a line about each signature among the fields a log's reader splits
+        found[1:1] = ["-c", "log.showSignature=false"]
     return found, env
 
 

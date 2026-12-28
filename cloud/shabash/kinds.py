@@ -25,11 +25,13 @@ TYPE_CHECKING = (
 CHECKS_PASS = "Checks pass: "
 
 # ---------- All work: a row ----------
-CODEX_CLOUD_DONE = ("ready", "applied", "error")
 
 # Where a row stands, in the order Work lists them (work.LIST_ORDER): Claude or a person needs you; Claude is working;
 # a PR waits on CI or review; work in progress; your team's to pick up; untouched for a while; finished.
 ROW_STATES = ("needs", "working", "review", "progress", "team", "quiet", "done")
+# What a repo's orchestrator is doing: working or waiting on the sessions it completes, asking the person something, or
+# stopped, its turn over or its window closed (page_chats.orchestrator_doing)
+ORCHESTRATOR_DOING = ("working", "asking", "stopped")
 # Where a row is in the one flow all work goes through, as the page's tabs list them: Not started,
 # In progress, In review, Done. The engine says it (settle.mark_stage); the page draws it
 STAGES = ("todo", "build", "pr", "done")
@@ -359,6 +361,24 @@ FEED_KINDS = ("opened", "draft", "failing", "merged", "branch", "pushed")
 SOURCE_KINDS = ("history", "git", "github", "setup")
 SOURCE_STATUSES = ("reading", "done", "failed")
 SOURCE_FIXES = ("notice", "setup", "settings", "pane", "refresh")
+# why the board left a session out (left_out.py), each where the build decided it: ended before Done's window; changed
+# nothing in a selected repo; changed nothing Shabash can see because Claude Code deleted its transcript; in a project
+# with no selected folder; in a selected folder no longer on this Mac; in one macOS won't let Shabash open; in a repo
+# whose git gave no answer; on a branch merged or deleted with no row; heard by the hooks with no task named; its window
+# still open; nothing typed names it
+LEFT_OUT_REASONS = (
+    "older",
+    "no_changes",
+    "deleted",
+    "outside",
+    "gone",
+    "blocked",
+    "unread",
+    "branch_gone",
+    "no_task",
+    "open",
+    "untitled",
+)
 GITHUB_DUES = ("looked", "opened", "refreshed", "pushed", "turned", "ci_running")
 # the ones the page posts (/api/github/due); Refresh's is its own read (srv_work.check_github)
 PAGE_GITHUB_DUES = frozenset({"looked", "opened"})
@@ -726,8 +746,8 @@ def is_test_result(x: object) -> TypeGuard[TestResult]:
 # Who merges? (merging) asks who merges PRs in the repos chosen there;
 # Sign in carries gh's own sign-in when gh is signed out. After it, one guided screen for each ticked tool that needs a
 # step, its Done greyed until Shabash sees the tool working: Codex's hooks trusted (trust), the
-# person's own agent named and connected (other), Claude cloud sessions (cloud), Codex Cloud (codexcloud), Cursor's and Copilot's cloud agents (cursorcloud, copilotcloud: a PR of the
-# person's agent adds Shabash's hooks file to a repo) and a server of the person's own (server), each after Sign in,
+# person's own agent named and connected (other), Claude cloud sessions (cloud), Codex Cloud, Cursor's and Copilot's cloud agents (codexcloud, cursorcloud, copilotcloud: a PR of the
+# person's agent adds Codex's line or Shabash's hooks file to a repo) and a server of the person's own (server), each after Sign in,
 # since the cloud key is made with the account. The git question is Welcome's own buttons, so it adds no screen.
 SETUP_STEPS = (
     "welcome",
@@ -747,6 +767,8 @@ SETUP_STEPS = (
 # each yes Shabash keeps (settingsfile.CONSENT): the history Allow, GitHub with Choose your repos, the hooks Allow adds,
 # crash reports, and the rules map's Look
 CONSENTS = ("history", "github", "hooks", "reports", "rules")
+# the settings each cloud tick on Which agents do you use? is kept under (srv_setup.CLOUD_TICKS)
+CLOUD_TICKS = ("cloud_sessions", "own_server", "codex_cloud_ticked", "cursor_cloud_ticked", "copilot_cloud_ticked")
 # Setup's git question, asked by Welcome's buttons: kept as shabash.config.json "uses_git". No and Not
 # sure say git's steps in plain words (choices.plain_git)
 USES_GIT = ("yes", "no", "unsure")
@@ -840,8 +862,8 @@ PLAN_PARTS: tuple[PlanPart, ...] = ("spec", "design", "focus", "cause", "fix", "
 
 # Each set by its name in web/types.d.ts (tools/gen_types.py), and in the Literal types below.
 SETS = {
-    "CodexCloudDone": CODEX_CLOUD_DONE,
     "RowState": ROW_STATES,
+    "OrchestratorDoing": ORCHESTRATOR_DOING,
     "Stage": STAGES,
     "ReviewStep": REVIEW_STEPS,
     "Track": TRACKS,
@@ -870,6 +892,7 @@ SETS = {
     "DraftStatus": DRAFT_STATUSES,
     "SetupStep": SETUP_STEPS + LATER_ASKS,
     "Consent": CONSENTS,
+    "CloudTick": CLOUD_TICKS,
     "UsesGit": USES_GIT,
     "CloudAgent": CLOUD_AGENTS,
     "LaterAsk": LATER_ASKS,
@@ -882,6 +905,7 @@ SETS = {
     "SourceKind": SOURCE_KINDS,
     "SourceStatus": SOURCE_STATUSES,
     "SourceFixKind": SOURCE_FIXES,
+    "LeftOutReason": LEFT_OUT_REASONS,
     "PageGithubDue": PAGE_GITHUB_DUES,
     "Agent": AGENTS,
     "RunsIn": RUNS_IN,
@@ -944,6 +968,19 @@ if TYPE_CHECKING:
     GithubDue = Literal["looked", "opened", "refreshed", "pushed", "turned", "ci_running"]
     FeedKind = Literal["opened", "draft", "failing", "merged", "branch", "pushed"]
     SourceKind = Literal["history", "git", "github", "setup"]
+    LeftOutReason = Literal[
+        "older",
+        "no_changes",
+        "deleted",
+        "outside",
+        "gone",
+        "blocked",
+        "unread",
+        "branch_gone",
+        "no_task",
+        "open",
+        "untitled",
+    ]
     SourceStatus = Literal["reading", "done", "failed"]
     SourceFixKind = Literal["notice", "setup", "settings", "pane", "refresh"]
     PageGithubDue = Literal["looked", "opened"]
@@ -991,6 +1028,7 @@ if TYPE_CHECKING:
     PlanPart = Literal["spec", "design", "focus", "cause", "fix", "testing"]
     KeyKind = Literal["thread", "session", "leftover", "branch", "ticket", "key", "pr"]
     RowState = Literal["needs", "working", "review", "progress", "team", "quiet", "done"]
+    OrchestratorDoing = Literal["working", "asking", "stopped"]
     Stage = Literal["todo", "build", "pr", "done"]
     ReviewStep = Literal["test", "merge", "merge-wait", "merge-after"]
     Track = Literal["code", "commit"]
@@ -1094,7 +1132,6 @@ if TYPE_CHECKING:
     ThreadDecision = Literal["archived", "open"]
     SessionDecision = Literal["done", "dismissed"]
     WorkDecision = Literal["dropped", "done", "kept", "started"]
-    CodexCloudDone = Literal["ready", "applied", "error"]
     DecisionState = Union[CompanyDecision, ThreadDecision, SessionDecision, WorkDecision]
     RunMode = Literal["interactive", "background"]
     RunCadence = Literal["daily", "weekly", "manual"]
@@ -1118,6 +1155,9 @@ if TYPE_CHECKING:
         "reports",
     ]
     Consent = Literal["history", "github", "hooks", "reports", "rules"]
+    CloudTick = Literal[
+        "cloud_sessions", "own_server", "codex_cloud_ticked", "cursor_cloud_ticked", "copilot_cloud_ticked"
+    ]
     LaterAsk = Literal["tickets", "rules", "reports"]
     UsesGit = Literal["yes", "no", "unsure"]
     CloudAgent = Literal["cursor", "copilot"]

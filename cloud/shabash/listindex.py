@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib, errno, fcntl, json, os, re, stat
 import base, belowfiles, kinds, levers, own, programpaths, programruns
-from checklist_text import make_slug
+from checklist_text import make_slug, put_edits
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -69,7 +69,7 @@ def is_put_away(p: str) -> bool:
     return names is not None and len(names) > 2 and names[1] == "done"
 
 
-def write_file(p: str, text: str, new: bool = False) -> None:
+def write_file(p: str, text: str, new: bool = False, as_read: bool = False) -> None:
     """Save a list's text at p as a plain file with one name inside the checklists folder, all at once.
 
     Replaces the file whole (belowfiles.replace_below), or makes it when new, which raises FileExistsError when it's
@@ -79,7 +79,8 @@ def write_file(p: str, text: str, new: bool = False) -> None:
     at p that isn't a plain file with one name (a link, a hard link, a pipe) is refused and left as it is, as the
     write in place refused it; one swapped in after that look is replaced by the rename, never written through. The
     file it replaces keeps its permissions whatever the writer's umask, as the write in place kept them, and one the
-    writer can't write (made read-only) is refused, as the write in place refused it. Raises PermissionError for a
+    writer can't write (made read-only) is refused, as the write in place refused it. as_read: the text was read to be
+    written back (edit_file), so its bytes that aren't text are written as they were. Raises PermissionError for a
     path that doesn't end in .md or a file it can't write, and OSError otherwise, such as when p is outside the
     folder."""
     if not p.endswith(".md"):
@@ -89,7 +90,35 @@ def write_file(p: str, text: str, new: bool = False) -> None:
         raise OSError(f"not a plain file with one name: {p}")
     if there is not None and not os.access(p, os.W_OK):  # a list made read-only stays as it is, as open(p, "w") left it
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), p)
-    belowfiles.replace_below(ROOT, p, text, like=there, new=new)
+    encoding, errors = ("utf-8", "surrogateescape") if as_read else (None, None)
+    belowfiles.replace_below(ROOT, p, text, like=there, new=new, encoding=encoding, errors=errors)
+
+
+def edit_file(p: str, was: str | None, *changes: Callable[[str], list[tuple[int, int, str]]]) -> bool:
+    """Change parts of a list or doc, every other byte as it was, and return whether it was written.
+
+    For a change to a few lines of one that's there (a cloud session's steps go in by cloudinbox._steps). The file is
+    read once here, and what a change needs to know of the list, such as which step is which, it works out from the
+    text it's given: a list read before this may since have been written by an agent, which takes no lock. Each change
+    is given the file's text, after the changes before it, with every line ending one newline and a byte that isn't
+    text kept (checklist_text.as_shown gives the words a reader shows), and returns its edits for
+    checklist_text.put_edits. With no edits from any, nothing is written. was: the text to change when the file has
+    gone since it was read, which makes it again; with None, a file that has gone is no list, and nothing is
+    written. Call it inside the list's lock. Raises OSError as write_file does, and as belowfiles.read_below does for
+    a file that's there and can't be read, so a change that wasn't made is never taken for one with nothing to do."""
+    try:
+        raw, _ = belowfiles.read_below(ROOT, p, errors="surrogateescape", encoding="utf-8", newline="")
+    except FileNotFoundError:
+        if was is None:
+            return False
+        raw = was
+    changed = False
+    for change in changes:
+        edits = change(raw.replace("\r\n", "\n").replace("\r", "\n"))
+        raw, changed = put_edits(raw, edits), changed or bool(edits)
+    if changed:
+        write_file(p, raw, as_read=True)
+    return changed
 
 
 def lock_list(p: str) -> ContextManager[object]:
@@ -195,6 +224,7 @@ class locked:
         except OSError:  # said here, as a hook that calls this may go on without saying (TimeoutError is an OSError)
             base.log_failure("listindex.locked")
             raise
+        belowfiles.end_look()  # what's read under the lock is read to be changed, so as it is now
         return self
 
     def _held(self) -> int:

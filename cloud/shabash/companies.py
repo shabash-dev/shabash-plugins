@@ -37,22 +37,47 @@ if TYPE_CHECKING:
 PREFIX = "co/"  # a named company's key, so it never clashes with a repo's company (a folder's name)
 
 
+def clean_name(name: object) -> str:
+    """Return a company's name as it's kept and shown: at most 60 characters, no space at either end.
+
+    An accented letter is made one character before the cut, so a name cuts at the same letter however it was typed.
+    """
+    return unicodedata.normalize("NFC", str(name or "").strip())[:60].strip()
+
+
+def match_name(name: object) -> str:
+    """Return what a company's name is matched by, the same in any case and however its accents are typed.
+
+    Every place that asks whether two names are one company compares these; "" is no name.
+    """
+    return _fold(clean_name(name))
+
+
+def _fold(name: str) -> str:
+    """Return a whole name in lower case, each accented letter as one character."""
+    return unicodedata.normalize("NFC", name.strip().lower())
+
+
 def read_named_companies(cfg: Mapping[str, object] | None) -> list[Company]:
     """List the companies the person named, in their order.
 
     Each is {"key", "name", "about", "repos"}, with its "rule" when it has one.
 
-    A company with no name, or a second with the same name (in any case, as upsert_company finds it), is left out;
-    repos are real paths. The key is the name's (base.make_name_key), with its hash when an earlier company of another
-    name has it already ("C" and "C++").
+    A company with no name, or a second with the same name (match_name), is left out; repos are real paths. The key is
+    the name's (base.make_name_key), with its hash when an earlier company of another name has it already ("C" and
+    "C++").
+
+    Settings can hold one company twice, its name typed another way or cut at a space: upsert_company once compared
+    only the letters as typed. Which was saved last isn't recorded, so the first shows until the next save, which
+    leaves one.
     """
     out: list[Company] = []
-    seen: set[str] = set()  # the names, lower case
+    seen: set[str] = set()  # the names, by match_name
     keys: set[str] = set()
     raw = (cfg or {}).get("companies")
     for c in raw if isinstance(raw, list) else []:
-        name = str((c or {}).get("name") or "").strip()[:60] if isinstance(c, dict) else ""
-        whole = unicodedata.normalize("NFC", name.lower())  # "é" as one character or two is one name
+        name = clean_name(c.get("name")) if isinstance(c, dict) else ""
+        whole = match_name(name)
         if not name or whole in seen:
             continue
         seen.add(whole)
@@ -109,22 +134,23 @@ def shown_in(
 ) -> str | None:
     """Return the key of the company a row is shown under, or None for its repo's own company.
 
-    It's the one Claude picked for its thread (by name, any case), else the first whose ticket rule takes
-    the row's ticket (the running sprint, a label), else the first whose repos hold the row's repo (roots:
-    its company's folders).
+    It's the one Claude picked for its thread (by its whole name, then as match_name cuts it), else the first whose
+    ticket rule takes the row's ticket (the running sprint, a label), else the first whose repos hold the row's repo
+    (roots: its company's folders, as real paths).
     """
     if not cos:
         return None
     if picked:
-        p = picked.strip().lower()
-        hit = next((c for c in cos if c["name"].lower() == p), None)
+        # a folder's company keeps its whole name, so two can share the 60 characters a named one is cut to
+        whole = {_fold(c["name"]): c for c in reversed(cos)}
+        hit = whole.get(_fold(picked)) or whole.get(match_name(picked))
         if hit:
             return str(hit["key"])
     hit = next((c for c in cos if takes_ticket(c.get("rule") or {}, ticket)), None)
     if hit:
         return str(hit["key"])
-    real = {os.path.realpath(r) for r in roots}
-    return next((str(c["key"]) for c in cos if real & set(c["repos"])), None)
+    real = set(roots)
+    return next((str(c["key"]) for c in cos if not real.isdisjoint(c["repos"])), None)
 
 
 def find_folder_companies(places: Places | None, title: Titled = None) -> list[Company]:
@@ -196,7 +222,12 @@ def assign_companies(
     cos = list_effective_companies(cfg, places, title)
     if not cos:
         return
-    roots = {p.get("key"): [r for r in ensure_list(p.get("paths")) if isinstance(r, str)] for p in projects}
+    used = {it.get("company") for it in items}
+    roots = {  # each project's folders resolved once, however many rows it has
+        p.get("key"): [os.path.realpath(r) for r in ensure_list(p.get("paths")) if isinstance(r, str)]
+        for p in projects
+        if p.get("key") in used
+    }
     for it in items:
         tk, ck = it.get("ticket"), it.get("checklist")
         found = (issues or {}).get((tk.get("key") if tk else None) or "")
@@ -233,12 +264,13 @@ def list_page_companies(
 def upsert_company(cfg: Config, name: str, about: str, repos: Iterable[str], rule: object = None) -> None:
     """Add the person's company of this name to their settings, or change the one that's there.
 
-    The name matches in any case. cfg (shabash.config.json, parsed) is changed in place: the company's
+    The name matches as match_name has it. cfg (shabash.config.json, parsed) is changed in place: the company's
     line and its repos (real paths).
 
-    A new one goes last, so the person's order holds.
+    A new one goes last, so the person's order holds. One that's there takes the new text where it is, and any second
+    record of the same name goes (read_named_companies).
     """
-    name = str(name or "").strip()[:60]
+    name = clean_name(name)
     if not name:
         return
     raw = cfg.get("companies")
@@ -251,10 +283,12 @@ def upsert_company(cfg: Config, name: str, about: str, repos: Iterable[str], rul
     kept = rule_of(rule)
     if kept:
         rec["rule"] = kept
-    for k, c in enumerate(cos):
-        if isinstance(c, dict) and str(c.get("name") or "").strip().lower() == name.lower():
-            cos[k] = rec
-            break
+    whole = match_name(name)
+    same = [k for k, c in enumerate(cos) if isinstance(c, dict) and match_name(c.get("name")) == whole]
+    if same:
+        cos[same[0]] = rec
+        for k in reversed(same[1:]):
+            del cos[k]
     else:
         cos.append(rec)
     cfg["companies"] = cos

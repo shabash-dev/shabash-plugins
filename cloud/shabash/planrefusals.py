@@ -14,7 +14,7 @@ NO_PLAN = "a question has no plan: answer it with add_decision"
 
 
 # a moved thread's work, which no old list said, until its agent says it (save_task, or save_plan's own `work`)
-NO_WORK = f"work: {' or '.join(kinds.PLAN_WORKS)}, as this task's old list didn't say which"
+NO_WORK = f"work: {' or '.join(kinds.PLAN_WORKS)}, as this thread's old list didn't say which"
 
 
 # what a plan says of each ask it must cover, by the thread's kind; a Research ask's part, when given, only its

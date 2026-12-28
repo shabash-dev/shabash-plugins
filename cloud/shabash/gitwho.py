@@ -293,7 +293,7 @@ def work_only(
     finish where the caller has them (no_remote_finish).
     """
     return (
-        "A task's to-do list is the work itself, so testing it, committing, pushing, opening or merging a PR, "
+        "A thread's to-do list is the work itself, so testing it, committing, pushing, opening or merging a PR, "
         "deploying it and installing a build stay off it. Once every step is ticked, the person's `You:` steps included, the work is finished: "
         + (finish if finish is not None else finish_words(lv, chosen, due=due))
     )
@@ -317,7 +317,7 @@ def _own_branch(start: str, due: Due) -> str:
     """
     tests = " with the repo's tests passing," if due.rule("R-commit-checks") else ""
     return (
-        f"Work on this task's own branch (if you aren't on it yet, make it from {start}; or a work copy), and commit "
+        f"Work on this thread's own branch (if you aren't on it yet, make it from {start}; or a work copy), and commit "
         f"each piece as you finish it,{tests} its message saying what that piece does. "
     )
 
@@ -330,7 +330,7 @@ def say_how_to_commit(lv: str | None, due: Due) -> str:
     """
     return (
         _own_branch(
-            "the latest default branch, not from another task's branch: `git fetch`, then `git switch -c <task> "
+            "the latest default branch, not from another thread's branch: `git fetch`, then `git switch -c <task> "
             "origin/<default branch>`, or with no remote from the default branch itself",
             due,
         )
@@ -345,7 +345,7 @@ HELD = " Shabash holds a merge that isn't yet, and says why."  # with the person
 # a task's list where no choice says how far the agent takes git (say_default_git_rules): the work alone, with no git
 # step named on it
 LIST_ONLY = (
-    "A task's to-do list is the work itself, so testing it, committing, merging, deploying it and installing a build "
+    "A thread's to-do list is the work itself, so testing it, committing, merging, deploying it and installing a build "
     "stay off it."
 )
 
@@ -366,7 +366,7 @@ def say_default_git_rules(no_merge: str, due: Due | None = None) -> str:
     tests = ", with the repo's tests passing" if due is not None and due.rule("R-commit-checks") else ""
     held = HELD if due is not None and no_merge != "merge" and due.rule("R-merge-checks") else ""
     return (
-        f"Commit each piece on the task's branch as you finish it{tests}"
+        f"Commit each piece on the thread's branch as you finish it{tests}"
         + (f"; don't {no_merge}" if no_merge else "")
         + "."
         + held
@@ -380,7 +380,7 @@ def commits_here(due: Due) -> str:
     (no_remote_finish says how it's merged).
     """
     return _own_branch(
-        "the default branch, not from another task's branch: `git switch -c <task> <default branch>`", due
+        "the default branch, not from another thread's branch: `git switch -c <task> <default branch>`", due
     ).rstrip()
 
 

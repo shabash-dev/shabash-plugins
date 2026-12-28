@@ -20,6 +20,7 @@ agent either. Rule.control names what the person turns it on with:
 
   block:<id>    a block added for the repo (blocks.IDS)
   switch:<key>  a switch in Settings or on Workflow (choices.CHOICES)
+  repo:<key>    a yes or no for the repo, on (repochoices.get_choices), such as decisions in its PRs
   pick:merges   a merge is the person's in the repo (blocks.person_merges)
   always        nothing turns it off
 
@@ -59,7 +60,6 @@ LEVEL_WORDS: dict[str, str] = {"P0": "safety", "P1": "how work ships", "P2": "cr
 EVENT: dict[str, str] = {
     "chat_start": "SessionStart",
     "chat_resumed": "SessionStart",  # a chat compacted or resumed: the standing rules go again
-    "compacting": "PreCompact",  # Claude Code about to compact the chat: what its summary keeps
     "prompt": "UserPromptSubmit",  # each message the person types, a bug reported or "done" said among them
     "command_typed": "UserPromptSubmit",  # /test, /pr, /merge, /archive (or Codex's $shabash-* skills)
     "list_made": "PostToolUse",  # the task's to-do list was just written
@@ -156,7 +156,7 @@ class Status(_Frozen):
 # claude,codex) | the rule in a few words. A "-" is none. Data, read once when the module loads.
 TABLE = """
 R-settings-files | P0 | chat_start command | chatlock:REFUSED | chatlock | always | all | A chat Shabash opened never opens Claude Code's settings files
-R-docs-copy | P0 | command | chatlock:COPY_ONLY | chatlock | always | all | A chat Shabash opens to write one file writes only that file
+R-docs-copy | P0 | command | chatlock:COPY_ONLY | chatlock | always | all | A chat Shabash opens to write certain files writes only those files
 R-own-files | P0 | command | before_tool:_choices_change | before_tool | always | all | Shabash's config is the person's
 R-chat-records | P0 | command | before_tool:_choices_change | before_tool | always | all | The person's chat records stay
 R-force-push | P0 | command | historygate:PUSH_REFUSED | historygate | block:no-force-push | all | No force-push: merge
@@ -184,13 +184,13 @@ R-agent-pushes | P1 | command | threadgate:held | threadgate | block:who-does-gi
 R-agent-folder | P1 | command | before_tool:_agent_folder | before_tool | always | all | A helper agent that can change files has a worktree of its own
 R-thread-files | P1 | file_edited command | before_tool:THREAD_FILES_REFUSED | before_tool | always | all | A recorded thread's list, spec and plan are written by Shabash
 R-plan-first | P1 | command | before_tool:_plan_first | before_tool | switch:design_checks | all | A change past 150 changed lines saves its plan before a tracked file changes
-R-plan-approved | P1 | command | before_tool:_plan_first | before_tool | block:plan-approval | all | A task's plan waits for the person's yes before its edits
+R-plan-approved | P1 | command | before_tool:_plan_first | before_tool | block:plan-approval | all | A thread's plan waits for the person's yes before its edits
 R-step-first | P1 | command | before_tool:_step_first | before_tool | switch:design_checks | all | Each commit lands under a started step
 R-merge-order | P1 | command | mergestage:after | mergestage | block:thread-order | all | A follow-up PR merges after the one it builds on
 R-chat-branch-ready | P1 | command | chatmerge_gate:held | chatmerge_gate | block:thread-order | all | A chat's branch merges once its threads are in
 R-merge-person | P0 | command | gates:WAITS | mergestage | block:teammate-approves | all | A PR into main waits for a person only when it needs one
 R-pr-review | P1 | command review | mergegate:review_ask | mergegate | block:review-first | hears | A PR has its review part
-R-name-task | P1 | prompt | work_note:task_note | - | always | all | Work is named as a task with a list
+R-name-task | P1 | prompt | work_note:task_note | - | always | all | Work is named as a thread with a list
 R-ask-thread | P1 | prompt | work_note:ask_note | - | always | all | Ask which thread a message carries on
 R-read-guides | P1 | prompt | prompt_note:repos_part | - | always | all | Read each repo's guides first
 R-git-reminders | P1 | list_made | work_level:branch_rules | - | switch:git_standards | all | How work goes in git here, step by step
@@ -213,13 +213,13 @@ R-checks-release | P1 | tagged | checks_note:_told | - | always | all | Do the r
 R-issue-ask | P2 | pushed | issuenote:ask | - | always | all | A chat's agent suggests its issue
 R-day-chat | P1 | prompt | day_start:moving_on_note | - | always | claude | Start of day answers its questions
 R-early-commit | P1 | pushed | after_tool:early | - | always | all | Commit once the list's steps are done
+R-pr-decisions | P1 | pushed | thread_moments:DECIDED | - | repo:decisions | all | A PR lists its thread's decisions
 R-record-true | P1 | pushed | thread_moments:after_commit | - | always | all | A thread's record says what was built
 R-migration-applied | P1 | file_edited turn_ends | after_tool:migration_moment | - | switch:repo_rules | all | Apply a migration with it
 R-new-shortcuts | P1 | command | qualitygate:held | qualitygate | block:no-shortcuts | all | A commit adds no known shortcut
 R-waits-end | P2 | command | fixcheck:wait_note | - | switch:design_checks | all | A background wait has a limit
 R-wait-own | P2 | command | waitcheck:own_note | - | always | all | A wait watches its own process, never other sessions'
 R-share-load | P2 | command | loadcheck:share_note | - | always | all | Heavy jobs take turns on the Mac's shared lock
-R-compact-keeps | P1 | compacting | compact_note:ALWAYS | - | always | claude | A compaction keeps each thread's files and the person's decisions
 R-lean-chat | P2 | prompt | prompt_note:lookups_part | - | always | all | Broad searches and screenshot checks in a subagent, short tool output
 """
 
@@ -281,16 +281,16 @@ R-bring-in-choice | local | Bring the default branch in by {bring_in}.
 R-merge-checks R-merge-admin | pr | Merge a PR once its checks pass on GitHub, naming the commit they passed on (`--match-head-commit`), never with `--admin`.
 R-merge-routes | pr | Open and merge PRs with `gh pr` only.
 R-merge-person | pr | A teammate approves a PR before it merges into the default branch.
-R-one-branch | local | Each task has its own branch, made before its first commit.
+R-one-branch | local | Each thread has its own branch, made before its first commit.
 R-agent-commits | local | Agents you send commit on branches of their own.
 R-agent-pushes | push | Agents you send don't push or open PRs.
 R-new-shortcuts | - | No new loose any, cast, dropped error or sleep in commits.
-R-right-base | pr | A task's PR goes into its chat's branch, or the default branch if it stands alone.
+R-right-base | pr | A thread's PR goes into its chat's branch, or the default branch if it stands alone.
 R-pr-size R-pr-base-current | push | Keep a PR's changed lines under {size}: plan where bigger work splits.
 R-pr-review | pr | Put `## Review` in a PR before it's marked ready or merged.
-R-merge-order R-chat-branch-ready | pr | A PR merges once its list is done and the tasks before it are in.
-R-plan-approved | - | Save each task's plan with `save_plan` before you change a tracked file and show it to the person; once they say yes, call `approve_plan`.
-R-plan-first R-step-first | - | Call `save_plan` before a task passes {plan} changed lines, and `start_ask` before a step's commit.
+R-merge-order R-chat-branch-ready | pr | A PR merges once its list is done and the threads before it are in.
+R-plan-approved | - | Save each thread's plan with `save_plan` before you change a tracked file and show it to the person; once they say yes, call `approve_plan`.
+R-plan-first R-step-first | - | Call `save_plan` before a thread passes {plan} changed lines, and `start_ask` before a step's commit.
 """
 
 
@@ -313,7 +313,7 @@ CLOUD = frozenset(
     """
 R-who-does-git R-merge-choices R-push-merges R-commit-checks R-main-checks E11 R-force-push R-rebase-pushed
 R-bring-in-choice R-merge-checks R-merge-admin R-merge-routes R-merge-person R-new-shortcuts R-pr-size R-pr-base-current
-R-pr-review R-name-task R-git-reminders R-keep-going R-compact-keeps R-cloud-list
+R-pr-review R-name-task R-git-reminders R-keep-going R-cloud-list
 """.split()
 )
 # each cloud a person can set up in Setup, by its agent (agents.py's cloud names it): Claude's, and the person's own
@@ -372,9 +372,9 @@ STANDARDS = tuple(_standard(i, lv) for lv, ids in _STD.items() for i in ids.spli
 STATUS = (
     Status("S-list", "This work's list, how many steps are done and the next one", "work_note:work_context"),
     Status("S-stage", "Where the row stands: in progress, in review, its PR", "nextmove:say_row_state"),
-    Status("S-task", "This session's task and its id", "work_note:task_note"),
+    Status("S-task", "This session's thread and its id", "work_note:task_note"),
     Status("S-threads", "The repo's open threads, most recently active first", "work_note:ask_note"),
-    Status("S-branch", "This task's branch, when it isn't the one checked out", "chat_branch:task_branch_note"),
+    Status("S-branch", "This thread's branch, when it isn't the one checked out", "chat_branch:task_branch_note"),
 )
 
 
@@ -480,6 +480,8 @@ class Due:
             return any(isinstance(b, list) and key in b for b in (c.get("blocks") for c in self._repos))
         if kind == "switch":
             return flags.person_on(key)
+        if kind == "repo":
+            return any(c.get(key) is True for c in self._repos)
         if control == "pick:merges":
             import blocks  # lazy: start-up
 

@@ -7,7 +7,7 @@ them or at their names, an edit of one, and a shell command that reads one (cat,
 cmdwords knows). Sort with Claude's chat also opens with Claude Code's own --disallowedTools for them. A chat the
 person started themselves is untouched.
 
-A chat that copies a person's docs for Shabash may write only that copy (openedchats.only_file), since Shabash
+A chat that copies a person's docs for Shabash may write only that copy (openedchats.only_files), since Shabash
 never touches a person's files: an edit of any other file is refused, and its shell runs only commands that read
 (SHELL_READS, _only_reads). What a command writes can't all be told from its words (a script, `for`, `git rm`), so
 the ones let through are listed, never the ones refused.
@@ -32,14 +32,14 @@ REFUSED = (
     "tokens. Go on without it; the person can change them in a chat of their own."
 )
 COPY_ONLY = (
-    "Shabash opened this chat to write one file, and it writes only that file (`{}`), never `{}`. Leave every other "
+    "Shabash opened this chat to write only {}, never `{}`. Leave every other "
     "file as it is; the person can change files in a chat of their own."
 )
 SHELL_ONLY_READS = (
-    "Shabash opened this chat to write one file, and its shell only reads: {}, with nothing sent to a file. Write that "
-    "file (`{}`) with your edit tool, and leave every other file as it is."
+    "Shabash opened this chat to write only {1}, and its shell only reads: {0}, with nothing sent to a file. Write "
+    "with your edit tool, and leave every other file as it is."
 )
-# the shell commands a chat that writes one file (docs copied, a write-up) may run: none can write a file or run another command, whatever its
+# the shell commands a chat that writes named files (docs copied, a write-up) may run: none can write a file or run another command, whatever its
 # options (so no find, sed, sort or rg)
 SHELL_READS = ("cat", "cd", "diff", "echo", "grep", "head", "jq", "ls", "nl", "pwd", "stat", "tail", "wc")
 QUIET = re.compile(r"(?:\d|&)?>\s*/dev/null(?![^\s;&|])|2>&1(?![^\s;&|])")  # output thrown away or joined: no file's
@@ -115,28 +115,25 @@ def _only_reads(cmd: str) -> bool:
 
 
 def _not_the_copy(e: Event, tool: str, inp: Mapping[str, object], cwd: str | None) -> rulebook.Said | None:
-    """Return the refusal of a step that does more than write the session's one file, or None.
+    """Return the refusal of a step that does more than write the session's own files, or None.
 
-    It's for a chat Shabash opened to write one file (docs copied, a write-up), and refuses an edit of any other file,
+    It's for a chat Shabash opened to write certain files (docs copied, a write-up), and refuses an edit of any other file,
     or a shell step that does more than read. None for any other chat or step.
     """
-    only = openedchats.only_file(agentio.session_id(e))
+    only = openedchats.only_files(agentio.session_id(e))
     if not only:
         return None
     import stepwrites
 
-    copy = stepwrites.whole(only, cwd)
+    copies = [stepwrites.whole(x, cwd) for x in only]
+    named = " and ".join(f"`{shorten_home_path(x)}`" for x in copies)
     if tool == "Bash":
         if _only_reads(str(inp.get("command") or "")):
             return None
-        return rulebook.get_always_yes("R-docs-copy").refuse(
-            SHELL_ONLY_READS.format(", ".join(SHELL_READS), shorten_home_path(copy))
-        )
+        return rulebook.get_always_yes("R-docs-copy").refuse(SHELL_ONLY_READS.format(", ".join(SHELL_READS), named))
     for p in stepwrites.paths(tool, inp, cwd):
-        if p != copy:
-            return rulebook.get_always_yes("R-docs-copy").refuse(
-                COPY_ONLY.format(shorten_home_path(copy), shorten_home_path(p))
-            )
+        if p not in copies:
+            return rulebook.get_always_yes("R-docs-copy").refuse(COPY_ONLY.format(named, shorten_home_path(p)))
     return None
 
 

@@ -16,10 +16,11 @@ or its words.
   list_tidy_chats()               every Tidy up chat that sent its first message: its session ID, by its copy's ID
   list_unheard_launches()         every Tidy up launch no chat's first message came from: its token and when, by its
                                   copy's ID
-  claim_session(session, prompt)  the session whose prompt carries an unclaimed token becomes one Shabash opened
+  claim_session(session, prompt)  the session whose prompt carries an unclaimed token becomes one Shabash opened,
+                                  and an orchestrator when its launch was one (orchestrators.py)
   adopt_session(session, root)    a chat Shabash reopens with no prompt, known by its session ID already
   is_ours(session)                whether a session is one
-  only_file(session)              the one file a chat that copies a person's docs may write, the copy
+  only_files(session)             the files a chat that copies a person's docs may write, the copies
   find_writers(path)              the sessions opened to write that one file (issue_token's only), by their IDs
   may_save(session, step)         whether a Save, Restore or Back up chat may take its one git step now ("commit" or
                                   "push", the one its mark names): the turn answering the person's reply to its ask
@@ -38,12 +39,15 @@ import os, re, time
 
 TYPE_CHECKING = False  # typing is for the type checker only: the hook before every tool step imports this
 if TYPE_CHECKING:
-    from typing import Dict, Iterator, Optional, Set, Tuple, TypedDict
+    from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple, TypedDict
+
+    from records_chats import Leads
 
     class OpenedChats(TypedDict):
         """The file of sessions Shabash opened, as read, with the tokens it gave out for them.
 
-        It's opened-chats.json: each token issued ({root, at, chore?, tidy?, saves?, writes?, only?}), each session
+        It's opened-chats.json: each token issued ({root, at, chore?, tidy?, saves?, writes?, only?, orchestrator?}), each
+        session
         that claimed one ({id: token}), and where each Save or Restore chat's ask stands ({id: state}, _saves_on).
         It's as _load read it: each value is checked where it's used.
         """
@@ -116,12 +120,12 @@ def _is_chore(token: object) -> bool:
 
 def issue_token(
     root: str,
-    now: Optional[float] = None,
     chore: bool = False,
     saves: Optional[str] = None,
     tidy: Optional[str] = None,
     writes: Optional[str] = None,
-    only: Optional[str] = None,
+    only: Sequence[str] = (),
+    orchestrator: Optional[Leads] = None,
 ) -> Tuple[str, str]:
     """Make a token for a session Shabash is about to open, and the line its prompt ends with.
 
@@ -132,12 +136,13 @@ def issue_token(
     its copy of the files it may change (tidycopies.py). saves: the one git step (STEPS) of a Save, Restore,
     Start saving versions ("commit") or Back up ("push") press for someone who doesn't use git, whose agent asks
     before it takes it (may_save). writes: the path of the one to-do list a Generate steps chat may save through
-    the helper, by its mark (list_of). only: the one file this chat may write (only_file).
+    the helper, by its mark (list_of). only: the files this chat may write (only_files). orchestrator: the company and
+    the sessions this chat directs, a role it's given as it claims the mark (claim_session).
     """
     if saves is not None and saves not in STEPS:
         raise ValueError(f"not a step a save mark allows: {saves!r}")  # a bug in its caller
     with _changing() as d:
-        token = _issue(d, root, now, chore, saves, tidy, writes, only)
+        token = _issue(d, root, chore, saves, tidy, writes, only, orchestrator)
         _save(d)
     return token, LINE.format(token)
 
@@ -145,17 +150,17 @@ def issue_token(
 def _issue(
     d: OpenedChats,
     root: str,
-    now: Optional[float],
     chore: bool = False,
     saves: Optional[str] = None,
     tidy: Optional[str] = None,
     writes: Optional[str] = None,
-    only: Optional[str] = None,
+    only: Sequence[str] = (),
+    orchestrator: Optional[Leads] = None,
 ) -> str:
     """Add a new token to the opened sessions' record and return it, unsaved.
 
     It's issue_token's change to d, which drops the tokens past KEEP_S; the caller saves d under the lock."""
-    t = now if now is not None else time.time()
+    t = time.time()
     claimed = set(map(str, d["sessions"].values()))
     d["tokens"] = {
         k: v
@@ -177,7 +182,8 @@ def _issue(
         **({"tidy": tidy} if tidy else {}),
         **({"saves": saves} if saves else {}),
         **({"writes": writes} if writes else {}),
-        **({"only": only} if only else {}),
+        **({"only": list(only)} if only else {}),
+        **({"orchestrator": orchestrator} if orchestrator else {}),
     }
     return token
 
@@ -185,7 +191,8 @@ def _issue(
 def claim_session(session: object, prompt: object) -> bool:
     """Record a session as one Shabash opened if its prompt carries an unclaimed token, and say if so.
 
-    The token must be one Shabash issued and no session claimed yet.
+    The token must be one Shabash issued and no session claimed yet. One issued for an orchestrator gives the session
+    that role in a record of its own (orchestrators.start_role), which outlives the token.
     """
     sid = _session(session)
     m = TOKEN.search(prompt) if sid and isinstance(prompt, str) else None
@@ -195,6 +202,13 @@ def claim_session(session: object, prompt: object) -> bool:
     with _changing() as d:
         if token not in d["tokens"] or any(v == token for v in d["sessions"].values()):
             return False
+        issued = d["tokens"][token]
+        leads = issued.get("orchestrator") if isinstance(issued, dict) else None
+        if isinstance(leads, dict):
+            import orchestrators  # lazy: start-up, only an orchestrator's first prompt needs it
+
+            role: Leads = {"project": str(leads["project"]), "selected": [str(s) for s in leads["selected"]]}
+            orchestrators.start_role(flags.find_data_home(), sid, role)
         d["sessions"][sid] = token
         _save(d)
     return True
@@ -274,7 +288,7 @@ def _step_of(token: object) -> Optional[str]:
 
 # said in the prompt itself: Cursor takes Shabash's note on naming a task as a chat starts, before the prompt's mark
 # can say it's a chore (session_event.start_note)
-ONE_OFF = "This chat is a one-off: don't name a task or start a thread for it."
+ONE_OFF = "This chat is a one-off: don't name or start a thread for it."
 
 
 def mark_prompt(
@@ -283,18 +297,19 @@ def mark_prompt(
     chore: bool = False,
     saves: Optional[str] = None,
     writes: Optional[str] = None,
-    only: Optional[str] = None,
+    only: Sequence[str] = (),
+    orchestrator: Optional[Leads] = None,
 ) -> str:
     """Return a prompt ending with the mark that says Shabash sent it.
 
     It's the prompt as Shabash opens a chat with it. One that carries a mark already (Tidy up's does) is unchanged. A
     chore's says before the mark that it's a one-off (ONE_OFF).
 
-    chore, saves, writes and only: as issue_token's.
+    chore, saves, writes, only and orchestrator: as issue_token's.
     """
     if TOKEN.search(prompt):
         return prompt
-    _, line = issue_token(root, chore=chore, saves=saves, writes=writes, only=only)
+    _, line = issue_token(root, chore=chore, saves=saves, writes=writes, only=only, orchestrator=orchestrator)
     return prompt.rstrip("\n") + "\n\n" + (ONE_OFF + "\n\n" if chore else "") + line
 
 
@@ -406,7 +421,7 @@ def adopt_session(session: str, root: str) -> None:
     with _changing() as d:
         if _is_chore(d["tokens"].get(str(d["sessions"].get(session)))):
             return
-        d["sessions"][session] = _issue(d, root, None)
+        d["sessions"][session] = _issue(d, root)
         _save(d)
 
 
@@ -415,18 +430,22 @@ def is_ours(session: object) -> bool:
     return bool(sid) and sid in _load()["sessions"]
 
 
-def only_file(session: object) -> Optional[str]:
-    """Return the one file a session may write, or None when it isn't held to one.
+def only_files(session: object) -> List[str]:
+    """List the files a session may write, or none when it isn't held to any.
 
     It's issue_token's only, for a chat that copies a person's docs.
     """
     sid = _session(session)
     if not sid:
-        return None
+        return []
     d = _load()
-    v = d["tokens"].get(str(d["sessions"].get(sid)))
-    only = v.get("only") if isinstance(v, dict) else None
-    return only if isinstance(only, str) and only else None
+    return _held_to(d["tokens"].get(str(d["sessions"].get(sid))))
+
+
+def _held_to(token: object) -> List[str]:
+    """List the files a token's only names, one path alone where an older build saved it."""
+    only = token.get("only") if isinstance(token, dict) else None
+    return [x for x in ([only] if isinstance(only, str) else only if isinstance(only, list) else []) if x]
 
 
 def find_writers(path: str) -> Set[str]:
@@ -435,7 +454,7 @@ def find_writers(path: str) -> Set[str]:
     These claimed a launch whose only file (issue_token's only) is path; empty until the chat Shabash opened for it sent
     its first message."""
     d = _load()
-    mine = {k for k, v in d["tokens"].items() if isinstance(v, dict) and v.get("only") == path}
+    mine = {k for k, v in d["tokens"].items() if _held_to(v) == [path]}
     return {str(s) for s, k in d["sessions"].items() if k in mine}
 
 

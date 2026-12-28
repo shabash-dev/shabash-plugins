@@ -48,7 +48,7 @@ import base
 # the hook's parts, one concern each: this file is its main() and the events it answers alone. A module is compiled
 # once and kept between runs; the file a hook starts as is compiled on every run
 import after_tool, chat_branch, chat_place, cleanup_ask, day_start, event_log, give_message, mark_box, prompt_note
-import said_record, sessionmessage, standing_rules, step_folder, turns  # compact_note, parks and stop_sends load for the events that use them: most are tool steps
+import said_record, sessionmessage, standing_rules, step_folder, turns  # parks and stop_sends load for the events that use them: most are tool steps
 
 os.umask(0o077)  # what this hook writes in ~/.shabash (transcript copies, prompt heads) is yours alone
 
@@ -154,25 +154,15 @@ def _went_on(e: Event, home: str, sid: str) -> None:
 
 # the events answered on their own, before any session is recorded: a chat starting (Cursor's is told its notes;
 # Claude's and Codex's, compacted, their note again), an agent the chat sent starting or finishing (agentwork: its work
-# goes onto its thread's branch at the chat's Stop), and Claude Code about to compact the chat (compact_note: what its
-# summary keeps)
+# goes onto its thread's branch at the chat's Stop), and a compaction about to start, which nothing is said or kept of: an
+# older install's hook still runs it in a session open since before the update
 ANSWERED_ALONE: dict[str, Callable[[Event], None]] = {
-    kinds.SESSION_START: lambda e: given_again(e) if agentio.profile(e).note_each_prompt else start_note(e),
+    kinds.SESSION_START: lambda e: started(e),
     "SubagentStart": lambda e: agent_started(e),
     kinds.SUBAGENT_STOP: lambda e: agent_stopped(e),
     kinds.TOOL_FAILED: lambda e: step_failed(e),
-    kinds.PRE_COMPACT: lambda e: _compacting(e),
+    kinds.PRE_COMPACT: lambda _e: None,
 }
-
-
-def _compacting(e: Event) -> None:
-    """Answer Claude Code about to compact the session with what its summary keeps.
-
-    The words are compact_note's.
-    """
-    import compact_note
-
-    compact_note.answer(e)
 
 
 def step_failed(e: Event) -> None:
@@ -610,6 +600,21 @@ def _run_step(home: str, sid: str | None) -> None:
         os.close(fd)
 
 
+def started(e: Event) -> None:
+    """Note the window a session started in, then give it what an agent like its own needs at a start."""
+    window: tuple[str | None, int | None] = (None, None)
+    if agentio.session_id(e) and not e.get("agent_id"):
+        import datetime
+
+        with agentio.traced("session_event start window"):  # its notes still go
+            now = datetime.datetime.now().isoformat(timespec="seconds")
+            window = event_log.log_window(flags.find_data_home(), e.get("session_id"), kinds.SESSION_START, now)
+    if agentio.profile(e).note_each_prompt:
+        given_again(e)
+    else:
+        start_note(e, window)
+
+
 def given_again(e: Event) -> None:
     """Give a session that started, resumed, cleared or compacted what it needs again.
 
@@ -656,7 +661,7 @@ def _prune_chat_records(home: str) -> None:
     keeps it. Keep going's run records go by the same window: a run's count and scope (sends/: sends_path,
     scope_path) and its turn's marks (going/: event_log.going_path, moved_path, turns.sent_turn_path), each rewritten
     at every send, so a chat inside the window keeps them as they are."""
-    import chat_tools, hook_steps, status_note
+    import branch_news, chat_tools, hook_steps, status_note
 
     for kind in (
         standing_rules.GIVEN,
@@ -667,6 +672,7 @@ def _prune_chat_records(home: str) -> None:
         chat_tools.KIND,
         status_note.GOAL,
         "sends",  # stop_sends.sends_path, scope_path
+        branch_news.TOLD,
         "going",  # event_log.going_path, stop_sends.moved_path, turns.sent_turn_path
     ):
         standing_rules.prune(os.path.join(home, kind), levers.CHAT_RECORDS_KEPT_DAYS)
@@ -704,11 +710,12 @@ def _say_notes(e: Event, home: str, sid: str, ctx: str) -> None:
         standing_rules.note_given(e, home, sid, given)
 
 
-def start_note(e: Event) -> None:
+def start_note(e: Event, window: tuple[str | None, int | None]) -> None:
     """Log that a Cursor session is starting, and tell its agent how to name its task.
 
     It's logged so Shabash knows the chat and its folder before its first prompt. It's told here because
     Cursor takes notes here and after a tool step, not with each prompt (keep_command).
+    window: the terminal and process it started in, each None when not found.
     """
     import datetime
 
@@ -720,16 +727,15 @@ def start_note(e: Event) -> None:
             if ctx:
                 print(json.dumps(agentio.context(e, ctx)))
                 standing_rules.gave(home, sid, ctx)
-    event_log.log(
-        home,
-        {
-            "sid": e.get("session_id"),
-            "event": kinds.SESSION_START,
-            "agent": e.get("agent"),
-            "cwd": e.get("cwd"),
-            "at": datetime.datetime.now().isoformat(timespec="seconds"),
-        },
-    )
+    rec: dict[str, object] = {
+        "sid": e.get("session_id"),
+        "event": kinds.SESSION_START,
+        "agent": e.get("agent"),
+        "cwd": e.get("cwd"),
+        "at": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+    event_log.note_window(rec, *window)
+    event_log.log(home, rec)
 
 
 def program_main() -> None:

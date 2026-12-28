@@ -110,21 +110,17 @@ def data_home(compiled: bool = COMPILED) -> str:
 
 
 # where in the data folder standards.write_guide writes the pages Claude reads
-GUIDE_PAGES = (
-    "checklists",
-    "_guide",
-    "standards",
-)
+GUIDE_PAGES = ("checklists", "_guide", "standards")
 
 
-def tests_way(compiled: bool = COMPILED) -> str:
+def tests_way() -> str:
     """Return the words that tell the agent how to run tests, pointing at the guide's testing page.
 
     Shabash says it this way wherever it does: the way that page says (tests.md, or a team's or the person's own
     page of that name in its place: standards.read_guide_pages), never a test command of Shabash's. Everyone's
     tests differ, so Shabash names where theirs are written, not how to run them.
     """
-    return f"the way `{shorten_home_path(os.path.join(data_home(compiled), *GUIDE_PAGES, 'tests.md'))}` says"
+    return f"the way `{shorten_home_path(os.path.join(data_home(), *GUIDE_PAGES, 'tests.md'))}` says"
 
 
 def in_suite() -> bool:
@@ -159,10 +155,8 @@ def append_error(folder: str, where: str, log: ErrorLog = ENGINE_LOG, words: boo
     """Append the exception being handled to a log in a folder, as one entry.
 
     The log is errors.log, else the hooks' hook-errors.log (failures.log_error, server.py, reads, agentio.trace). A
-    failure that raised nothing (a hook's step GitHub didn't answer in time) is written with Python's
-    "NoneType: None" for its traceback. words False: the error's own words (a path, a command) are left out, and
-    only its type and Shabash's lines stay. Raises OSError when it can't be written: the caller says what that
-    means.
+    failure that raised nothing (a hook's step GitHub didn't answer in time) has "NoneType: None" for its traceback.
+    words False: the error's own words (a path, a command) are left out. Raises OSError when it can't be written.
     """
     import traceback  # lazy: start-up
 
@@ -177,16 +171,27 @@ def append_error(folder: str, where: str, log: ErrorLog = ENGINE_LOG, words: boo
 def append_entry(folder: str, where: str, said: str, log: ErrorLog) -> None:
     """Append one entry to a log in a folder, and roll the log over when it's too big.
 
-    The entry is headed by the time and where it happened, then said, which ends in a line break. The log becomes
-    its old file once it's past its cap. This is the one writer of both logs, so every entry has one format: an
-    exception (append_error), or a program a hook left running that failed (detached.run_program). Raises OSError
-    when it can't be written: the caller says what that means.
+    The entry is the time and where it happened, then said, which ends in a line break. Raises OSError when it can't
+    be written. Only their owner can read the log and its old file: one others could read is closed here. Of the
+    processes that find it too big at once, one renames it: a second rename would put the new log over the old. The
+    others go on, and a log still too big is rolled at its next entry.
     """
-    p = os.path.join(folder, log.name)
-    with open(p, "a") as fh:
+    p, old = os.path.join(folder, log.name), os.path.join(folder, log.old)
+    with open(os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as fh:
+        os.fchmod(fh.fileno(), 0o600)
         fh.write(f"--- {format_local_time()} {where}\n{said}")
-    if os.path.getsize(p) > log.cap:
-        os.replace(p, os.path.join(folder, log.old))
+        fh.flush()
+        size = os.fstat(fh.fileno()).st_size
+    if size > log.cap:
+        at = os.open(folder, os.O_RDONLY)
+        try:
+            # tried once, never waited for (a stopped holder would hang a hook): its holder is rolling a log already
+            if lock_within(at, 0) and os.path.exists(p) and os.path.getsize(p) > log.cap:
+                os.replace(p, old)
+        finally:
+            os.close(at)
+    elif os.path.exists(old):
+        os.chmod(old, 0o600)
 
 
 # Where macOS keeps temp folders ($TMPDIR is under /private/var/folders; /tmp is /private/tmp), never from env
@@ -241,14 +246,6 @@ def message_words(d: dict[str, object]) -> str:
         parts = [b["text"] if isinstance(b, dict) and isinstance(b.get("text"), str) else b for b in body]
         body = "\n".join(p for p in parts if isinstance(p, str))
     return body if isinstance(body, str) else ""
-
-
-def grok_reply(d: dict[str, object]) -> bool:
-    """Whether a line of a Grok Build session is the agent's reply.
-
-    It is when its type (or role) is assistant or agent_message, or its role is assistant.
-    """
-    return (d.get("type") or d.get("role")) in ("assistant", "agent_message") or d.get("role") == "assistant"
 
 
 def ensure_list(v: object) -> list[object]:
@@ -338,7 +335,6 @@ def json_object(line: str | bytes) -> dict[str, object] | None:
     That's a line cut off mid-write (its writer is still at it) or JSON of another shape (a list, a string, null).
     Its reader skips it and reads on.
     """
-
     try:
         d = json.loads(line)
     except ValueError:
@@ -353,22 +349,8 @@ def file_text(v: object, sort_keys: bool = False) -> str:
     every "<" and "&" escaped, so the fence around it changes none of it (fences.neutralize_text) and it reads
     back as the same value.
     """
-
     t = json.dumps(v, indent=2, sort_keys=sort_keys, ensure_ascii=True)
     return t.replace("<", "\\u003c").replace("&", "\\u0026") + "\n"
-
-
-def is_compaction(d: dict[str, object]) -> bool:
-    """Whether a Claude Code transcript's record marks a compaction: what follows it starts a new prompt."""
-    return d.get("type") == "system" and d.get("subtype") == "compact_boundary"
-
-
-def own_turn(d: Mapping[str, object]) -> bool:
-    """Whether a line of a Claude Code transcript is one of the session's own turns.
-
-    That's a user or assistant line, never a subagent's (isSidechain), which ran somewhere else.
-    """
-    return d.get("type") in ("user", "assistant") and not d.get("isSidechain")
 
 
 def json_file(opened: Callable[[], IO[str]]) -> object:
@@ -377,7 +359,6 @@ def json_file(opened: Callable[[], IO[str]]) -> object:
     opened() opens the file. None is for no file, one that can't be opened, or one that doesn't parse (cut off
     mid-write, or not JSON). A file that holds JSON null reads the same.
     """
-
     try:
         with opened() as fh:
             value: object = json.load(fh)
@@ -410,13 +391,13 @@ def json_records(lines: Iterable[str], has: str | None = None) -> Iterator[dict[
             yield d
 
 
-TRIM_AT, TRIM_TO = (
-    900_000,
-    300_000,
-)  # a log cut back as it's written: past the first many bytes, to about its last second
+# a log cut back as it's written: past the first many bytes, to about its last second
+TRIM_AT, TRIM_TO = 900_000, 300_000
 
 # The line a cut adds at the old log's end in its swap (trim_log); readers skip it, and a stopped cut's goes at the next
 CUT_MARK = b"#cut\n"
+# the error numbers this process has said a failed cut with since the last that worked, by its name (trim_log's said)
+_FAILED_CUTS: dict[str, set[int | None]] = {}
 
 
 def append_lines(
@@ -428,7 +409,6 @@ def append_lines(
     to about its last TRIM_TO, and older(the lines a cut drops, those it keeps) gives the dropped lines to keep
     all the same.
     """
-
     append_log_bytes(path, b"".join(json.dumps(dict(r)).encode() + b"\n" for r in recs))
     if older:
 
@@ -506,30 +486,42 @@ def log_lines(raw: bytes) -> Iterator[bytes]:
 
 
 def trim_log(
-    path: str, rewrite: Callable[[bytes], bytes], over: int = 0, said: str | None = None, appends: bool = False
-) -> bool:
-    """Replace a log that's grown too big with a rewritten one, and say whether it was replaced.
+    path: str,
+    rewrite: Callable[[bytes], bytes],
+    over: int = 0,
+    said: str | None = None,
+    appends: bool = False,
+    wait: bool = False,
+) -> bool | None:
+    """Replace a log that's grown too big with a rewritten one, and say whether it was or can be now.
 
-    rewrite gets the log's lines and gives the new ones, once the log at path is past over bytes; one cut at a time
-    (another's leaves it to a later call). It's made from the log as the cut starts, in a file no writer looks at
-    (.cut), so lines written meanwhile never stop it (logrotate's create, SQLite's WAL checkpoint). In the short
-    swap it takes the name writers look at (.tmp), the mark (CUT_MARK) goes at the log's end, the lines since go in
+    True: it was. False: look again now: a writer stopped it in the swap (_held), one cut a write, or the log was
+    removed as it was cut. None: nothing to cut, or not now (another's cut has the log or just replaced it, an older
+    build's writer has it, or an error).
+    rewrite gives the new lines for the log's, once it's past over bytes. It's made in a file no writer looks at
+    (.cut), so lines written meanwhile never stop it (logrotate's create, SQLite's WAL checkpoint). In the short swap
+    it takes writers' name (.tmp), the mark (CUT_MARK) goes at the log's end unless there, the lines since go in
     (after it when appends: rewrite(a) + b means rewrite(a + b); else it's made from all) and it's renamed over the
-    log: a line after the mark takes it away (_held: put off, line kept) or finds the log replaced and is written
-    there again. said: a put-off cut goes to errors.log under it, untraced: others using the log is the design.
+    log: a line after the mark takes it away (_held: line kept) or goes in the new one.
+    wait: another's cut is waited for with no limit, until it ends or its process does: only for a thread with nothing
+    else to do. This one is then made under that lock, so cuts waiting go in turn and never put each other off.
+    said: names it in errors.log, put off, or failed (each error once until a cut works).
     """
     import fcntl  # lazy: start-up
 
     try:
-        if os.path.getsize(path) <= over:
-            return False
+        found = os.stat(path)
+        if found.st_size <= over:
+            return None
     except FileNotFoundError:  # not a shortcut: the log isn't there any more (nothing of Shabash's removes one: the
-        return False  # person, or another program, did), so there's nothing to cut
+        return None  # person, or another program, did), so there's nothing to cut
     try:
         with open(path + ".lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
             fd = os.open(path, os.O_RDWR | os.O_APPEND)
             try:
+                if not os.path.samestat(os.fstat(fd), found):
+                    return None  # another's cut replaced it before this one's turn: it's small again
                 raw = os.pread(fd, os.fstat(fd).st_size, 0)
                 read = raw.rfind(b"\n") + 1  # its whole lines; one still being written is copied at the swap
                 with os.fdopen(os.open(path + ".cut", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
@@ -540,7 +532,8 @@ def trim_log(
                     if not os.path.samestat(os.fstat(fd), os.stat(path)):
                         raise InterruptedError(f"{path} was replaced as it was cut")  # by such a build's compaction
                     os.rename(path + ".cut", path + ".tmp")  # before the mark, so a line after the mark finds it
-                    end = write_end(fd, path, CUT_MARK)
+                    marked = raw.endswith(b"\n" + CUT_MARK) and os.fstat(fd).st_size == read  # by a stopped cut
+                    end = read if marked else write_end(fd, path, CUT_MARK)
                     since = b"".join(log_lines(os.pread(fd, end - read, read)))  # the lines written since
                     if since and not appends:  # a rewrite reading its lines in order (fixcheck's hashes) sees all
                         out.truncate(out.seek(0))
@@ -549,19 +542,23 @@ def trim_log(
                     out.flush()  # then fsync: its bytes on disk before its name is the log's
                     os.fsync(out.fileno())
                 os.replace(path + ".tmp", path)
+                _FAILED_CUTS.pop(said or "", None)
                 return True
             finally:
                 os.close(fd)  # and its flock, once the new file is the log
                 remove_if_there(path + ".cut")  # a cut stopped before its swap; under the lock, so it's this one's
-    except (BlockingIOError, InterruptedError, FileNotFoundError):  # another's cut, or a line in the swap (_held):
+    except (BlockingIOError, InterruptedError, FileNotFoundError) as e:  # another's cut, or a line in the swap (_held)
+        stopped = isinstance(e, FileNotFoundError)  # its file taken away, or the log is gone: none to cut next time
         said = said and f"{said}: another process was using the log, so a later pass does it"  # untraced, below
-    except OSError:  # not a shortcut: the log is whole as it is, and a full disk, say, is said with its traceback
-        if said:
+    except OSError as e:  # not a shortcut: the log is whole as it is, and a full disk, say, is said with its traceback
+        told = _FAILED_CUTS.setdefault(said or "", set())
+        if said and e.errno not in told:
+            told.add(e.errno)
             log_failure(said)
-        return False
+        return None
     if said:
         log_failure(said)
-    return False
+    return False if stopped else None
 
 
 # the files (device, inode) a wait past its limit is still parked on in this process, each with its end's event
@@ -572,14 +569,13 @@ def lock_within(fd: int, seconds: float) -> bool:
     """Take an exclusive lock on an open file, waiting no longer than a limit, and say whether it's held.
 
     It's waited for until seconds have gone (0: tried once), never longer. On False the caller must close fd and
-    never lock it again (a wait past its limit may still take and let go the lock of that open file). The read
-    record's (reads.py), and the checklist index's (listindex.py). A held lock is waited for by a blocking flock,
-    woken as its holder lets go, on a thread of its own beside the limit (a flock can't be given one). Past the
-    limit that thread is parked: it takes the lock when it comes and lets it go at once, on its own copy of fd,
-    which it closes, so nothing it holds outlives the other's hold. While one is parked on a file, a call for that
-    file's lock that can't have it at once waits, within its own limit, for the parked thread to end, and then
-    waits as any other: the parked one holds the lock for a moment as the holder lets go, and a call that met it
-    then and gave up said a free lock stayed held. The parked threads stay one a file.
+    never lock it again (a wait past its limit may still take and let go the lock of that open file). A held lock is
+    waited for by a blocking flock, woken as its holder lets go, on a thread of its own beside the limit (a flock
+    can't be given one). Past the limit that thread is parked: it takes the lock when it comes and lets it go at
+    once, on its own copy of fd, which it closes, so nothing it holds outlives the other's hold. While one is parked
+    on a file, a call for that file's lock that can't have it at once waits, within its own limit, for the parked
+    thread to end, and then waits as any other: the parked one holds the lock for a moment as the holder lets go, and
+    a call that met it then and gave up said a free lock stayed held. The parked threads stay one a file.
     """
     import fcntl  # lazy: start-up, a process that writes no record never needs them
 
@@ -675,7 +671,7 @@ def remove_if_there(path: str, failure: str | None = None) -> None:
 
 
 def forget_file(path: str) -> None:
-    """Delete a file a button forgets, such as a tracker's issues or crashes waiting to be sent.
+    """Delete a file a button forgets, such as a tracker's issues.
 
     Nothing there is nothing to delete. Any other failure raises in words for the person, so the button never says
     it's done while the file stays on the Mac."""

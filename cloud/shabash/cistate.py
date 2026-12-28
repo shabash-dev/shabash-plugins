@@ -60,9 +60,14 @@ def ci_state(rollup: Iterable[GhCheck] | None) -> str:
     every check passed, was skipped or ended neutral (GitHub counts a neutral result as passing for a required
     check): a state we don't know, a check that finished with no result included, is never read as passing.
     """
-    states = [
-        (c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in keep_latest_runs(rollup)
-    ]
+    return state_of_runs(keep_latest_runs(rollup))
+
+
+def state_of_runs(runs: Iterable[GhCheck]) -> str:
+    """Sum up the latest run of each check in one word.
+
+    The words are ci_state's, for a caller that already has keep_latest_runs' answer."""
+    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in runs]
     if not states:
         return "none"
     if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):

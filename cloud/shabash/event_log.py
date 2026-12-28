@@ -337,6 +337,30 @@ def record(e: Event, kind: str) -> dict[str, object]:
     return rec
 
 
+def log_window(home: str, sid: object, kind: str, at: str) -> tuple[str | None, int | None]:
+    """Note that a session started, resumed or ended, and return the terminal and process it did so in.
+
+    One line in ~/.shabash/windows.jsonl (openwindows.read_unclosed_sessions reads it): a session resumed in a new
+    window has no prompt there yet, and an end can leave the session open in another. sid: its ID as its agent gives it, which
+    the event log keeps too. kind: the event's name.
+    """
+    rec: dict[str, object] = {"sid": sid, "event": kind, "at": at}
+    tty, pid = process()
+    note_window(rec, tty, pid)
+    base.append_lines(os.path.join(home, "windows.jsonl"), [rec], _in_running_windows)
+    return tty, pid
+
+
+def _in_running_windows(dropped: bytes, _kept: bytes) -> bytes:
+    """Keep, of the starts and ends a cut drops, each one whose process still runs."""
+
+    def runs(line: bytes) -> bool:
+        pid = (_parsed(line) or {}).get("pid")
+        return isinstance(pid, int) and pid > 0 and alive(pid)
+
+    return b"".join(line + b"\n" for line in dropped.splitlines() if runs(line))
+
+
 def going_path(home: str, sid: str) -> str:
     """Return the path of the mark kept from a keep-going send until the tool call that answers it.
 
@@ -389,7 +413,7 @@ def still_running(head: bytes, tail: bytes) -> bytes:
 
     A few lines per open chat, so the log stays bounded; a chat whose process ended goes with the cut, as before.
     """
-    kept = {rec.get("sid") for rec in map(_parsed, tail.splitlines()) if rec}
+    kept = {rec["sid"] for rec in map(_parsed, tail.splitlines()) if rec and isinstance(rec.get("sid"), str)}
     stretch: dict[str, list[bytes]] = {}
     pids: dict[str, int] = {}
     for line in head.splitlines():

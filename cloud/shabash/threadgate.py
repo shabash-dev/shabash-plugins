@@ -225,8 +225,8 @@ def _commit(home: str, d: str | None, chat: str, agent: bool = False) -> tuple[S
         yes.refuse(
             f"`{branch}` is the branch of another thread ({_said(names, linked)}), and this chat is on "
             f"{_said(names, chat)}, so this commit would file that thread's work under the wrong one. For "
-            f"{_said(names, chat)}, {go}. If this work is for {_said(names, linked)}, name that task again (its name "
-            f"and a line `id: {linked}` as the chat's task file) and commit."
+            f"{_said(names, chat)}, {go}. If this work is for {_said(names, linked)}, name that thread again (its name "
+            f"and a line `id: {linked}` as the chat's thread file) and commit."
         ),
         agentio.for_caller(chat_lines.OTHER_BRANCH_USE).format(mine=mine[0])
         if len(mine) == 1
@@ -355,14 +355,14 @@ def _pr(home: str, run: str, m: re.Match[str], cwd: str) -> tuple[Said, str] | N
         if not default:  # nothing says which
             return (
                 yes.refuse(
-                    "This task's scope routes it to the default branch, but Shabash can't tell which branch that is. "
+                    "This thread's scope routes it to the default branch, but Shabash can't tell which branch that is. "
                     "Check the repo's GitHub setup before opening the PR."
                 ),
                 chat_lines.NO_DEFAULT_PR,
             )
         return (
             yes.refuse(
-                f"This task is independent and its recorded scope routes it to the default branch `{default}`. Open its "
+                f"This thread is independent and its recorded scope routes it to the default branch `{default}`. Open its "
                 f"PR there with `--base {default}`."
             ),
             agentio.for_caller(chat_lines.INTO_DEFAULT).format(base=base or "an unknown base", default=default),

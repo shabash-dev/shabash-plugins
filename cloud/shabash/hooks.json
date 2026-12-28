@@ -111,17 +111,6 @@
           }
         ]
       }
-    ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_event.py\"",
-            "timeout": 5
-          }
-        ]
-      }
     ]
   }
 }

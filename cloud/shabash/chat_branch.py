@@ -150,7 +150,7 @@ class NewBranch:
         reason = (
             f"The person chose each thread's PR into the default branch, with no feature branch for the chat, so {goes} "
             if self.into_main
-            else f"This task is independent of the chat's other work, so {goes} "
+            else f"This thread is independent of the chat's other work, so {goes} "
             if self.direct
             else f"This chat's branch has merged, so {goes} "
         )
@@ -473,7 +473,7 @@ def task_branch_note(
     b = task_branch(p, c, root, branch)
     if not b:
         return ""
-    say = f" This task's work is on branch `{b}`, not the one checked out here"
+    say = f" This thread's work is on branch `{b}`, not the one checked out here"
     if lv is None:
         return say + "."
     if lv == "hand":
@@ -487,12 +487,12 @@ def task_branch_note(
     if co.get("dirty"):
         return (
             say
-            + f": switch to it (`git switch {b}`) before changing files, and if this checkout's uncommitted changes aren't this task's, ask the person first."
+            + f": switch to it (`git switch {b}`) before changing files, and if this checkout's uncommitted changes aren't this thread's, ask the person first."
         )
     if taskbranch.has_unseen_changes(co):
         return (
             say
-            + f": run `git status` here first, and if it shows uncommitted changes that aren't this task's, ask the person before you switch to it (`git switch {b}`)."
+            + f": run `git status` here first, and if it shows uncommitted changes that aren't this thread's, ask the person before you switch to it (`git switch {b}`)."
         )
     return say + f": switch to it (`git switch {b}`) before changing files."
 
@@ -550,7 +550,7 @@ def finished_note(
 
     name = taskbox.clean_line(task or "", 80)
     new = (
-        "Anything new asked here, a fix to it included, is a new task: name it as the task note says. "
+        "Anything new asked here, a fix to it included, is a new thread: name it as the thread note says. "
         f"{follow_ask(tid, tool)} Don't mention this note."
     )
     here = chat_place.ChatPlace(p, root, branch, True)  # said from the default branch

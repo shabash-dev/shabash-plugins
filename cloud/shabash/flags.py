@@ -27,6 +27,8 @@ TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's
 if TYPE_CHECKING:
     from typing import IO, Callable, Generator, Iterable
 
+    Resolve = Callable[[str], str]  # where a path really is: os.path.realpath, or a caller's that asks once per path
+
 
 POLICY = ["/Library/Application Support/Shabash/policy.json"]  # then ~/.shabash/policy.json, as policy.py reads it
 
@@ -56,15 +58,13 @@ def _json_kept(
     path: str,
     stat: Callable[[], os.stat_result],
     opener: Callable[[], IO[str]],
-    parse: Callable[[IO[str]], object] = json.load,
 ) -> object:
     """Return a file's JSON as it is now, parsed again only when the file changed.
 
     Changed is its time, size, inode or permissions: a rebuild of All work asks for the switches thousands of times.
 
     Stat and opener: the file's stat() and open(), through own or the reads.at it's looked at by. OSError when it
-    can't be read and ValueError when it isn't JSON, as json.load raises them. parse: what the file says, json.load
-    unless the file isn't JSON.
+    can't be read and ValueError when it isn't JSON, as json.load raises them.
     """
     s = stat()
     version = (s.st_mtime_ns, s.st_size, s.st_ino, s.st_mode)
@@ -75,7 +75,7 @@ def _json_kept(
         return hit[1]
     try:
         with opener() as fh:
-            got: object = parse(fh)
+            got: object = json.load(fh)
     except ValueError as e:
         _KEPT[path] = (version, e)  # the same file again is the same broken file
         raise
@@ -220,17 +220,17 @@ OPT_IN = {
 HIDDEN_SWITCHES = frozenset({"git_standards"})
 
 
-def is_folder_ticked(path: str | None, why: str) -> bool:
+def is_folder_ticked(path: str | None, why: str, real: Resolve | None = None) -> bool:
     """Whether the person selected this folder, or one it's in, in Setup.
 
     It's in shabash.config.json → folders.allowed, as access.py keeps it.
 
     A hook reads nothing inside a repo that isn't: no git, no rules, no settings files. why: what the caller opens it
-    for (a reason code in reads.REASONS), recorded with the folder when it's ticked.
+    for (a reason code in reads.REASONS), recorded with the folder when it's ticked. real is in_folders'.
     """
     if not path:
         return False
-    if not in_folders(path, allowed_folders()):
+    if not in_folders(path, allowed_folders(), real):
         return False
     reads.record_gate(path, why)  # a ticked folder, asked about: counted in times, never as files read
     return True
@@ -247,20 +247,19 @@ def allowed_folders() -> list[object]:
     return allowed if isinstance(allowed, list) else []
 
 
-def in_folders(path: str, allowed: object) -> bool:
+def in_folders(path: str, allowed: object, real: Resolve | None = None) -> bool:
     """Whether a path is one of the selected folders, or inside one.
 
-    allowed is a ticked list as the settings file keeps it (folders.allowed).
+    allowed is a ticked list as the settings file keeps it (folders.allowed). The path and the folder it's found in are
+    both asked of the disk now, since a link can move at any time. real, from a caller asking about many paths, keeps
+    where each folder was: it only says which folders to try first, so it never changes the answer.
     """
     if not isinstance(allowed, list):
         return False
-    real = os.path.realpath(path)
-    for a in allowed:
-        if not isinstance(a, str) or not a:
-            continue
-        if is_within(real, os.path.realpath(os.path.expanduser(a))):
-            return True
-    return False
+    at, tops = os.path.realpath(path), [os.path.expanduser(a) for a in allowed if isinstance(a, str) and a]
+    if real and any(is_within(at, real(top)) and is_within(at, os.path.realpath(top)) for top in tops):
+        return True
+    return any(is_within(at, os.path.realpath(top)) for top in tops)
 
 
 def is_within(path: str, top: str) -> bool:
@@ -274,6 +273,8 @@ def is_within(path: str, top: str) -> bool:
     """
     if base.is_under(path, top):
         return True
+    if path.isascii() and top.isascii() and not base.is_under(path.lower(), top.lower()):
+        return False  # plain letters differ by case alone, so this says it of nearly every path without the lines below
     head = os.sep.join(path.split(os.sep)[: len(top.split(os.sep))])
     try:
         return _one_spelling(head) == _one_spelling(top) and os.path.samefile(head, top)

@@ -1,7 +1,8 @@
 """Record what Shabash reads on this Mac and which programs it runs, each with why.
 
 It covers what Shabash looks at and reads outside its own data folder. It's the one record the app's privacy report
-and its "Reading ..." line are made from, so the app always says what it's reading while it reads.
+and its "Reading ..." line are made from. The line shows while the first board is
+read; every read, those included, is listed in Settings → Activity.
 
   record_look(path, why)       a check by name that something is there (is_path_there, is_folder): nothing inside it
                                is read
@@ -38,7 +39,7 @@ receipt (plugin/scripts) carry a byte copy of this file (mac/build.sh), and flag
 
 from __future__ import annotations
 
-import atexit, builtins, json, os, re, threading, time
+import atexit, builtins, json, os, re, sys, threading, time
 import base, levers, readcover
 from base import format_local_time as _stamp
 from reasons import KINDS, REASONS
@@ -63,6 +64,7 @@ FILE = "reads.jsonl"
 
 
 _LOCK = threading.Lock()  # the batch, shared by the engine's threads
+_SAYING = threading.Lock()  # stdout, for one said line at a time: its own, so a slow pipe never holds up the batch
 # (kind, path, why, program) -> [first, last, count] since the last write
 _BATCH: dict[_BatchKey, list[float]] = {}
 _FILES: dict[_BatchKey, set[str]] = {}  # a folder's key -> the files read in it, by name
@@ -85,7 +87,7 @@ _PLACED: dict[tuple[ReadKind, str, str, str | None], list[float]] = {}
 # files after their folder's listing was written, and that line already says them. Bounded as _SAID is.
 _SAID_AT: dict[str, set[tuple[str, str | None]]] = {"list": set(), "look": set()}
 _SAID_ABOVE: dict[str, set[tuple[str, str | None]]] = {"list": set(), "look": set()}
-_SAID_MAX = 20_000  # paths kept, as checklist's _READ: past it a read is said again, and the app's line is the same
+_SAID_MAX = 20_000  # paths kept, emptied whole past it: a read is then said again, and the app's line is the same
 
 
 # the playbooks Shabash ships beside its code: its own, read to show them. Only that folder: a checkout of Shabash is
@@ -154,12 +156,25 @@ def _note(
                         _SAID.add((key, x))
                         said.append(said_line(program, os.path.abspath(x) if x else "", why))
         for line in said:
-            print(line, flush=True)
+            _say(line)
         _tell(why)
         if due:
             write_batch()
     except Exception:
         _failed()  # the read goes on unrecorded, said once in errors.log
+
+
+def _say(line: str) -> None:
+    """Write one said line to stdout, whole.
+
+    print writes the text and its newline apart when Python runs with -u, as a refresh's steps do, so another thread's
+    line could land between them. With stdout closed there's nobody to tell, as print has it.
+    """
+    if sys.stdout is None:
+        return
+    with _SAYING:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
 
 def _note_placed(kind: ReadKind, place: str, path: str, why: str | None) -> None:
@@ -194,17 +209,16 @@ def say_reads() -> None:
     _SAY[:] = [True]
 
 
-def run_step(step: Callable[[], None]) -> None:
-    """Run a refresh's step as its own program, saying what it reads as it goes.
-
-    It's said by say_reads, for the app's "Reading ..." line, and then step runs.
-    """
-    say_reads()
-    step()
-
-
 # a step's line saying what it reads (say_reads): what said_line writes, parse_said reads back
 SAID_LINE = re.compile(rf"(?:reading (.+)|running (\S+(?: {WORD}){{0,{MOST_WORDS}}})(?: in (.+))?) for ([a-z-]+)")
+
+
+def on_one_line(text: str) -> str:
+    """Put text from outside Shabash on one line.
+
+    A folder's name can hold a line break, and what follows it would pass for a line the step itself printed. Everything else in the text, spaces included, stays as it is.
+    """
+    return " ".join(text.splitlines())
 
 
 def said_line(program: str | None, where: str, why: str) -> str:
@@ -213,6 +227,7 @@ def said_line(program: str | None, where: str, why: str) -> str:
     It's "reading <path> for <why>", or "running <program> [in <folder>] for <why>" for a program run (the program as
     program_of names it).
     """
+    where = on_one_line(where)
     return f"running {program}{f' in {where}' if where else ''} for {why}" if program else f"reading {where} for {why}"
 
 
@@ -336,6 +351,15 @@ def is_file(path: str, why: str | None) -> bool:
 def is_link(path: str, why: str | None) -> bool:
     record_look(path, why)
     return os.path.islink(path)
+
+
+def real_path_in(folder: str, name: str) -> str:
+    """Return the real path of a name in a folder whose own path is already real.
+
+    It's os.path.realpath(folder/name) without looking at the folder's parts again: the one look left is the last of
+    those realpath makes, so like a realpath it isn't a read of its own to record."""
+    path = os.path.join(folder, name)
+    return os.path.realpath(path) if os.path.islink(path) else path
 
 
 def read_modified_time(path: str, why: str | None) -> float:
@@ -681,7 +705,7 @@ def find_latest_read(after: int, skip: Sequence[str] = ()) -> tuple[ReadSeen | N
 
     It's one made or heard of here since number after, for a why not in skip, None when there's none:
 
-    The engine's own reads for the window's live line, asked on each "work" notice (srv_work.get_work_sig).
+    The engine's own reads for the window's live line, asked on each "reading" notice (livereading.get_reading).
     """
     with _LOCK:
         new = [d for w, d in _LATEST.items() if d["seq"] > after and w not in skip]

@@ -68,7 +68,7 @@ def work_context(
         if on_main and mine and listprogress.is_work_finished(c):
             return chat_branch.finished_note(home, p, c, root, branch, task, tid, tool, away, lv)
         if on_main:  # work on the default branch (or a folder with no git): the list, kept true, without the PR talk
-            return "Shabash: this task's to-do list is " + head + away + " Don't mention this note unless asked."
+            return "Shabash: this thread's to-do list is " + head + away + " Don't mention this note unless asked."
         ask = _BranchAsk(cwd, home, sid, lv, tid, default, limit, tool, reminds)
         return (
             "Shabash: this work's checklist is "
@@ -139,7 +139,7 @@ def _merged_note(
     return (
         "Shabash: the work on this branch has merged. "
         + chat_branch.into_main(lv, p, tid, default, home)
-        + "Anything new asked here is a new task"
+        + "Anything new asked here is a new thread"
         + chat_branch.merged_next(lv, cwd, p["key"], sid, default, chat, work_level.may_pull(p, root, lv) is True)
         + (f" {chat_branch.follow_ask(tid, tool)}" if mine else "")
         + " Don't mention this note."
@@ -406,6 +406,19 @@ def _listed(p: Project) -> list[tuple[float, str, str]]:
     return found
 
 
+def known_task(project: Project, task: str, on_it: bool = False) -> str:
+    """Return the current ID of a thread on the repo's list, or of one a session there is on.
+
+    on_it: a session there is on it. ValueError for anything else, which could be any words, a key among them.
+    """
+    import sys, threadid
+
+    tid = threadid.resolve_any_id(task)
+    if tid is None or not (on_it or tid in {x[1] for x in timed_offers(project, sys.maxsize)}):
+        raise ValueError("task must be the ID of a thread `threads` lists. Nothing was done")
+    return tid
+
+
 def timed_offers(
     p: Project,
     n: int = levers.OFFER_LISTED_TASKS,
@@ -454,6 +467,9 @@ def own_companies(home: str) -> str:
             return companies.write_companies_note(json.load(fh))
     except (OSError, ValueError, AttributeError):  # no config yet, or one that isn't an object: no companies
         return ""
+
+
+NO_THREADS = "This repo has no open or lately finished threads."  # the helper's `threads`, with none to list
 
 
 def thread_list(offered: list[tuple[str, str, int, int]]) -> str:
@@ -520,7 +536,7 @@ def other_way(home: str, sid: str, agent: str, start: StartFound | None) -> str:
 
 
 # on a thread kept through the tools, whose list is Shabash's
-NEW_CHAT = " This task's steps, plan and decisions are then changed in a new chat."
+NEW_CHAT = " This thread's steps, plan and decisions are then changed in a new chat."
 
 
 def _earlier_line(earlier: list[tuple[str, str | None]]) -> str:
@@ -559,7 +575,7 @@ def task_note(
         return rulebook.get_always_yes("R-name-task").tell(
             f"Shabash: when this message asks for work, write its name {how}, {todo}"
             + (f" ({repo_choices(start)})" if start else "")
-            + f"; again for {work_level.NEW_WORK}. "
+            + f"; again for {note_text.NEW_WORK}. "
             + ("" if tool else f"{note_text.DESIGN_FIRST} ")  # save_task's own `task` field says it
             + (other.lstrip() + " " if other else "")
             + "Don't mention this note.",
@@ -568,7 +584,7 @@ def task_note(
     # that leaves it open with only its git step to go
     cur, earlier = named[-1][0], named[-6:-1]
     waiting = chat_marks.waiting_here(home, sid)[:5]
-    this = f"Shabash: this session's task is {note_text.fence_task_name(cur)}" + (
+    this = f"Shabash: this session's thread is {note_text.fence_task_name(cur)}" + (
         f" (`{named[-1][1]}`)" if named[-1][1] else ""
     )
     how_to = _how_to_name(sid, how, todo, tool, helper)
@@ -632,25 +648,25 @@ def _how_to_name(sid: str, how: str, todo: str, tool: bool, helper: bool) -> str
     Work asked for after this one is filed, not switched to, so it isn't forgotten mid-task."""
     if helper:  # save_task's own fields say what each is (shabash_mcp.TOOLS): the note says only when to call it
         return (
-            f". If this message starts {work_level.NEW_WORK}, save it with save_task, session `{sid}`, {todo}, and "
-            "`did`: what the task it replaces got done; for work after this one, `later` true, not `did`. "
-            f"{note_text.NOT_A_TASK} To park or close a task the person names, its `id` with `park`."
+            f". If this message starts {note_text.NEW_WORK}, save it with save_task, session `{sid}`, {todo}, and "
+            "`did`: what the thread it replaces got done; for work after this one, `later` true, not `did`. "
+            f"{note_text.NOT_A_TASK} To park or close a thread the person names, its `id` with `park`."
         )
     # a file's lines in the form each is written, as its todo says them (_naming_words)
     later = "`later` true" if tool else "a line `up next`"
     did = (
-        "`did` saying what the task it replaces got done, in plain words"
+        "`did` saying what the thread it replaces got done, in plain words"
         if tool
-        else "`did: <what the replaced task did>`"
+        else "`did: <what the replaced thread did>`"
     )
     return (
-        f". If this message starts {work_level.NEW_WORK}, write its name {how}, {todo}, and {did}."
+        f". If this message starts {note_text.NEW_WORK}, write its name {how}, {todo}, and {did}."
         + f" Work for later: the same with {later}, not `did`. {note_text.NOT_A_TASK}"
         + (
-            ' When the person asks to park, close or drop a task, its name and `id` with `park` "park" or "close" (and'
+            ' When the person asks to park, close or drop a thread, its name and `id` with `park` "park" or "close" (and'
             " `until`, a day they named)."
             if tool
-            else " When the person asks to park, close or drop a task, write its name and its `id:` line, then `park`"
+            else " When the person asks to park, close or drop a thread, write its name and its `id:` line, then `park`"
             " (`until: <YYYY-MM-DD>` for a named day) or `close`."
         )
     )
@@ -666,7 +682,7 @@ def _waiting_line(waiting: list[tuple[str, str]], tool: bool) -> str:
     return (
         " Filed in this chat and not started yet: "
         + "; ".join(f"{note_text.fence_task_name(t)} (`{tid}`)" for t, tid in waiting)
-        + f". Once this session's task is done, start the first by its name{by_id} (no list), without asking"
+        + f". Once this session's thread is done, start the first by its name{by_id} (no list), without asking"
         " whether to."
     )
 
@@ -691,8 +707,8 @@ def going_rule(helper: bool) -> str:
             "`You:` step with your pick; carry on with the steps that don't wait on it, then ask it on one `NEEDS YOU:` "
             "line."
         )
-        + " Fix a bug you find; name any other extra, don't start it. When a task is finished and more of what they "
-        + f"asked is left, start it {'with save_task' if helper else 'as a new task'}."
+        + " Fix a bug you find; name any other extra, don't start it. When a thread is finished and more of what they "
+        + f"asked is left, start it {'with save_task' if helper else 'as a new thread'}."
     )
 
 

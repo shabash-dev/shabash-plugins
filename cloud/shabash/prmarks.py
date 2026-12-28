@@ -16,7 +16,8 @@ made by mac/build.sh)."""
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Collection, Literal, Mapping, NamedTuple, Optional, Sequence, get_args
+from typing import TYPE_CHECKING, Callable, Collection, Generic, Hashable, Literal, Mapping, NamedTuple, Optional
+from typing import Sequence, TypeVar, get_args
 
 import base  # a JSON-lines file's records (a line cut off mid-write skipped), and its locked append
 import flags  # the data folder, found the way the hooks find it
@@ -60,6 +61,47 @@ _At = tuple[str, int, int, dict[str, str]]
 # the file as last read, by its identity: its stamps both ways and its lines, so a run over every thread reads it once
 _READ: list[tuple[_At, dict[int, list[Stamp]], list[Made], list[dict[str, object]]]] = []
 
+_R = TypeVar("_R")
+_K = TypeVar("_K", bound=Hashable)
+
+
+class _Grouped(Generic[_K, _R]):
+    """One of _read's lists by a key, grouped once for as long as _read keeps that list.
+
+    An answer about one PR or repo then reads its own records, not every one. Each has its place in the list, so
+    groups put together keep the file's order."""
+
+    def __init__(self, key: Callable[[_R], _K]) -> None:
+        self._key = key
+        # the list and its groups in one value, so a thread never sees one read's list with another's groups
+        self._kept: tuple[list[_R] | None, dict[_K, list[tuple[int, _R]]]] = (None, {})
+
+    def of(self, records: list[_R]) -> dict[_K, list[tuple[int, _R]]]:
+        """Return the records by their key, each with its place in the list."""
+        kept = self._kept
+        if kept[0] is not records:
+            groups: dict[_K, list[tuple[int, _R]]] = {}
+            for i, r in enumerate(records):
+                groups.setdefault(self._key(r), []).append((i, r))
+            kept = self._kept = (records, groups)
+        return kept[1]
+
+
+def _line_number(line: Mapping[str, object]) -> float | None:
+    """Return the PR number a line names, or None when it isn't a number."""
+    n = line.get("number")
+    return n if isinstance(n, (int, float)) else None
+
+
+# the stamped PRs by repo key and number (sessions_of)
+_BY_PR: _Grouped[tuple[str | None, int], Made] = _Grouped(lambda m: (m.repo, m.number))
+# by the repo each is in (list_prs_made): its owner/name in lower case, or its repo key when it has no address
+_BY_REPO: _Grouped[tuple[str | None, str | None], Made] = _Grouped(
+    lambda m: (m.address.lower(), None) if m.address else (None, m.repo)
+)
+# and the lines as written, by the number each names (opened_in)
+_LINES: _Grouped[float | None, dict[str, object]] = _Grouped(_line_number)
+
 
 def find_marks_file(home: str | None = None) -> str:
     return os.path.join(home or flags.find_data_home(), FILE)
@@ -78,7 +120,8 @@ def of_thread(repo: str | None, tid: str, home: str | None = None) -> list[int]:
     """Return the PR numbers whose sure stamp names one thread in one repo, lowest first.
 
     The thread is tid, in the repo with key repo, as thread_of reads it."""
-    return sorted(n for n in _stamps(home) if thread_of(repo, n, home=home, sure=True) == tid)
+    stamps = _stamps(home)
+    return sorted(n for n in stamps if thread_of(repo, n, sure=True, stamps=stamps) == tid)
 
 
 def _stamps(home: str | None) -> dict[int, list[Stamp]]:
@@ -93,10 +136,11 @@ def list_prs_made(repo: str | None, address: str, home: str | None = None) -> li
 
     A PR counts by the owner/name in its address (address, any case, or one it had before a rename), the PR's own repo, so a PR opened with `--repo` elsewhere never counts here; else, for a stamp with no
     address, by the repo key it carries. A chat's PR to main names its chat by session ID and no thread."""
-    names = _names(home)
-    return [
-        m for m in _read(home)[1] if (ghrepo.is_one_repo(m.address, address, names) if m.address else m.repo == repo)
-    ]
+    names, its = _names(home), []
+    for (at, key), group in _BY_REPO.of(_read(home)[1]).items():
+        if ghrepo.is_one_repo(at, address, names) if at else key == repo:
+            its += group
+    return [m for _, m in sorted(its, key=lambda x: x[0])]
 
 
 def opened_in(address: str, number: int, home: str | None = None) -> set[str]:
@@ -106,9 +150,9 @@ def opened_in(address: str, number: int, home: str | None = None) -> set[str]:
     to a thread from a folder that read it, whoever opened it."""
 
     names, out = _names(home), set()
-    for m in _read(home)[2]:
+    for _, m in _LINES.of(_read(home)[2]).get(number, []):
         addr = ADDRESS.match(str(m.get("url") or ""))
-        if m.get("how") == "opened" and m.get("number") == number and m.get("repo") and addr:
+        if m.get("how") == "opened" and m.get("repo") and addr:
             if ghrepo.is_one_repo(addr.group(1), address, names) and int(addr.group(2)) == number:
                 out.add(str(m["repo"]))
     return out
@@ -150,22 +194,32 @@ def _taken_back(
     return said in (None, x.repo)
 
 
+def read_state(home: str | None = None) -> _At | None:
+    """Return what the file is now, or None when no PR is stamped yet.
+
+    Every answer here is read again when this changes, so an answer kept on them elsewhere stands while it's the same."""
+    p = find_marks_file(home)
+    try:
+        st = own.read_stat(p)
+    except OSError:
+        return None
+    return p, st.st_mtime_ns, st.st_size, _names(home)
+
+
 def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[dict[str, object]]]:
     """Read the file's stamps both ways, with the unfiled lines applied, and its lines as written.
 
     The stamps both ways are _stamps' and list_prs_made's. Read again when the file, or a repo's name, changes."""
 
-    p = find_marks_file(home)
-    try:
-        st = own.read_stat(p)
-    except OSError:  # no PR stamped yet
+    at = read_state(home)
+    if at is None:
         return {}, [], []
-    names = _names(home)
-    at = (p, st.st_mtime_ns, st.st_size, names)
+    p, _, _, names = at
     if _READ and _READ[0][0] == at:
         return _READ[0][1], _READ[0][2], _READ[0][3]
     out: dict[int, list[Stamp]] = {}
     prs: list[Made] = []
+    places: dict[int, list[int]] = {}  # each PR number's places in prs, so an unfiled line looks at its own PR's only
     with own.open_text(p, errors="ignore") as fh:
         lines = list(base.json_records(fh))
     resolve = threadid.load_resolver()
@@ -179,7 +233,9 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
             out[n] = [x for x in out.get(n, []) if not _taken_back(addr, said, x, lines[x.line], names)]
             # a PR's own stamps: by its address when the line has one, else by its repo key, as made counts them
             if not (m.get("url") and (addr is None or int(addr.group(2)) != n)):  # unreadable: nothing sure
-                prs = [x._replace(thread=None) if x.number == n and _same(addr, said, x, names) else x for x in prs]
+                for k in places.get(n, ()):
+                    if _same(addr, said, prs[k], names):
+                        prs[k] = prs[k]._replace(thread=None)
             continue
         sure, tid = (
             m.get("how") in HOWS,
@@ -189,6 +245,7 @@ def _read(home: str | None) -> tuple[dict[int, list[Stamp]], list[Made], list[di
             out.setdefault(n, []).append(Stamp(repo, tid, sure, i))
         if m.get("url") and (addr is None or int(addr.group(2)) != n):
             continue  # an address that can't be read, or names another number, says nothing sure of this PR
+        places.setdefault(n, []).append(len(prs))
         prs.append(Made(n, repo, addr.group(1) if addr else None, tid, str(m["sid"]) if m.get("sid") else None))
     _READ[:] = [(at, out, prs, lines)]
     return out, prs, lines
@@ -203,21 +260,6 @@ def of_chat(repo: str | None, sid: str, home: str | None = None) -> list[Made]:
     return [m for m in _read(home)[1] if m.session == sid and not m.thread and m.repo == repo]
 
 
-# the stamps of _read's PRs by (repo key, number), for the list it was built from: kept while _read keeps that list
-_BY_PR: list[tuple[list[Made], dict[tuple[str | None, int], list[Made]]]] = []
-
-
-def _by_pr(home: str | None) -> dict[tuple[str | None, int], list[Made]]:
-    """Return the stamped PRs by repo key and number, built once each time the file is read."""
-    prs = _read(home)[1]
-    if not (_BY_PR and _BY_PR[0][0] is prs):
-        index: dict[tuple[str | None, int], list[Made]] = {}
-        for m in prs:
-            index.setdefault((m.repo, m.number), []).append(m)
-        _BY_PR[:] = [(prs, index)]
-    return _BY_PR[0][1]
-
-
 def sessions_of(repo: str | None, number: object, url: object, home: str | None = None) -> set[str]:
     """Return the sessions stamped as opening one PR, by its number and address in the repo with key repo.
 
@@ -225,7 +267,8 @@ def sessions_of(repo: str | None, number: object, url: object, home: str | None 
     so a page of many rows reads each PR's own stamps, not every stamp for each row."""
     if not isinstance(number, int) or isinstance(number, bool):
         return set()
-    return {m.session for m in _by_pr(home).get((repo, number), []) if m.session and is_at(m, url)}
+    its = _BY_PR.of(_read(home)[1]).get((repo, number), [])
+    return {m.session for _, m in its if m.session and is_at(m, url, home)}
 
 
 def of_task(repo: str | None, tid: str, home: str | None = None) -> list[Made]:
@@ -244,7 +287,10 @@ def is_at(m: Made, url: object, home: str | None = None) -> bool:
     at = ADDRESS.match(url) if isinstance(url, str) else None
     if m.address is None:
         return at is None or int(at.group(2)) == m.number
-    return at is not None and int(at.group(2)) == m.number and ghrepo.is_one_repo(at.group(1), m.address, _names(home))
+    if at is None or int(at.group(2)) != m.number:
+        return False
+    # the same name needs no list of renames, so the file they're in isn't looked at for each PR
+    return ghrepo.is_same_repo(at.group(1), m.address) or ghrepo.is_one_repo(at.group(1), m.address, _names(home))
 
 
 def stamps_of(tid: str, home: str | None = None) -> list[dict[str, object]]:
@@ -284,7 +330,7 @@ def _in_force(home: str | None) -> dict[str, set[int]]:
     out: dict[str, set[int]] = {}
     for n, xs in stamps.items():
         for r, t, _, at in xs:
-            if thread_of(r, n, home=home) == t:
+            if thread_of(r, n, stamps=stamps) == t:
                 out.setdefault(t, set()).add(at)
     _IN_FORCE[:] = [(_READ[0][0], out)]
     return out
@@ -296,14 +342,16 @@ def thread_of(
     among: Collection[str] | None = None,
     home: str | None = None,
     sure: bool = False,
+    stamps: Mapping[int, Sequence[Stamp]] | None = None,
 ) -> str | None:
     """Return the thread stamped last for one PR in one repo, or None when none is.
 
     The PR is number in the repo with key repo (a stamp with no repo counts for any), and the thread one of among
-    (the project's thread IDs) if given; sure: only a stamp that says how it was made."""
+    (the project's thread IDs) if given; sure: only a stamp that says how it was made. stamps: what _stamps gave,
+    for a caller asking about many PRs from one read of the file."""
     if not isinstance(number, int) or isinstance(number, bool):
         return None
-    for r, t, s, _ in reversed(_stamps(home).get(number, [])):
+    for r, t, s, _ in reversed((_stamps(home) if stamps is None else stamps).get(number, [])):
         if r in (None, repo) and (among is None or t in among) and (s or not sure):
             return t
     return None

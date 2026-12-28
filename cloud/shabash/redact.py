@@ -17,12 +17,13 @@ from typing import TYPE_CHECKING, overload
 import runsub  # re.sub that tries one start per run: standard library only, copied beside this file
 
 if TYPE_CHECKING:
-    from typing import Callable, Mapping, Optional, Sequence, TypeVar, Union
+    from typing import Callable, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
     T = TypeVar("T")
     V = TypeVar("V")  # a request's field: text, or what goes through as it is
     Rep = Callable[["re.Match[str]"], "Optional[_Keep]"]  # a replacement chosen from the match: KEEP, or None
     Replacement = Union[str, "_Keep", Rep]  # a placeholder for the whole match, KEEP, or a function of the match
+    Step = Tuple[str, runsub.Matcher, Replacement]  # one of PATTERNS
 
 KEY = "[redacted key]"
 
@@ -148,6 +149,59 @@ _SET = r"""(?:\\{0,8}["'])?\s*[=:]\s*""" + _OPEN
 _CHAR = r"""(?:[^\s"'`,;&\\]|\\(?!\\{0,8}["']))"""  # one character of a value with no quotes
 _REAL_VALUE = r"""(?!\[redacted)(?![0-9.]+(?!""" + _CHAR + "))"
 _VALUE = r"(?P<value>" + _CHAR + "+)" + _CLOSE
+# What the other patterns leave of a login after its header's name (Authorization: Basic joe:p!w, "Authorization": "token …").
+# It can take a second secret's name along with the login, so it runs after every step that finds a secret by its name: read
+# before one, it hides the name and leaves that secret's value. It's last in PATTERNS and last in toolkit.redact_text, and
+# text that goes through both gets BEFORE_LOGIN first, never the whole of PATTERNS.
+_KIND = "(?:basic|bearer|token|digest|negotiate|ntlm|hawk|api-?key|aws4-hmac-sha256)"
+LOGIN_KIND = re.compile(r"""[\\"'`\[]*(?:""" + _KIND + r"\\*)?", re.I)  # a kind and its quotes, with no login in it
+_MARK = r"(?:\[(?:redacted[^\]\n]{0,20}|secret|key|…)\]|…)"  # what stands where a secret was
+_GAP = r"(?:\\?[ \t])"  # a space, which the shell may have escaped; 99 at most in a row, so no run is read twice
+# To the space or quote that ends it, or the ; & or | a shell command ends at, so the next command stays (AWS4's
+# SignedHeaders=host;date goes whole). What may hold a space goes whole: a mark, $(…), {…}, <…> and a Digest's quoted
+# part (realm="a b"), and a comma goes on to the next part. A second header joined on is read on its own
+_RUN = (
+    "(?:"
+    + _MARK
+    + r"""|\$\([^()\n]*\)?|\{[^{}\n"']*\}|<[^<>\n"']*>|=\\{0,8}"(?=[\w…+/"])[^"\n]*"?|,\s+(?=[\w\-]+=)"""
+    + r"""|signedheaders=[^\s"'\\,]*|(?!authorization\W)[^\s"'\\;&|]|\\(?!\\{0,8}["']))+"""
+)
+# Group 1 is what stays: the name (not in authorization = getHeader1(req), which is code), and the login's kind. With a
+# kind not in the list, or none, the login needs 8 characters and a digit ("Authorization: required" is prose; … is a kind
+# toolkit.redact_text cut). With no header, only what's joined to a mark is known to be a login's (Bearer [redacted
+# key]~rest). A login that opened with a quote goes on to the quote that closes it, or to its line's end. A word that has
+# a login's shape goes too: "Authorization: Bearer header", "authorization = require_user_v2".
+LOGIN = re.compile(
+    r"""((?!authorization\s*=\s*[\w.:<>\-]+[(\[])authorization(?:\\{0,8}["']\]?\s*[=:,]|\s*[=:])"""
+    + _GAP
+    + r"""{0,99}(?:\[\s{0,99}(?=\\{0,8}["'`]))?"""
+    + _OPEN
+    + "`?(?:"
+    + _KIND
+    + _GAP
+    + r"""{1,99}(?:\\{0,8}["'](?=[\w\[…]))?|(?:(?:[a-z][\w\-]*|…)[ \t]{1,99})?(?="""
+    + _MARK
+    + r"""|(?=[^\s"'\\]{8})[^\s"'\\0-9]{0,200}[0-9]))|\b(?:basic|bearer)[ \t]{1,99}(?="""
+    + _MARK
+    + "))(?P<login>"
+    + _RUN
+    + r"""(?(quote)(?:[^\n]*?(?<!\\)(?=(?P=slashes)(?P=quote))|[^\n]*)))""",
+    re.I,
+)
+# Only names a login, or stands where one was: $CREDS, {token}, <base64>, $(cat file), "$USER:$PASS", %s\n, a mark, "...".
+# No two alternatives can take the same character, or a row of marks before a login would be read every way (24 took 3 s).
+# A : in brackets with no $ or % after it may be a login written out: $(echo -n joe:pw | base64)
+_NAMES_ONE = re.compile(
+    "(?:" + _MARK + r"""|[$%]\w*|[{(<]+(?:[^(){}<>:\n]|:(?=["']?[$%]))*[)}>]|\\[nr](?!\w)|[^\w\s"'{<(\[$%…])+""",
+    re.I,
+)
+
+
+def is_login(m: re.Match[str]) -> bool:
+    """Whether what LOGIN found after a header holds a login, and doesn't only name one."""
+    return not _NAMES_ONE.fullmatch(m.group("login"))
+
+
 # what must follow a secret's name for `assignment`: = or :, then a value that isn't a number or a placeholder. Only
 # ever matched at one place (runsub's gate, at a name's end), where it reads once: the slow-pattern check sees a search
 NAME_THEN = re.compile(_SET + _REAL_VALUE + _CHAR, re.I)
@@ -258,7 +312,7 @@ class _Named:
 # rest), or a function of the match returning KEEP, or None to leave the match alone. A pattern that opens with a
 # lookbehind or \b is searched only where its start is (runsub.Starts' second pattern, such as a key's prefix): re
 # alone runs it at every character, 80 ms for each of these on 2 MB of transcript.
-PATTERNS: list[tuple[str, runsub.Matcher, Replacement]] = [
+PATTERNS: list[Step] = [
     (
         "private_key",
         re.compile(
@@ -343,7 +397,10 @@ PATTERNS: list[tuple[str, runsub.Matcher, Replacement]] = [
     ),
     ("npm", runsub.Starts(re.compile(P + r"npm_[A-Za-z0-9]{36}\b"), re.compile(r"npm_")), KEY),
     # services whose key says whose it is by how it starts: OpenRouter, xAI, Groq, Atlassian (Jira), DigitalOcean,
-    # Shopify, PyPI, Sentry, Google sign-in, Replicate, Figma, Notion and Databricks
+    # Shopify, PyPI, Sentry, Google sign-in, Replicate, Figma, Notion, Databricks, Resend, Vercel (its vercel.com/changelog
+    # gives each token's start and no length) and Cloudflare (40 characters and a checksum; one with no digit in it is
+    # taken for a long name in code). The last three go on over every character a token may hold (RFC 6750's list): the
+    # patterns after this one skip a value that starts with a placeholder, so a longer key would keep its end
     (
         "service",
         runsub.Starts(
@@ -351,10 +408,13 @@ PATTERNS: list[tuple[str, runsub.Matcher, Replacement]] = [
                 P + r"(?:sk-or-v1-[0-9a-f]{40,}|xai-[A-Za-z0-9]{40,}|gsk_[A-Za-z0-9]{40,}|AT[AC]TT3[A-Za-z0-9_\-=]{40,}"
                 r"|do[opr]_v1_[0-9a-f]{40,}|shp(?:at|ca|pa|ss)_[0-9A-Fa-f]{32,}|pypi-AgE[A-Za-z0-9_\-]{40,}"
                 r"|sntry[su]_[A-Za-z0-9_\-+/=]{40,}|ya29\.[A-Za-z0-9_\-]{20,}|GOCSPX-[A-Za-z0-9_\-]{20,}"
-                r"|r8_[A-Za-z0-9]{30,}|figd_[A-Za-z0-9_\-]{30,}|ntn_[A-Za-z0-9]{40,}|dapi[0-9a-f]{32}\b)"
+                r"|r8_[A-Za-z0-9]{30,}|figd_[A-Za-z0-9_\-]{30,}|ntn_[A-Za-z0-9]{40,}|dapi[0-9a-f]{32}\b"
+                r"|(?:re_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}\b|vc[piark]_[A-Za-z0-9]{20}"
+                r"|cf(?:k|ut|at|ast|oat)_(?=[A-Za-z0-9_\-]{0,47}[0-9])[A-Za-z0-9_\-]{40})[A-Za-z0-9_\-.~+/=]*)"
             ),
             re.compile(
                 r"sk-or-v1-|xai-|gsk_|AT[AC]TT3|do[opr]_v1_|shp|pypi-AgE|sntry|ya29\.|GOCSPX-|r8_|figd_|ntn_|dapi"
+                r"|re_|vc[piark]_|cf(?:k|ut|at|ast|oat)_"
             ),
         ),
         KEY,
@@ -454,7 +514,18 @@ PATTERNS: list[tuple[str, runsub.Matcher, Replacement]] = [
         ),
         KEEP,
     ),
+    # what's left of a login after its header's name (LOGIN): last, so it only adds to what the patterns above remove
+    (
+        "basic_auth",
+        runsub.Starts(LOGIN, re.compile("[AaBb](?:[Uu][Tt][Hh][Oo]|[Ee][Aa][Rr]|[Aa][Ss][Ii])")),
+        lambda m: KEEP if is_login(m) else None,
+    ),
 ]
+
+# All but LOGIN, for text that toolkit.redact_text reads next: it reads with LOGIN itself, last.
+BEFORE_LOGIN = PATTERNS[:-1]
+# LOGIN alone, for a command commitchecks.clean_step has split.
+LOGIN_ONLY = PATTERNS[-1:]
 
 # Each run and start is compiled with its pattern's flags, so it takes exactly the characters the pattern takes.
 # For a pattern that could start a match at many places inside one long run (after every "_" in "A_A_A…", at every
@@ -493,20 +564,23 @@ def _fit(placeholder: str, room: int) -> str:
 
 
 @overload
-def scrub_secrets(text: str) -> tuple[str, collections.Counter[str]]: ...
+def scrub_secrets(text: str, steps: Sequence[Step] = ...) -> tuple[str, collections.Counter[str]]: ...
 @overload
-def scrub_secrets(text: T) -> tuple[T, collections.Counter[str]]: ...
-def scrub_secrets(text: object) -> tuple[object, collections.Counter[str]]:
+def scrub_secrets(text: T, steps: Sequence[Step] = ...) -> tuple[T, collections.Counter[str]]: ...
+def scrub_secrets(text: object, steps: Sequence[Step] = PATTERNS) -> tuple[object, collections.Counter[str]]:
     """Replace the secrets in a text, and count each kind removed.
 
     It gives (the text, Counter of kinds removed).
 
-    The result is never longer than the text.
+    The result is never longer than the text. steps is BEFORE_LOGIN for a text toolkit.redact_text reads next.
     """
     found: collections.Counter[str] = collections.Counter()
     if not isinstance(text, str) or not text:
         return text, found
-    for kind, rx, rep in PATTERNS:
+    for kind, rx, rep in steps:
+        run, start, gate = RUNS.get(kind, (None, None, None))
+        if runsub.find_first_match(rx, text, 0, run, start, gate) is None:
+            continue  # most texts hold no secret: one look a kind, and nothing to put back together
 
         def sub(m: re.Match[str], kind: str = kind, rep: Replacement = rep) -> str | None:
             r = rep(m) if callable(rep) else rep
@@ -520,7 +594,6 @@ def scrub_secrets(text: object) -> tuple[object, collections.Counter[str]]:
                 return keep + _fit(KEY, len(whole) - len(keep))
             return _fit(r, len(whole))
 
-        run, start, gate = RUNS.get(kind, (None, None, None))
         text = runsub.replace_parts([(rx, run, start, gate, sub)], text)
     return text, found
 
@@ -530,14 +603,15 @@ def secret_spans(lines: Sequence[str]) -> list[tuple[int, int]]:
 
     Each is the first and last of the lines it's on, counted from 0.
 
-    For a screen that leaves those lines out (rulesmap.find_keyish_lines).
+    For a screen that leaves those lines out (rulesmap.find_keyish_lines). Not by LOGIN, which takes ordinary sentences
+    too (`The Authorization: Bearer header must be present`): the screen would call an instruction a key.
     """
     text = "\n".join(lines)
     starts = [0]
     for line in lines:
         starts.append(starts[-1] + len(line) + 1)
     out: set[tuple[int, int]] = set()
-    for kind, rx, rep in PATTERNS:
+    for kind, rx, rep in BEFORE_LOGIN:
         run, start, gate = RUNS.get(kind, (None, None, None))
         m = runsub.find_first_match(rx, text, 0, run, start, gate)
         while m is not None:

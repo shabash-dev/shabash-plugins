@@ -1,7 +1,8 @@
 """Keep the person's open issues in one small file a chat's suggestion is asked from.
 
 The person's open issues as a chat's suggestion is asked from (suggested links, rule 3): each one's
-key, title, project, whether it's theirs, and for a GitHub issue its repo, in ~/.shabash/open-issues.json.
+key, title, project, whether it's theirs, and for a GitHub issue its repo, in ~/.shabash/open-issues.json. Beside them
+is the prefix of every issue read, closed ones too (ENG), which tells a ticket's key from an ordinary word.
 
 The engine writes the file each time it reads the trackers' files (build.py: linear.json, jira.json,
 github_issues.json and the files of ~/.shabash/trackers, already merged there), so the hook that asks an agent for a
@@ -44,11 +45,14 @@ def shape_open_issues(issues: Iterable[TrackerIssue]) -> dict[str, object]:
     """Return the file's contents from the engine's merged issues.
 
     The file's contents from the engine's merged issues: the open ones, the person's first, each key once (the
-    engine's merge already lets a later key win)."""
+    engine's merge already lets a later key win), and every issue's prefix, a closed one's too, so a team's key is
+    still known once its last open issue is done (read_with_prefixes)."""
     out: list[OpenIssue] = []
     seen: set[str] = set()
+    prefixes: set[str] = set()
     for i in issues:
         key, state = i.get("identifier"), i.get("state") or {}
+        prefixes.add(issuekeys.prefix_of(key or ""))
         if not key or key in seen or state.get("type") in CLOSED:
             continue
         seen.add(key)
@@ -65,22 +69,42 @@ def shape_open_issues(issues: Iterable[TrackerIssue]) -> dict[str, object]:
             }
         )
     out.sort(key=lambda x: not x["mine"])  # stable: the person's first, each tracker's own order kept
-    return {"issues": out}
+    return {"issues": out, "prefixes": sorted(prefixes - {""})}
+
+
+def _is_project(p: object) -> bool:
+    """Say whether an entry's project has an ID and a name, as Shabash writes it."""
+    return isinstance(p, dict) and bool(p.get("id")) and isinstance(p.get("name"), str)
 
 
 def _is_issue(d: dict[str, object]) -> TypeGuard[OpenIssue]:
-    return isinstance(d.get("key"), str) and isinstance(d.get("title"), str) and isinstance(d.get("mine"), bool)
+    """Say whether an entry has the fields its readers rely on, as Shabash writes them."""
+    return (
+        isinstance(d.get("key"), str)
+        and isinstance(d.get("title"), str)
+        and isinstance(d.get("mine"), bool)
+        and ("project" in d and (d["project"] is None or _is_project(d["project"])))
+        and ("repo" in d and (d["repo"] is None or isinstance(d["repo"], str)))
+    )
 
 
 def read_open_issues(home: str) -> list[OpenIssue]:
     """Return the open issues the engine last wrote.
 
     The open issues the engine last wrote; [] before it wrote any, or for a file that can't be read."""
+    return read_with_prefixes(home)[0]
+
+
+def read_with_prefixes(home: str) -> tuple[list[OpenIssue], set[str]]:
+    """Return the open issues the engine last wrote, and the prefix of every issue it read, in one read.
+
+    The prefixes are in capitals, a closed issue's too. Both are empty as read_open_issues says."""
     try:
         data = own.read_dict(os.path.join(home, FILE)) or {}
     except OSError:
-        return []
-    return [d for d in (base.ensure_object(x) for x in base.ensure_list(data.get("issues"))) if _is_issue(d)]
+        return [], set()
+    issues = [d for d in (base.ensure_object(x) for x in base.ensure_list(data.get("issues"))) if _is_issue(d)]
+    return issues, {p for p in base.ensure_list(data.get("prefixes")) if isinstance(p, str)}
 
 
 def for_chat(

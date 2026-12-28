@@ -93,9 +93,6 @@ CLAUDE_ENTRIES: dict[str, list[tuple[str | None, str]]] = {
     # a Cursor chat starting (Cursor runs these hooks too, as its own events); and a Claude chat Claude Code
     # compacted, resumed or cleared, whose thread's rules go to Claude again (session_event.given_again)
     "SessionStart": [(None, "session_event.py")],
-    # Claude Code about to compact the chat: what its summary keeps, each thread's list, spec and plan and the person's
-    # decisions (compact_note)
-    "PreCompact": [(None, "session_event.py")],
     # the steps Shabash holds: a merge before its checks, a commit on another thread's branch (before_tool.py), a chat
     # Shabash opened reading Claude Code's settings files (chatlock.py) and a helper agent sent into the chat's own
     # folder (Claude Code's Agent tool: before_tool._agent_folder)
@@ -136,7 +133,7 @@ OWN_CLAUDE_SHAPED_HOOKS: dict[str, object] = dict(
 )
 
 # the same, for an agent whose prompt hook only watches (its answer is dropped), so its to-do note goes in at the chat's
-# start, and with no event for waiting on the person: Copilot CLI's, Goose's and OpenCode's
+# start, and with no event for waiting on the person: Goose's (Copilot CLI and OpenCode say it all the same)
 WATCHED_PROMPT_HOOKS: dict[str, object] = {**OWN_CLAUDE_SHAPED_HOOKS, "note_each_prompt": False, "says_waiting": False}
 
 # what only Claude Code does, off: write a task's file under ~/.shabash without
@@ -184,6 +181,14 @@ HOOKS_ONLY: dict[str, object] = dict(
     takes_notes=False,
     takes_messages=False,
 )
+
+
+def incoming_says(agent: str) -> str:
+    """Return what an agent's after-a-step hook entry says of teammates' commits, in the agent's name."""
+    return (
+        f"Tells {agent} once when a teammate's commits are on GitHub's copy of its branch and not in its own, with who "
+        "wrote each and its title."
+    )
 
 
 def same_file_says(agent: str) -> str:

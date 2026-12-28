@@ -62,12 +62,8 @@ def fold_events(
     recs is the event log's records, in order. join makes what's kept of an event and the one kept before it for the
     session ({} for its first), so each reader carries on what it needs.
     """
-    for got in _without_day_chats(list(recs)):
-        if not isinstance(got, dict):
-            continue
+    for got in _without_day_chats([e for e in recs if is_line(e)]):
         e = got.copy()  # changed by join; the reader's parsed copy is kept for its next call
-        if not _is_line(e):
-            continue
         event = kinds.logged_event(e)  # read once: nothing below changes it
         if event in ("Task", "Pushed"):
             # the agent naming its task (marks.py), or its push or PR (for GitHub's side, live.hook_lines): neither
@@ -93,17 +89,41 @@ def fold_events(
         out[e["sid"]] = join(e, prev)
 
 
-def _is_line(e: object) -> TypeGuard[LiveEvent]:
+def is_going(e: LiveEvent) -> bool:
+    """Whether a turn had started in a session that Shabash hasn't heard end."""
+    return e.get("event") in ("UserPromptSubmit", "Resumed") or bool(e.get("going"))
+
+
+def in_cloud(sid: str) -> bool:
+    """Whether a session runs in the cloud, so none of its hooks run on this Mac.
+
+    Its ID says so: cloudinbox.local_sid makes Claude Code's, an older version made Codex's, and no session on the
+    Mac has one that starts like either.
+    """
+    return sid.startswith(("cloud-", "codexcloud-"))
+
+
+def is_line(e: object) -> TypeGuard[LiveEvent]:
     """Whether a line of the event log is one a session's state can be read from.
 
-    It's an events.jsonl line that is an object naming its session.
-
-    Shabash's own hooks write the file (plugin/hooks/event_log.record), so its values are read as the record says.
+    It's a line of events.jsonl or windows.jsonl that is an object naming its session. Today's hooks write only a text
+    ID, folder and transcript (agentio.normalize drops any other), so a line with another kind is a damaged one, or from
+    a build before that check. Each value the readers look up, compare or open is checked here: a line where one is
+    another kind is no session's.
     """
-    return isinstance(e, dict) and bool(e.get("sid"))
+    if not isinstance(e, dict):
+        return False
+    sid, pid = e.get("sid"), e.get("pid")
+    if not isinstance(sid, str) or not sid or not (pid is None or isinstance(pid, int)):
+        return False
+    for k in ("at", "cwd", "transcript", "tty"):  # a loop, not all(): this runs for every line of the log
+        v = e.get(k)
+        if v is not None and not isinstance(v, str):
+            return False
+    return True
 
 
-def _without_day_chats(recs: list[object]) -> list[object]:
+def _without_day_chats(recs: list[LiveEvent]) -> list[LiveEvent]:
     """Leave out the event lines of Start of day's sessions.
 
     They're never a row or an open window of work.
@@ -111,14 +131,12 @@ def _without_day_chats(recs: list[object]) -> list[object]:
     A chat is one by its first prompt (taskbox.day_chat), or by the "day" mark the hook puts on its lines, which still
     holds once that first prompt has rotated out of the file.
     """
-    seen, day = set(), set()
+    seen, day = set[str](), set[str]()
     for e in recs:
-        if not isinstance(e, dict):
-            continue
-        sid = e.get("sid")
+        sid = e["sid"]
         if e.get("day") or (
             kinds.logged_event(e) == "UserPromptSubmit" and sid not in seen and taskbox.day_chat(e.get("prompt"))
         ):
             day.add(sid)
         seen.add(sid)
-    return [e for e in recs if not (isinstance(e, dict) and e.get("sid") in day)] if day else recs
+    return [e for e in recs if e["sid"] not in day] if day else recs

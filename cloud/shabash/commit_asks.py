@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import json, os
 
-import base, own, programpaths, programruns, threadid, logshapes, threadlog, threadrecord
+import base, commitmarks, own, programpaths, programruns, threadid, logshapes, threadlog, threadrecord
 
 TYPE_CHECKING = False  # never true when it runs: the hooks carry this file and load no typing
 if TYPE_CHECKING:
@@ -194,14 +194,12 @@ def _missed(home: str, tid: str, held: dict[str, bool], but: Collection[str]) ->
     commits held doesn't have and but doesn't name. A typed thread's ID is one threadid.mint_id made, as its
     stamps write it.
     """
-    import rewrites  # lazy: start-up
-
     try:
-        with own.open_bytes(os.path.join(home, rewrites.MARKS)) as fh:
+        with own.open_bytes(os.path.join(home, commitmarks.FILE)) as fh:
             data = fh.read()
     except OSError:  # no commit stamped yet
         return []
-    shas = {m.get("sha") for m in _stamps(data, tid)}
+    shas = {sha for m in _stamps(data, tid) if isinstance(sha := m.get("sha"), str)}
     last = lambda sha: [m for m in _stamps(data, sha) if m.get("sha") == sha][-1]
     return _in_force(tid, shas, last, held, but)
 
@@ -228,35 +226,30 @@ def _in_force(
     return out
 
 
-# commit-marks.jsonl as the move last read it, by the file's identity (_index)
-_INDEX: list[tuple[tuple[str, int, int], dict[str, set[str]], dict[str, Mapping[str, object]]]] = []
+# what the move made of the commit stamps, beside the stamps (_index)
+_INDEX: list[tuple[commitmarks.Marks, dict[str, set[str]], dict[str, Mapping[str, object]]]] = []
 
 
 def _index(home: str) -> tuple[dict[str, set[str]], dict[str, Mapping[str, object]]]:
     """Index the file of commit stamps by the words its lines hold, for a run over every task.
 
-    commit-marks.jsonl is read once for list_missed_commit_lines: {each string a line holds, its keys and values
+    commit-marks.jsonl is indexed once for list_missed_commit_lines: {each string a line holds, its keys and values
     at any depth: the commits of the lines holding it} (what _stamps finds by bytes), and {each commit: its last
-    line}. Read again when the file changes. Raises OSError when there is no file.
+    line}. Made again when the file changes. Raises OSError when it can't be read.
     """
-    import rewrites  # lazy: start-up
-
-    p = os.path.join(home, rewrites.MARKS)
-    st = own.read_stat(p)
-    at = (p, st.st_mtime_ns, st.st_size)
-    if _INDEX and _INDEX[0][0] == at:
+    stamps = commitmarks.read_commit_marks(home)
+    if _INDEX and _INDEX[0][0] is stamps:
         return _INDEX[0][1], _INDEX[0][2]
     words: dict[str, set[str]] = {}
     last: dict[str, Mapping[str, object]] = {}
-    with own.open_text(p, errors="ignore") as fh:
-        for m in base.json_records(fh):
-            sha = m.get("sha")
-            if not isinstance(sha, str):
-                continue  # names no commit: _missed's search finds it and passes it over the same way
-            for w in _strings(m):
-                words.setdefault(w, set()).add(sha)
-            last[sha] = m
-    _INDEX[:] = [(at, words, last)]
+    for m in stamps:
+        sha = m.get("sha")
+        if not isinstance(sha, str):
+            continue  # names no commit: _missed's search finds it and passes it over the same way
+        for w in _strings(m):
+            words.setdefault(w, set()).add(sha)
+        last[sha] = m
+    _INDEX[:] = [(stamps, words, last)]
     return words, last
 
 
@@ -301,7 +294,7 @@ def list_missed_commit_lines(home: str, tid: str, events: list[logshapes.Event])
     """
     try:
         words, last = _index(home)
-    except OSError:  # no commit stamped yet
+    except OSError:  # the stamps can't be read
         return []
     out = []
     for m in _in_force(tid, words.get(tid, set()), last.__getitem__, _held(events), ()):

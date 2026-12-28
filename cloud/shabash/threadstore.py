@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import json, os
 
+import commitmarks  # each commit's stamps, whose last line says whose task it is
 import own  # Shabash's own files, never recorded as a read of the person's
 from base import append_lines, filter_texts, maybe_text  # one line at a file's end; the text a JSON file has
 from base import log_failure  # a failure a step carries on past, in errors.log
@@ -74,7 +75,6 @@ if TYPE_CHECKING:
 
 FILE = "threadstore.json"
 LOG = "threadstore.jsonl"
-MARKS = "commit-marks.jsonl"  # each commit's stamps, whose last line says whose task it is
 
 
 def _path(home: str) -> str:
@@ -467,6 +467,12 @@ def _prs(home: str, tid: str, v: StoreThread) -> list[tuple[int, str | None]]:
     return out
 
 
+def list_prs(home: str, tid: str) -> list[tuple[int, str | None]]:
+    """Return a task's PRs now, each its number and its repo's key, the last stamped last."""
+    tid = threadid.resolve_any_id(tid) or tid
+    return _prs(home, tid, read_store(home, (tid,))["threads"].get(tid) or {})
+
+
 def list_commits(home: str, tid: str) -> list[Place]:
     """Return the repo and branch of each commit that's a task's own now, in the order they were made.
 
@@ -476,8 +482,8 @@ def list_commits(home: str, tid: str) -> list[Place]:
     return (_commits(home).get(threadid.resolve_any_id(tid) or tid) or ([], set()))[0]
 
 
-# the commit stamps as last read, by the file's identity: each task's commits (_commits)
-_COMMITS: list[tuple[tuple[str, int, int], dict[str, Commits]]] = []
+# each task's commits (_commits), beside the stamps they were made from
+_COMMITS: list[tuple[commitmarks.Marks, dict[str, Commits]]] = []
 
 
 def _commits(home: str) -> dict[str, Commits]:
@@ -488,20 +494,15 @@ def _commits(home: str) -> dict[str, Commits]:
     a rebase's newest copy stands in for its original (rewrites.py). No file is no commit stamped yet; one that can't
     be read raises.
     """
-    p = os.path.join(home, MARKS)
-    try:
-        st = own.read_stat(p)
-    except FileNotFoundError:
-        return {}
-    at = (p, st.st_mtime_ns, st.st_size)
-    if _COMMITS and _COMMITS[0][0] == at:
+    stamps = commitmarks.read_commit_marks(home)
+    if _COMMITS and _COMMITS[0][0] is stamps:
         return _COMMITS[0][1]
     resolve = threadid.load_resolver()
     out: dict[str, Commits] = {}
     whose: dict[str, tuple[str | None, Place]] = {}  # each commit's last line, in the order they were first stamped
     newest: dict[str, str] = {}  # {a commit: the copy a rebase made of it last}
     replaced: set[str] = set()  # the commits a newer copy stands in for
-    for m in _whole(p):
+    for m in stamps:
         sha, tid, repo, branch = m.get("sha"), resolve(m.get("id")), m.get("repo"), m.get("branch")
         if not isinstance(sha, str) or not (tid or m.get("unfiled")):
             continue  # a line naming no task says nothing of whose the commit is
@@ -516,7 +517,7 @@ def _commits(home: str) -> dict[str, Commits]:
     for sha, (tid, place) in whose.items():
         if tid and sha not in replaced:
             out[tid][0].append(place)
-    _COMMITS[:] = [(at, out)]
+    _COMMITS[:] = [(stamps, out)]
     return out
 
 
@@ -637,7 +638,12 @@ def _replay(home: str, d: ThreadStore) -> ThreadStore:
     chats = [n[: -len(".jsonl")] for n in names if n.endswith(".jsonl")]  # each file is named by its chat's ID
     _take(d, [m for sid in chats for m in _marks(home, sid)])
     resolve = threadid.load_resolver()
-    for c in _lines(os.path.join(home, MARKS)):
+    try:
+        stamps = commitmarks.read_commit_marks(home)
+    except OSError:  # as _lines: the marks and PRs still say what they do
+        log_failure("threadstore._replay")
+        stamps = ()
+    for c in stamps:
         cid, branch, csid = c.get("id"), c.get("branch"), c.get("sid")
         repo = c.get("repo")  # none: made in no repo Shabash knows (record_commit)
         if isinstance(cid, str) and isinstance(branch, str) and isinstance(repo, str):
@@ -647,3 +653,26 @@ def _replay(home: str, d: ThreadStore) -> ThreadStore:
     for tid, number in prmarks.by_thread(home).items():  # the one reader of pr-marks.jsonl, `unfiled` lines applied
         d["threads"].setdefault(tid, {})["pr"] = number
     return d
+
+
+def list_sessions(home: str, tid: str) -> list[str]:
+    """Return the IDs of the sessions linked to a thread.
+
+    Each one its log names, then each the store has on it. The log is in the order things happened, so the first to
+    work on the thread comes first. The store adds a session from before threads had logs."""
+    return link_sessions(home, [tid])[tid]
+
+
+def link_sessions(home: str, tids: Iterable[str]) -> dict[str, list[str]]:
+    """Return the sessions linked to each of these threads, from one read of the store.
+
+    Each thread's are as list_sessions gives them."""
+    import threadlog  # lazy: start-up
+
+    resolve = threadid.load_resolver()
+    linked: dict[str, list[object]] = {t: [e.get("sid") for e in threadlog.read_events(home, t)] for t in tids}
+    for sid, chat in read_store(home)["sessions"].items():
+        for t in chat.get("threads") or []:
+            if (now := resolve(t)) in linked:
+                linked[now].append(sid)
+    return {t: list(dict.fromkeys(s for s in sids if isinstance(s, str) and s)) for t, sids in linked.items()}

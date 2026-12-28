@@ -15,7 +15,9 @@ from base import ensure_list
 if TYPE_CHECKING:
     from typing import Iterable, Mapping, TypedDict
 
+    from flags import Resolve
     from kinds import RepoWhy
+    from records_settings import RepoKindSaid
     from records_thread import Project
 
     class KnownKinds(TypedDict):
@@ -57,17 +59,20 @@ def mark_teams(projects: Iterable[Project]) -> None:
         p["team_repo"] = team_project(p, known)
 
 
-def repo_kind(p: Mapping[str, object], known: KnownKinds | None = None) -> tuple[bool, RepoWhy, str]:
+def repo_kind(
+    p: Mapping[str, object], known: KnownKinds | None = None, real: Resolve = os.path.realpath
+) -> tuple[bool, RepoWhy, str]:
     """Return whether a repo is a team's, what that comes from, and the repo it's a fork of.
 
     That's (team, why, the repo it's a fork of or ""): the kind the person pressed in Settings for the project's
     folders (repochoices.kind_set: "you"), else the kind Shabash works out (worked_kind). docs/SETTINGS.md §4.4.
+    real is repochoices.get_each's.
     """
     import repochoices  # lazy: start-up
 
     k = known_kinds() if known is None else known
-    pressed = repochoices.kind_set(k["pressed"], p.get("paths"))
-    return (pressed == "team", "you", "") if pressed else worked_kind(p, k)
+    pressed = repochoices.kind_set(k["pressed"], p.get("paths"), real)
+    return (pressed == "team", "you", "") if pressed else worked_kind(p, k, real)
 
 
 def kind_known(p: Mapping[str, object], why: RepoWhy) -> bool:
@@ -79,7 +84,7 @@ def kind_known(p: Mapping[str, object], why: RepoWhy) -> bool:
     return why != "alone" or isinstance(p.get("team"), dict)
 
 
-def worked_kind(p: Mapping[str, object], known: KnownKinds | None = None) -> tuple[bool, RepoWhy, str]:
+def worked_kind(p: Mapping[str, object], k: KnownKinds, real: Resolve) -> tuple[bool, RepoWhy, str]:
     """Work out from a repo's own facts whether it's a team's, when the person hasn't said.
 
     It's repo_kind's answer, the first of these that applies: on the person's Shabash team's repo list
@@ -89,30 +94,51 @@ def worked_kind(p: Mapping[str, object], known: KnownKinds | None = None) -> tup
     commit to its default branch (build.py's team.others: "others"); else the person's own ("alone").
 
     Access decides over commits: a tool that commits under a name of its own (Claude, T3 Code) is never a teammate.
+    k is known_kinds', and real is repochoices.get_each's.
     """
-    k = known_kinds() if known is None else known
     if p.get("key") in k["listed"]:
         return True, "list", ""
     for path in ensure_list(p.get("paths")):
-        got = k["forks"].get(os.path.realpath(path)) if isinstance(path, str) else None
+        got = k["forks"].get(real(path)) if isinstance(path, str) else None
         parent = got[2].get("parent") if isinstance(got, list) and len(got) == 3 and isinstance(got[2], dict) else None
         if isinstance(parent, str) and parent:
             return True, "fork", parent
+    others = _others(p, k, real)
+    if others is not None:  # GitHub said who has access to one of its folders: someone else there makes it a team's
+        return (True, "access", "") if others else (False, "only_you", "")
+    team = p.get("team")
+    return (True, "others", "") if isinstance(team, dict) and team.get("others") else (False, "alone", "")
+
+
+def _others(p: Mapping[str, object], k: KnownKinds, real: Resolve) -> list[str] | None:
+    """List who else can write to a repo, or None where GitHub hasn't said or your login isn't known."""
     said = [
         got[2]
         for path in ensure_list(p.get("paths"))
         if isinstance(path, str)
-        and isinstance(got := k["access"].get(os.path.realpath(path)), list)
+        and isinstance(got := k["access"].get(real(path)), list)
         and len(got) == 3
         and isinstance(got[2], list)
     ]
-    if said and k["me"]:  # GitHub said who has access to one of its folders: someone else there makes it a team's
-        import gates  # lazy: start-up
+    if not said or not k["me"]:
+        return None
+    import gates  # lazy: start-up
 
-        others = [gates.others_with_access([x for x in people if isinstance(x, str)], k["me"]) for people in said]
-        return (True, "access", "") if any(others) else (False, "only_you", "")
-    team = p.get("team")
-    return (True, "others", "") if isinstance(team, dict) and team.get("others") else (False, "alone", "")
+    return gates.others_with_access([x for people in said for x in people if isinstance(x, str)], k["me"])
+
+
+def describe_kind(p: Mapping[str, object], known: KnownKinds, real: Resolve) -> RepoKindSaid:
+    """Describe a repo for the page: whose it is, why, and who else works in it.
+
+    real is repochoices.get_each's.
+    """
+    team, why, parent = repo_kind(p, known, real)
+    return {"team": team, "why": why, "parent": parent, "teammates": teammates_of(p, known, real)}
+
+
+def teammates_of(p: Mapping[str, object], known: KnownKinds, real: Resolve) -> list[str]:
+    """List the GitHub logins of the others who can write to a repo, none where GitHub hasn't said."""
+    return _others(p, known, real) or []
 
 
 def known_kinds() -> KnownKinds:

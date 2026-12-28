@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import base, kinds
-from checklist_text import ITEM, STEP_ID, TEST_BOX, TEST_LINE, read_matched_words
+from checklist_text import ITEM, STEP_ID, TEST_BOX, TEST_LINE, as_shown, each_line, line_in_place, read_matched_words
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -99,19 +99,22 @@ def split_by(text: str) -> tuple[str, str]:
     return (text[: m.start()], m.group(1).strip()) if m else (text, "")
 
 
-def mark_check(now: str, text: str, result: str | None, problem: str, by: str, steps: bool = False) -> str | None:
-    """Return the text with its first check asking text marked with its result, or None when it has none.
+def mark_check(
+    now: str, text: str, result: str | None, problem: str, by: str, steps: bool = False
+) -> list[tuple[int, int, str]]:
+    """Return the edit that marks the first check asking for this with its result.
 
-    The line becomes "Test(how) <result>: <asked>", with " · Problem: …" and " · by <who>" when said, keeping its
-    bullet or box and its indent. steps: the text is a list's, whose checks are indented under their steps
-    (tests_in)."""
-    lines = now.splitlines()
-    for k, whole in enumerate(lines):
+    There's none when no line asks it. The line becomes "Test(how) <result>: <asked>", with " · Problem: …" and
+    " · by <who>" when said, keeping its bullet or box and its indent. steps: the text is a list's,
+    whose checks are indented under their steps (tests_in). A line ends at any break the steps' reader ends one
+    at, since a step can follow it, so a check whose words go on past one isn't found. The edit is
+    checklist_text.put_edits's. Raises UnicodeEncodeError when problem or by can't be written as text."""
+    for start, _, whole in each_line(now):
         line = whole.lstrip() if steps else whole
         box = TEST_BOX.match(line)  # a plan box's tried check: its box stays as it is
         m = TEST_LINE.match(line[box.end() :] if box else line)
         asked = split_by(read_matched_words(m, 3))[0].partition(kinds.PROBLEM)[0].strip() if m else ""
-        if m and base.make_plain_line(asked) == base.make_plain_line(text):
+        if m and base.make_plain_line(as_shown(asked)) == base.make_plain_line(text):
             how = f" ({m.group(1).strip()})" if m.group(1) else ""
             said = (
                 kinds.PROBLEM + base.make_plain_line(problem)[:200]
@@ -119,9 +122,10 @@ def mark_check(now: str, text: str, result: str | None, problem: str, by: str, s
                 else ""
             )
             who = f" · by {base.make_plain_line(by)[:40]}" if result and base.make_plain_line(by) else ""
+            (said + who).encode()  # words from a request, never bytes the file had
             bullet = whole[: len(whole) - len(line)] + (
                 line[: box.end()] if box else line[: len(line) - len(line.lstrip("-* \t"))]
             )
-            lines[k] = f"{bullet}Test{how}{' ' + result if result else ''}: {asked}{said}{who}"
-            return "\n".join(lines) + "\n"
-    return None
+            new = f"{bullet}Test{how}{' ' + result if result else ''}: {asked}{said}{who}"
+            return [line_in_place(now, (start, start + len(whole)), new)]
+    return []

@@ -68,6 +68,7 @@ GH_UNSAVED = f"Shabash doesn't know where gh is. {GH_UNSAVED_STEP}."
 
 # claude not found where Shabash looks (rule 8): said by Bring main's fix and Resume in Terminal. No full stop
 CLAUDE_UNSAVED = "Shabash doesn't know where `claude` is: Settings → Find them"
+CODEX_UNSAVED = "Shabash doesn't know where `codex` is: Settings → Find them"  # the same, for a Codex cloud session
 
 APPLE_GIT = "/usr/bin/git"  # Apple's: a stand-in that opens the command line tools' installer until they're there
 
@@ -145,6 +146,14 @@ def saved_programs() -> dict[str, str]:
     now: only a program by that name that's still there counts.
     """
     return {n: v for n, v in saved_paths().items() if tool_ok(n, v)}
+
+
+def absent_tool_notice(name: str, missing: bool) -> str:
+    """Return the id of macfix's notice for a program Shabash has no path to run.
+
+    missing: a path is saved and isn't that program any more ("gone"); otherwise none was ever saved ("none").
+    macfix.find_tool_problems names its notice with it, and sources.setup_gaps points the GitHub gap at the same id."""
+    return f"tool-{name}-{'gone' if missing else 'none'}"
 
 
 def find_program(name: str) -> str | None:

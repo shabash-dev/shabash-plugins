@@ -8,7 +8,9 @@ the last levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours. No tests of its own are as
 threads were each tested before they merged in.
 
   held(run, named, head, default, rec, company, home, pr)  why it waits, as (short reason, the sentence), or None
+  held_until(run, named, head, ...)                         the same, with the moment a yes stops being true
   is_thread_closed(home, tid)                               whether the person closed thread tid
+  closed_threads(home)                                      every thread the person closed, read in one pass
   is_thread_parked(home, tid)                               whether the person parked thread tid, in the chat holding it
   parked_of(home, tids)                                     which of tids the person parked, read in one pass
 
@@ -23,9 +25,9 @@ from __future__ import annotations
 
 import json, os, subprocess, threading, time, urllib.parse
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime
 
-import base, kinds, levers, own, prmarks, programpaths, programruns, threadid, threadstore
+import base, commitmarks, kinds, levers, own, prmarks, programpaths, programruns, threadid, threadstore
 from base import json_records, tests_way  # each JSONL line's record; how Claude is told to run tests
 
 TYPE_CHECKING = False
@@ -134,7 +136,8 @@ def open_threads(rec: ChatBranch, home: str) -> list[str]:
     """
     threads, resolve = rec.get("threads") or [], threadid.load_resolver()
     away = parked_of(home, threads)
-    return [t for t in threads if not is_thread_closed(home, t) and (resolve(t) or t) not in away]
+    closed = closed_threads(home)
+    return [t for t in threads if t not in closed and (resolve(t) or t) not in away]
 
 
 def threads_left(threads: list[str]) -> list[str]:
@@ -176,14 +179,6 @@ def at_once(run: Run, asks: Mapping[str, list[str]]) -> dict[str, tuple[str | No
     return said
 
 
-def hours_since(at: str) -> float:
-    """Return how many hours have passed since a time GitHub gave.
-
-    The time is ISO 8601, as `2026-11-21T18:02:11Z`.
-    """
-    return (datetime.now(timezone.utc) - base.parse_iso(at)).total_seconds() / 3600
-
-
 def held(
     run: Run,
     named: str,
@@ -212,6 +207,28 @@ def held(
     it files it for later, under Not started. Nor is the thread this PR (pr: {number, body} as gh lists it, when the
     caller has it) is the work of: its job is this merge, so it finishes with it.
     """
+    return held_until(run, named, head, default, rec, company, home, pr, folder, deadline, why)[0]
+
+
+def held_until(
+    run: Run,
+    named: str,
+    head: str,
+    default: str,
+    rec: ChatBranch,
+    company: str,
+    home: str,
+    pr: Mapping[str, object] | None = None,
+    folder: str | None = None,
+    deadline: float | None = None,
+    why: str = "chat-tracking",
+) -> tuple[tuple[str, str] | None, float]:
+    """Return what held says of a session's branch, and when time alone makes it untrue.
+
+    When is in seconds since the epoch, for a caller that keeps the answer (review.hold_sessions): a yes to a branch
+    behind the default lasts until the default's oldest commit it lacks is levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours
+    old. inf for a hold, or a yes to a branch that isn't behind: only an event changes those.
+    """
     import listindex  # lazy: start-up
 
     landing = prmarks.of_pr(company, pr, home) if pr else None
@@ -222,7 +239,7 @@ def held(
             "a thread of this chat isn't finished",
             f"{named} brings this chat's branch into `{default}`, and these of its threads aren't finished: "
             f"{', '.join(left)}. Finish them and merge their PRs into `{head}` first. " + still_open(left),
-        )
+        ), float("inf")
     # every open thread's branch tips are read while the PRs are, not after them: the reads share one deadline
     # (mergegate.GH_SECONDS), which a third round in a row of about a second each would pass. The answer is used
     # only for the threads the merged PRs don't account for.
@@ -234,7 +251,9 @@ def held(
     tips_read = pool.submit(_landed, run, head, default, [b for t in threads for b in mine[t]])
     try:
         local = Local(folder, deadline, why)
-        return _held_after(run, named, head, default, threads, mine, tips_read, company, home, local)
+        prs = _read_prs(run, head, default, company, home)
+        hold = _held_after(prs, named, head, default, threads, mine, tips_read, company, home, local)
+        return hold, float("inf") if hold or isinstance(prs, str) else prs.until
     finally:
         pool.shutdown(wait=True)
 
@@ -243,13 +262,14 @@ class PrsRead:
     """Hold what GitHub says of the PRs into a chat's branch, and how far it is behind the default branch.
 
     still: the PRs into it still open; merged, the threads of those merged into it; commits, how many the default branch has that
-    it doesn't; behind_hours, the hours since the default branch moved past their merge base (inf where GitHub lists
-    no date). A plain class: the hooks carry this file and don't import typing."""
+    it doesn't; until, when being behind starts to hold it, in seconds since the epoch: MERGE_BEHIND_DEFAULT_HOURS_MAX after
+    the default branch moved past their merge base (inf when it isn't behind, -inf where GitHub lists no date). A plain
+    class: the hooks carry this file and don't import typing."""
 
-    __slots__ = ("still", "merged", "commits", "behind_hours")
+    __slots__ = ("still", "merged", "commits", "until")
 
-    def __init__(self, still: list[int], merged: set[str | None], commits: int, behind_hours: float) -> None:
-        self.still, self.merged, self.commits, self.behind_hours = still, merged, commits, behind_hours
+    def __init__(self, still: list[int], merged: set[str | None], commits: int, until: float) -> None:
+        self.still, self.merged, self.commits, self.until = still, merged, commits, until
 
 
 def _read_prs(run: Run, head: str, default: str, company: str, home: str) -> PrsRead | str:
@@ -281,10 +301,12 @@ def _read_prs(run: Run, head: str, default: str, company: str, home: str) -> Prs
         merged = {prmarks.of_pr(company, x, home) for x in listed}
         count, *moved_at = (said["behind"][0] or "").split()
         commits = int(count)
-        behind_hours = 0.0 if not commits else hours_since(moved_at[0]) if moved_at else float("inf")
+        until = float("inf") if not commits else float("-inf")
+        if commits and moved_at:
+            until = base.parse_iso(moved_at[0]).timestamp() + levers.MERGE_BEHIND_DEFAULT_HOURS_MAX * 3600
     except (ValueError, KeyError, TypeError):
         return said["open"][1] or said["merged"][1] or said["behind"][1] or "gh gave no answer"
-    return PrsRead(still, merged, commits, behind_hours)
+    return PrsRead(still, merged, commits, until)
 
 
 def _not_brought_in(
@@ -315,7 +337,7 @@ def _not_brought_in(
         return (why,)
     out = [t for t in out if not any(tips.get(b) in landed for b in mine[t] if tips.get(b))]
     if out and local and local.folder:
-        marks = _stamps(home)  # read once, for every thread left
+        marks = commitmarks.read_stamps(home)  # read once, for every thread left
         out = [
             t
             for t in out
@@ -325,7 +347,7 @@ def _not_brought_in(
 
 
 def _held_after(
-    run: Run,
+    prs: PrsRead | str,
     named: str,
     head: str,
     default: str,
@@ -336,11 +358,9 @@ def _held_after(
     home: str,
     local: Local | None = None,
 ) -> tuple[str, str] | None:
-    """Hold a merge once the threads' branch tips are being read, as held does.
+    """Hold a merge by the PRs into its branch, then its threads, then how far behind it is.
 
-    tips_read is that read. The PRs into head and how far behind default it is are read while the tips are, then
-    each hold is checked in turn."""
-    prs = _read_prs(run, head, default, company, home)
+    prs is what _read_prs said of them, read while the threads' branch tips are; tips_read is that read."""
     if isinstance(prs, str):
         return (
             UNREAD,
@@ -368,7 +388,7 @@ def _held_after(
             f"`{head}`: {', '.join(out)}. Each one's PR has to be merged into `{head}` first.",
         )
     # behind only by what the default branch took in its last levers.MERGE_BEHIND_DEFAULT_HOURS_MAX hours: let it in
-    if prs.commits and prs.behind_hours > levers.MERGE_BEHIND_DEFAULT_HOURS_MAX:
+    if time.time() > prs.until:
         n = prs.commits
         return (
             f"this chat's branch is behind {default}",
@@ -403,20 +423,8 @@ class Local:
         return r.stdout if r.returncode == 0 else None
 
 
-def _stamps(home: str) -> list[dict[str, object]]:
-    """List every commit stamp the hooks have written, oldest first.
-
-    They're read from commit-marks.jsonl, [] with none yet.
-    """
-    try:
-        # a line cut off mid-write holds no stamp; the whole ones do
-        return list(json_records(own.read_lines(os.path.join(home, "commit-marks.jsonl"))))
-    except OSError:  # nothing stamped yet: no commit of any thread to look at
-        return []
-
-
 def _on_default(
-    local: Local, default: str, marks: list[dict[str, object]], company: str, tid: str, branches: list[str]
+    local: Local, default: str, marks: commitmarks.Marks, company: str, tid: str, branches: list[str]
 ) -> bool:
     """Whether everything a task made in this repo is already on the default branch.
 
@@ -510,11 +518,26 @@ def is_thread_closed(home: str, tid: str) -> bool:
 
     A close asked this turn and not yet handed over isn't here: pending_closes has it, for its own chat.
     """
-    key = f"|thread:{tid}"
-    if any(k.endswith(key) for k, _ in _handed(home)):
-        return True
+    return tid in closed_threads(home)
+
+
+def closed_threads(home: str) -> set[str]:
+    """Return every task the person closed and hasn't opened again since.
+
+    It's the rule is_thread_closed keeps. decisions.json and the closes still waiting are each read once, however many tasks the caller asks about.
+    """
+    handed = {_thread_named(k) for k, _ in _handed(home)}
     work, threads = _decided(home)
-    return _state(threads.get(tid)) != "open" and any(k.endswith(key) and _away(v) for k, v in work.items())
+    decided = {_thread_named(k) for k, v in work.items() if _away(v)}
+    return (handed | {t for t in decided if _state(threads.get(t)) != "open"}) - {""}
+
+
+def _thread_named(key: str) -> str:
+    """Return the thread ID a decision's key names, or "" when it's about something else.
+
+    A thread's key is "<company>|thread:<id>".
+    """
+    return key.partition("|thread:")[2]
 
 
 def let_go(home: str, since: Mapping[str, float]) -> set[str]:
@@ -546,7 +569,7 @@ def let_go(home: str, since: Mapping[str, float]) -> set[str]:
     return {t for t in since if over(t)}
 
 
-_COMMITTED: tuple[tuple[str, int, int], dict[str, float]] | None = None
+_COMMITTED: tuple[commitmarks.Marks, dict[str, float]] | None = None
 
 
 def read_commit_times(home: str) -> dict[str, float]:
@@ -559,17 +582,13 @@ def read_commit_times(home: str) -> dict[str, float]:
     the file changes: a folder of repos asks once for each.
     """
     global _COMMITTED
-    try:
-        st = own.read_stat(os.path.join(home, "commit-marks.jsonl"))
-    except OSError:  # nothing stamped yet
-        return {}
-    key = (home, st.st_mtime_ns, st.st_size)
-    if _COMMITTED is None or _COMMITTED[0] != key:
-        _COMMITTED = (key, _newest_commits(_stamps(home)))
+    stamps = commitmarks.read_stamps(home)
+    if _COMMITTED is None or _COMMITTED[0] is not stamps:
+        _COMMITTED = (stamps, _newest_commits(stamps))
     return _COMMITTED[1]
 
 
-def _newest_commits(stamps: list[dict[str, object]]) -> dict[str, float]:
+def _newest_commits(stamps: commitmarks.Marks) -> dict[str, float]:
     """committed, from the stamps in the order they were written."""
     made: dict[str, float] = {}  # each commit's first stamp's time
     whose: dict[str, object] = {}  # and the thread its last stamp names; none once taken back

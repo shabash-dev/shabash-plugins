@@ -104,7 +104,7 @@ PROFILE: dict[str, object] = dict(
     **{**agent_shared.HOOKS_ONLY, "tells_passed": True},
     hooks_say=(
         "They also run when a step fails.",
-        "Shabash reads a folder's commit and uncommitted changes with git before and after Goose runs a task's check "
+        "Shabash reads a folder's commit and uncommitted changes with git before and after Goose runs a thread's check "
         "there.",
     ),
     **agent_shared.NO_HELPER,

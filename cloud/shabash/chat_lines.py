@@ -45,6 +45,7 @@ def after(lead: str, line: str) -> Card:
 # by tests/test_cloud_sends.py)
 # a step made around gh, which any merge block turns on (mergeroutes)
 MESSAGE_GIVEN = "Gave your agent your message"  # give_message.give: the person's words from a session's row
+MESSAGE_FROM_ORCHESTRATOR = "Gave your agent a message from your orchestrator"  # and one that session sent
 HELD_ROUTE = Card("Held a merge made around gh pr merge", place="step:merge")
 HELD_OPENED = Card("Held a PR opened around gh pr create", place="step:merge")  # a PR opened through the API
 HELD_MARKED_READY = Card("Held a PR marked ready around gh pr ready", place="step:merge")  # a mark-ready, the same
@@ -74,21 +75,21 @@ NO_DEFAULT_NEXT = "Check the repo's GitHub address in Shabash's Settings"
 # threadgate: a task's one branch, its PR's base, and an agent's push and PR
 AGENT_PUSH_CHAT = "Held an agent's push: its chat does that"
 AGENT_PR_CHAT = "Held an agent's PR: its chat opens it"
-AGENT_PUSH = "Held an agent's push: the chat pushes its task's branch"
-AGENT_PR = "Held an agent's PR: the chat opens its task's PR"
-OTHER_BRANCH_NEW = "Held a commit on {branch}, another task's branch: told Claude to make a new one"
-OTHER_BRANCH_USE = "Held a commit on another task's branch: told Claude to use {mine}"
-OTHER_BRANCH = "Held a commit on another task's branch"
-NOT_ITS_BRANCH_USE = "Held a commit on {branch}, not this task's branch: told Claude to use {mine}"
-NOT_ITS_BRANCH = "Held a commit on {branch}, not this task's branch"
+AGENT_PUSH = "Held an agent's push: the chat pushes its thread's branch"
+AGENT_PR = "Held an agent's PR: the chat opens its thread's PR"
+OTHER_BRANCH_NEW = "Held a commit on {branch}, another thread's branch: told Claude to make a new one"
+OTHER_BRANCH_USE = "Held a commit on another thread's branch: told Claude to use {mine}"
+OTHER_BRANCH = "Held a commit on another thread's branch"
+NOT_ITS_BRANCH_USE = "Held a commit on {branch}, not this thread's branch: told Claude to use {mine}"
+NOT_ITS_BRANCH = "Held a commit on {branch}, not this thread's branch"
 AGENT_ON_DEFAULT = "Held an agent's commit on {default}: told it to make a branch of its own"
-NO_DEFAULT_PR = "Held a PR for a task into the default branch: Shabash can't tell which branch that is"
-INTO_DEFAULT = "Held a PR into {base}: told Claude to open this task's PR into {default}"
+NO_DEFAULT_PR = "Held a PR for a thread into the default branch: Shabash can't tell which branch that is"
+INTO_DEFAULT = "Held a PR into {base}: told Claude to open this thread's PR into {default}"
 INTO_CHAT = "Held a PR into {base}: told Claude to open it into {chat}"
 # holds whose rule is their whole story: said by the rule
 HELD_BY_RULE = {
     "R-own-files": "Held an edit to Shabash's own settings: they're yours",
-    "R-thread-files": "Held a hand edit to a task's list, spec or plan: Shabash writes those",
+    "R-thread-files": "Held a hand edit to a thread's list, spec or plan: Shabash writes those",
     "R-settings-files": "Held an edit to Claude Code's settings in a chat Shabash opened",
     "R-docs-copy": "Held a write outside the docs copy this chat makes",
     "R-agent-folder": "Held an agent sent to work in this session's folder: it gets a worktree",
@@ -98,14 +99,14 @@ HELD_BY_RULE = {
 MERGE_ALLOWED = "Merge allowed: "  # then what it passed, joined by " · "
 
 # Tasks: one named, filed, parked or closed, and its branch
-STARTED = "Started a task: {task}"
+STARTED = "Started a thread: {task}"
 FILED = "Added to Backlog: {task}"
 PARKED = "Moved {task} to Backlog"
 CLOSING = "Closing {task} when this turn ends"
 BRANCH_YOURS = "Named branch {name}, for you to make"
 BRANCH_OFF = "Named branch {name}, off {chat}"
 BRANCH_OFF_DEFAULT = "Named branch {name}, off the default branch"
-OFFERED = "Showed Claude {n} open task{s}, to ask if this message carries one on"
+OFFERED = "Showed Claude {n} open thread{s}, to ask if this message carries one on"
 
 # Git: commits and PRs linked to their task
 LINKED = "Linked {what} to {task}"
@@ -113,15 +114,15 @@ ONE_COMMIT, COMMITS = "commit {sha}", "{n} commits"  # LINKED's what
 PR_LINKED = "Linked PR #{number} to {task}"
 PR_INTO_CHAT = "Linked PR #{number} to {task}, into this chat's branch"
 PR_INTO = "Linked PR #{number} to {task}, into {base}"
-BROUGHT_ONE = "Claude brought its agent's work onto its task's branch"
-BROUGHT = "Claude brought {n} agents' work onto their tasks' branches"
+BROUGHT_ONE = "Claude brought its agent's work onto its thread's branch"
+BROUGHT = "Claude brought {n} agents' work onto their threads' branches"
 
 # Sends: what Shabash asked of the agent, as a message came in or a turn ended
 SENT_NEXT = "Sent Claude on to its next step: "  # then the step
 SENT_LATER = "Sent Claude on to the work it filed for later: {task}"
 SENT_FIX = "Sent Claude back to fix: {what}"
-SENT_LEFT = "Sent Claude back to finish or hand off the task it left ({task})"
-SENT_BRING = "Sent Claude back to bring its agents' work onto their tasks' branches"
+SENT_LEFT = "Sent Claude back to finish or hand off the thread it left ({task})"
+SENT_BRING = "Sent Claude back to bring its agents' work onto their threads' branches"
 SENT_ASKS = "Sent Claude to check each of your asks in this chat was done"
 SENT_MERGE = "Sent Claude to merge PR #{n}"
 SENT_MERGE_WAIT = "Sent Claude to merge PR #{n} once its checks pass"
@@ -150,7 +151,7 @@ PLACES = {
     "block:commit-checks": "Workflow → Commit → Checks to run first",
     "block:no-keys": "Workflow → Commit → Never commits a key",
     "block:no-shortcuts": "Workflow → Commit → Never adds a known shortcut",
-    "block:own-branch": "Workflow → Commit → Commits only on its task's own branch",
+    "block:own-branch": "Workflow → Commit → Commits only on its thread's own branch",
     "block:no-force-push": "Workflow → Push → Never force-pushes",
     "block:merge-or-rebase": "Workflow → Push → Updates its branch only the way you chose",
     "block:who-does-git": "Workflow → Push → Takes only the git steps you allow",
@@ -158,7 +159,7 @@ PLACES = {
     "block:pr-size": "Workflow → PR → Keeps a PR to about the repo's size",
     "block:review-first": "Workflow → PR → Adds Claude's review before the PR is ready",
     "block:checks-before-merge": "Workflow → Merge → Require GitHub checks to pass",
-    "block:thread-order": "Workflow → Merge → Merge tasks in order",
+    "block:thread-order": "Workflow → Merge → Merge threads in order",
     "block:teammate-approves": "Workflow → Merge → Require a teammate's approval",
     "block:main-checks": "Workflow → Merge → Checks to run first",
     "R-plan-first": "Workflow → Plan → Saves a plan before a big change",

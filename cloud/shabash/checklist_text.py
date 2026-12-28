@@ -5,12 +5,14 @@ and keeps no state, so it holds nothing a test sets. Standalone (kinds.py alone)
 
 from __future__ import annotations
 
-import datetime, re
+import bisect, datetime, re
 import kinds, levers
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
+    from typing import Iterable, Iterator
+
     from kinds import StepKind, StepResult
     from records_carried import ListStep
 
@@ -156,14 +158,24 @@ def step_line(item: ListStep, line: str) -> None:
             item["result"] = _RESULT_LOOKUP[result]
 
 
+def list_parts(text: str) -> tuple[int, int]:
+    """Return where a list's own steps end and where its follow-ups begin.
+
+    Each is the text's end when it has none. The steps end at In review or Follow-up, whichever comes first. For every
+    reader and writer of a list, so a step is counted the same by both: a heading starts after a newline, never after
+    another line break inside a line."""
+    m = FOLLOW.search(text)
+    end, follow = m.span() if m else (len(text), len(text))
+    r = REVIEW.search(text[:end])  # In review's steps aren't the work (review_in)
+    return (r.start() if r else end), follow
+
+
 def parse_checklist(text: str) -> tuple[list[ListStep], list[str]]:
     """Parse a list's text into its steps and its follow-ups not yet started.
 
     The steps are those above Follow-up, each with the lines indented under it (step_line)."""
-    m = FOLLOW.search(text)
-    head, tail = (text[: m.start()], text[m.end() :]) if m else (text, "")
-    r = REVIEW.search(head)
-    head = head[: r.start()] if r else head  # In review's steps aren't the work (review_in)
+    end, below = list_parts(text)
+    head, tail = text[:end], text[below:]
     items: list[ListStep] = []
     last: ListStep | None = None  # the step the indented lines below belong to; a `[>]` one takes none
     for line in head.splitlines():
@@ -180,6 +192,46 @@ def parse_checklist(text: str) -> tuple[list[ListStep], list[str]]:
     follow = [x.group(2) for x in map(ITEM.match, lines) if x and x.group(1) not in ">xX"]
     follow += [t for l in lines if not ITEM.match(l) and (t := follow_text(l)) is not None]
     return items, follow
+
+
+def each_line(text: str, start: int = 0, stop: int | None = None) -> Iterator[tuple[int, int, str]]:
+    """Give each line between two places in a list, split as the reader splits it, with where it is.
+
+    That's where it starts, where the next one does, and its words without its line ending."""
+    for line in text[start:stop].splitlines(keepends=True):
+        yield start, start + len(line), line.splitlines()[0]
+        start += len(line)
+
+
+def as_shown(text: str) -> str:
+    """Return text read to be written back as it's read to be shown: a byte that isn't text is U+FFFD."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def line_in_place(text: str, at: tuple[int, int], line: str) -> tuple[int, int, str]:
+    """Return the edit that puts a new line in place of the one between two places.
+
+    The old one's line ending isn't counted. What follows a line break other than a newline starts a line of its own,
+    so it's never read as part of the new one."""
+    start, end = at
+    return (start, end, line) if text[end : end + 1] in ("", "\n") else (start, end + 1, line + "\n")
+
+
+def put_edits(raw: str, edits: Iterable[tuple[int, int, str]]) -> str:
+    """Return a file's text with each edit's words put in place of what was from its start to its end.
+
+    An edit is (start, end, words), as an editor's is in the Language Server Protocol, and none overlaps another. raw
+    has the file's own line endings; the edits' places and words are as if each were one newline, as the text is read
+    everywhere else. A newline in the words becomes the file's first line ending. All else stays as it is."""
+    first = re.search(r"\r\n?|\n", raw)
+    ending = first.group() if first else "\n"
+    # where each two-character ending is in the text as read, where it's one character
+    pairs = [m.start() - k for k, m in enumerate(re.finditer("\r\n", raw))]
+    out, at = [], 0
+    for start, end, words in sorted(edits):
+        out += [raw[at : start + bisect.bisect_left(pairs, start)], words.replace("\n", ending)]
+        at = end + bisect.bisect_left(pairs, end)
+    return "".join(out) + raw[at:]
 
 
 def kinds_done(items: list[ListStep]) -> dict[str, int]:

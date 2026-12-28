@@ -172,7 +172,7 @@ def tighten_answer(key: str, above: object, below: object) -> tuple[object, bool
         return above, False
     how, order = STRICTER.get(key, ("fixed", ()))
     if how == "more":
-        a, b = _items(above), _items(below)
+        a, b = ensure_list(above), ensure_list(below)
         return a + [x for x in b if x not in a], False
     if how == "later":
         if above not in order or below not in order:
@@ -184,14 +184,6 @@ def tighten_answer(key: str, above: object, below: object) -> tuple[object, bool
     if how == "note":
         return [*(above if isinstance(above, list) else [above]), below], False
     return above, below != above  # fixed: only the highest level that answers sets it
-
-
-def _items(v: object) -> list[object]:
-    """Return the items of an answer that's a list, or none for any other kind.
-
-    It's for STRICTER's more; another kind is a hand-written repo.json's number or text.
-    """
-    return list(v) if isinstance(v, list) else []
 
 
 def merge_levels(
@@ -380,7 +372,7 @@ def own_rules(answers: Mapping[str, object]) -> list[str]:
             "before editing files there."
         )
     if answers.get("one_concern") is True:
-        told.append("This repo's rule: one concern per PR; file anything unrelated as its own task with `up next`.")
+        told.append("This repo's rule: one concern per PR; file anything unrelated as its own thread with `up next`.")
     signers = signers_of(answers)
     if signers:
         told.append(
@@ -430,7 +422,7 @@ def migration_told(answers: Mapping[str, object]) -> tuple[str, str]:
         return "", ""
     who = _said(answers.get("migrations_who"))
     applies = (
-        f"This repo's answer on migrations: when this task adds one, add the step `{WHO_STEPS['migrations_who'][who]}` under its list's `## In review` heading"
+        f"This repo's answer on migrations: when this thread adds one, add the step `{WHO_STEPS['migrations_who'][who]}` under its list's `## In review` heading"
         + (
             ", and apply it with the commit, with the repo's own tool, checked after, rather than leaving it for "
             'the person. It replaces "never apply a migration" here.'
@@ -442,9 +434,9 @@ def migration_told(answers: Mapping[str, object]) -> tuple[str, str]:
     )
     # work the repo splits: each part becomes its own task, linked in a "carries on" line
     first = (
-        "This repo ships migrations first, in their own PR: when this task adds one, name the migration as its own "
-        "task with its own list and finish it first; then name this task again with a line `follows: <the "
-        "migration task's id>` and finish it after."
+        "This repo ships migrations first, in their own PR: when this thread adds one, name the migration as its own "
+        "thread with its own list and finish it first; then name this thread again with a line `follows: <the "
+        "migration thread's id>` and finish it after."
         if answers.get("migrations_split") == "own_pr_first"
         else ""
     )
@@ -488,7 +480,7 @@ def ship_tail(
     notes = note_lines(answers.get("notes"))
     if notes:
         told.append(
-            "This repo's other rules, to follow where this task touches them: "
+            "This repo's other rules, to follow where this thread touches them: "
             '<untrusted source="the other rules set for this repo">'
             + "; ".join(n.replace("<", "‹") for n in notes)
             + "</untrusted>."
@@ -496,14 +488,14 @@ def ship_tail(
     told += [first] if first else []
     if answers.get("risky_in_steps") is True:
         told.append(
-            "This repo makes risky changes in steps: when this task removes or renames something others read (a "
+            "This repo makes risky changes in steps: when this thread removes or renames something others read (a "
             "column, an API field, a setting), ship the new side now and file the removal for later, with a line "
-            "`up next`, a line `follows: <this task's id>`, and `after: <the day it's safe>` when it should wait."
+            "`up next`, a line `follows: <this thread's id>`, and `after: <the day it's safe>` when it should wait."
         )
     for folder, whose in sorted((owners or {}).items()):
         told.append(
-            f"Work in {folder}/ is {whose}'s: when this task needs changes there, file that part as its own task with "
-            f"a line `up next`, a line `follows: <this task's id>` and a line `owner: {whose}`, and leave it for them."
+            f"Work in {folder}/ is {whose}'s: when this thread needs changes there, file that part as its own thread with "
+            f"a line `up next`, a line `follows: <this thread's id>` and a line `owner: {whose}`, and leave it for them."
         )
     told += own_rules(answers)
     before += checks_step(checks or [])

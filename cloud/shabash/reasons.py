@@ -158,11 +158,6 @@ REASONS = {
     "cloud": Reason(
         "opening your cloud sessions' to-do lists, encrypted for this Mac", "the Cloud sessions step in Setup"
     ),
-    "codex-cloud": Reason(
-        "your Codex Cloud task titles, status, environment, direct URLs, change counts, review markers and attempt "
-        "counts, through your own codex",
-        "the Codex cloud tasks row in Settings → Connections",
-    ),
     "editor": Reason("opening your work in your editor", f"{PRESSED} Chat"),
     "policy": Reason("your company's settings for Shabash", "your company's settings for Shabash, which always apply"),
     "issues": Reason(

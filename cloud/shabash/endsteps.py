@@ -7,14 +7,13 @@ Pure text: it reads the steps it's given and touches no file, so the hook and th
 
 from __future__ import annotations
 
-import re
+import functools, re
 import base, kinds
 from checklist_text import FOLLOW, ITEM, REVIEW, REVIEW_HEAD, item_line, STEP_ID, after_review, has_under, review_start
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
-    from typing import Iterable
     from records_carried import ListFile, ListStep
 
 
@@ -79,17 +78,18 @@ LAST_ENDS = (
 LAST_STEPS = {x.lower() for x in LAST_ENDS}  # as two steps are compared
 
 
-def git_step(c: ListFile | None) -> int | None:
+def git_step(c: ListFile | None, steps: list[ListStep] | None = None) -> int | None:
     """Return the position of the list's git step, wherever it sits, or None when it has none.
 
     Claude adds steps below it as the work goes on, so a step added under "Committed, with the tests passing" must
     not make the row ready to finish with that step open. The last step in Shabash's words, else the last step when
     it's about git. A typed thread's list has none, whatever its asks say: its asks are the work, and whether it
     landed is its PR's to say, by number. A moved one's is still its old list's, read so: its record keeps no git
-    step of its own, the move marked only which steps were Shabash's."""
+    step of its own, the move marked only which steps were Shabash's. steps: the list's steps as a writer has just read
+    them, in place of c's."""
     if c and c.get("recorded") and not c.get("moved"):
         return None
-    items = c["items"] if c else []
+    items = steps if steps is not None else c["items"] if c else []
     for k in range(len(items) - 1, -1, -1):
         t = base.make_plain_line(items[k]["text"]).lower()
         if t in LAST_STEPS or t.startswith("merged into "):
@@ -108,16 +108,23 @@ def find_ending_steps(c: ListFile | None) -> set[int]:
         made = repo_rules.made_steps()
     except ImportError:  # the receipt's copy (plugin/scripts) carries no repo_rules: the git and check steps alone
         made = set()
-    return {j for j, i in enumerate((c["items"] if c else [])) if shabash_step(i["text"], made)}
+    ours = _own_words(frozenset(made))
+    return {j for j, i in enumerate((c["items"] if c else [])) if shabash_step(i["text"], ours)}
 
 
-def shabash_step(text: str, made: Iterable[str]) -> bool:
+@functools.lru_cache(maxsize=4)  # one set of steps in a run: worked out once, not for each step of each list
+def _own_words(made: frozenset[str]) -> frozenset[str]:
+    """Return Shabash's own words for how old work ended, as two steps are compared.
+
+    made: repo_rules.made_steps."""
+    return frozenset(base.make_plain_line(x).lower() for x in (*made, *LAST_ENDS, CHECKED, CHECKED_PR, CHECKED_SELF))
+
+
+def shabash_step(text: str, ours: frozenset[str]) -> bool:
     """Whether a step is in Shabash's own words for how old work ended: git, a check or a repo step.
 
-    made: repo_rules.made_steps. By its words only: a step of the work that names git ("Fix the commit parser") is
-    the work."""
+    ours: _own_words. By its words only: a step of the work that names git ("Fix the commit parser") is the work."""
     t = base.make_plain_line(text).lower()
-    ours = {base.make_plain_line(x).lower() for x in (*made, *LAST_ENDS, CHECKED, CHECKED_PR, CHECKED_SELF)}
     return t in ours or t.startswith(
         ("checks pass: ", "merged into ", "pr open with ci green, waiting for sign-off from ")
     )

@@ -165,8 +165,7 @@ PROFILE: dict[str, object] = dict(
     # in ~/.cursor/hooks.json (cursor.com/docs/agent/hooks). A matcher is a regex over its own tool name (hook_tools). A
     # shell command is checked before it runs, an edit in preToolUse; either is refused with its reason
     # (agentio.decide). It has no event for "the agent is asking you". No entry on preCompact, which hook_events maps:
-    # it only watches, its one output a user_message for the person (cursor.com/docs/agent/hooks, preCompact), so it
-    # can't hand the agent the note compact_note gives Claude Code
+    # Shabash says nothing at a compaction
     hook_entries={
         "sessionStart": [(None, "session_event.py")],
         "sessionEnd": [(None, "session_end.py")],
@@ -193,8 +192,10 @@ PROFILE: dict[str, object] = dict(
     # where its entry does something Claude Code's words (hooks_claude.WHAT) don't say
     hook_what={
         ("beforeSubmitPrompt", "session_event.py"): ("Notes that Cursor started working.",),
-        ("sessionStart", "session_event.py"): ("Notes that a Cursor chat started.",),
-        ("sessionEnd", "session_end.py"): ("Notes that the chat ended.",),  # no copy is made then (archived_at_end)
+        ("sessionStart", "session_event.py"): ("Notes that a Cursor chat started, and in which window.",),
+        ("sessionEnd", "session_end.py"): (
+            "Notes that the chat ended, and in which window.",
+        ),  # no copy is made then (archived_at_end)
         # after the edits every agent's entry refuses (hooks_claude.EDITS_REFUSED)
         ("preToolUse", "before_tool.py"): (
             "Refuses a merge through GitHub's MCP tool where a block you added holds merges, and names the gh pr merge "
@@ -208,6 +209,7 @@ PROFILE: dict[str, object] = dict(
         ("postToolUse", "session_event.py"): (
             "Notes that Cursor is still working.",
             "Notes that a check Cursor ran for its thread passed.",
+            agent_shared.incoming_says("Cursor"),
             agent_shared.same_file_says("Cursor"),
         ),
         ("postToolUseFailure", "session_event.py"): ("Notes that a check Cursor ran for its thread failed.",),

@@ -36,8 +36,7 @@ TOOLS = {
 # user_exit), and Notification says the agent waits on the person (notification_type permission_prompt or
 # elicitation_dialog), its session's ID as sessionId (HOOK_FIELDS). Not here: PermissionRequest, whose input the
 # reference doesn't give, so its Notification stands for it; SubagentStart, which has no PascalCase name, so an
-# agent's start and end can't be paired (NO_AGENTS); and PreCompact, notification only, so it can't hand the agent
-# its note (says_compacted)
+# agent's start and end can't be paired (NO_AGENTS); and PreCompact, at which Shabash says nothing
 CLAUDE_NAMED = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "Notification")
 
 # its input's own field names, each as Claude Code's: Notification's input names its session sessionId, in the

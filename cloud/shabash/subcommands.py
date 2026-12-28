@@ -17,7 +17,6 @@ import os, re
 # fails lint (tools/runs_check.py), so a change that runs a new one adds it here, and Setup says it.
 RUNS = {
     "git": (
-        "branch",
         "check-ref-format",
         "config",
         "describe",

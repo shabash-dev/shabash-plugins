@@ -207,7 +207,7 @@ def refused(head: str, base: str, n: int, limit: str, unread: str) -> str:
 
     return (
         f"`{head}` is {n:,} changed lines against `{base}`, over {limit} for one PR.{unread} Split what can be "
-        f"split into PRs under the size, each into `{base}`: keep the first part's steps on this task's list, "
+        f"split into PRs under the size, each into `{base}`: keep the first part's steps on this thread's list, "
         f"{note_text.FILE_REST}. Move the first part to a branch of its own from `{base}`, check it works and open its "
         f"PR. If it can't be split, add a line `{REASON_LINE}` to the PR's description, on a line of its own, and run "
         "it again."

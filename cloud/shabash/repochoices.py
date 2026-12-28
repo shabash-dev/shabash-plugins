@@ -7,15 +7,16 @@ Anyone who can push to the repo could write a committed file.
   set_choice(root, key, v)  saves one, from Settings or the rules map
   checks_left(root)         the earlier checks an open list can still name; forget_checks_left(root, gone) after
   set_checks(root, req, rel) the checks the repo gets on every change and before a release, from Workflow
-  set_blocks(root, ids)     the blocks the person added for the repo (blocks.py), from Workflow
+  set_block(root, id, on)   one block the person adds for the repo or removes (blocks.py), from Workflow
   set_git_who(root, value)  how far their agent takes git there, the who-does-git block's value, from the same tab
   set_merges(root, picks)   who merges PRs there, from the same tab
+  set_decisions(root, on)   whether each PR from the repo lists its task's decisions, from the same tab
   merges_shown(roots)       who merges, as Setup's Who merges? shows it for all of these repos
   set_merges_each(roots, picks)  that screen's Continue
   own_merges(saved, root)   who merges there, the person's own pick or Setup's answer, before the team's blocks
   ticks_change(allowed, repos)  the ticked folders are about to change: a repo that leaves keeps Setup's answer as it is
   team_each(roots)          what each repo's team shares in its .shabash/blocks.json, beside the person's own, for that tab
-  set_team(root, found)     the team's blocks as last read from the default branch (teamblocks.py)
+  set_teams(found)          each repo's team's blocks, saved as they're read from its default branch (teamblocks.py)
   use_team(root)            Use these: the team's blocks hold for the person too, and follow the team's file from then on
   see_team(root, ids)       which of the team's blocks the person has seen, so a later one shows as new until then
   turn_off(root)            Turn blocks off: the person's own and the team's, for them only
@@ -43,6 +44,8 @@ Anyone who can push to the repo could write a committed file.
   git_who      the who-does-git block's value (kinds.GIT_WHO_CHOICES), unset until picked (blocks.GIT_WHO_DEFAULT)
   merge_feature  who merges a PR into the feature branch, "agent" or "you" (kinds.MERGE_WHO_CHOICES)
   merge_main     the same for a merge into the default branch; each unset until picked (blocks.MERGE_DEFAULT)
+  decisions    true: each PR's description lists its task's decisions, where the repo's own rules.json doesn't say
+               (gates.decisions_written). Off until turned on, for this repo alone
   kind         "own" or "team", This repo is: Mine or A team's, under each folder of its project (repokind.repo_kind)
   required     the ids of the checks this repo gets on every change, read by read_standard(); not there until chosen
                here, so your choice for every repo (checks.json's standard) holds: the Workflow tab sets the repo
@@ -56,8 +59,9 @@ it left with until it's ticked again (ticks_change); get_choices() gives it as t
 picked for it on Workflow (and what older builds' Setup saved there).
 
 Kept in ~/.shabash/repo-choices.json by the repo's real path: its main checkout's, which every checkout of it reads
-(gitplace.main_checkout, repotop.choices). Standard library, base, blocks, flags, kinds, own and reads only: the hooks
-carry a copy (mac/build.sh).
+(gitplace.main_checkout, repotop.choices). What one repo's record says is choicerecord.py's; this module keeps the file
+and each save's turn. Standard library, base, blocks, choicerecord, flags, kinds, own and reads only: the hooks carry a
+copy (mac/build.sh).
 """
 
 from __future__ import annotations
@@ -71,9 +75,10 @@ import os, threading
 
 TYPE_CHECKING = False  # typing is for the type checker only: the hook before every tool step imports this
 if TYPE_CHECKING:
-    from typing import Callable, Dict, List, Mapping, Optional, TypedDict
+    from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, TypedDict
 
-    from kinds import GitWhoChoice, MergeWhoChoice
+    from flags import Resolve
+    from kinds import MergeWhoChoice
     from records_settings import RepoChoicesRepo, RepoTeamBlocks
     from records_chats import SetupMerging
 
@@ -89,7 +94,7 @@ if TYPE_CHECKING:
         release: List[str]  # before a release
 
 
-import blocks, flags, kinds, own, reads
+import blocks, choicerecord, flags, kinds, own, reads
 
 KEYS = ("checks", "checks_main")
 MERGES = ("merge_feature", "merge_main")  # who merges each kind of PR (set_merges)
@@ -146,13 +151,15 @@ def get_choices(root: object) -> Choices:
     return _of(saved_all(), root)
 
 
-def get_each(roots: List[str]) -> List[Choices]:
+def get_each(roots: List[str], real: "Optional[Resolve]" = None) -> List[Choices]:
     """Return the person's choices for each of several repos, reading the file once.
 
-    Each is as get_choices() gives it.
+    Each is as get_choices() gives it. real: a caller's os.path.realpath that keeps where each path was until its own
+    answer is done. It finds what's saved for a repo; whether a folder is ticked is asked of the disk each time
+    (flags.in_folders).
     """
     saved = saved_all()
-    return [_of(saved, r) for r in roots]
+    return [_of(saved, r, real) for r in roots]
 
 
 def added_anywhere(block: str) -> bool:
@@ -171,7 +178,10 @@ def checks_kept() -> List[List[str]]:
     return [
         c
         for x in saved_all().values()
-        for c in (_commands(ensure_object(x).get("checks")), *_checks_left(ensure_object(x)))
+        for c in (
+            choicerecord.read_commands(ensure_object(x).get("checks")),
+            *choicerecord.read_checks_left(ensure_object(x)),
+        )
     ]
 
 
@@ -180,16 +190,7 @@ def checks_left(root: str) -> List[List[str]]:
 
     They're the repo at root's checks_left.
     """
-    return _checks_left(_entry(saved_all(), root))
-
-
-def _checks_left(d: Mapping[str, object]) -> List[List[str]]:
-    """Return the earlier check commands in one repo's saved choices, without the empty ones.
-
-    They're d's checks_left, each a list of commands.
-    """
-    given = d.get("checks_left")
-    return [c for c in (_commands(x) for x in given) if c] if isinstance(given, list) else []
+    return choicerecord.read_checks_left(_entry(saved_all(), root))
 
 
 def forget_checks_left(root: str, gone: List[List[str]]) -> None:
@@ -200,21 +201,21 @@ def forget_checks_left(root: str, gone: List[List[str]]) -> None:
     One left since, by another save, stays. Written only when one goes.
     """
     if any(c in gone for c in checks_left(root)):
-        _change(root, lambda was: {"checks_left": [c for c in _checks_left(was) if c not in gone]})
+        _change(root, lambda was: {"checks_left": [c for c in choicerecord.read_checks_left(was) if c not in gone]})
 
 
-def _of(saved: Mapping[str, object], root: object) -> Choices:
-    got = _entry(saved, root)
-    mine, who = _held(got)
-    feature, main = own_merges(saved, root)
+def _of(saved: Mapping[str, object], root: object, real: "Optional[Resolve]" = None) -> Choices:
+    got = _entry(saved, root, real)
+    mine, who = choicerecord.read_blocks(got)
+    feature, main = own_merges(saved, root, real)
     if got.get("team_on") is True:
-        team, theirs = _held(ensure_object(got.get("team")))
+        team, theirs = choicerecord.read_blocks(ensure_object(got.get("team")))
         if "who-does-git" in team:  # both hold it: the stricter; only the team does: the team's
             who = blocks.both_allow(who, theirs) if "who-does-git" in mine else theirs
             if not blocks.agent_merges({"blocks": team, "git_who": theirs}, into_main=True):
                 main = "you"  # the team's leaves main to the person, and a pick of their own never loosens the team's
         mine = [b for b in blocks.IDS if b in mine or b in team]
-    commands = {k: _commands(got.get(k)) for k in KEYS}
+    commands = {k: choicerecord.read_commands(got.get(k)) for k in KEYS}
     on = {
         b for b, k in blocks.BY_COMMANDS.items() if commands[k]
     }  # Checks to run first: typed is on (blocks.BY_COMMANDS)
@@ -225,62 +226,38 @@ def _of(saved: Mapping[str, object], root: object) -> Choices:
         "git_who": who,
         "merge_feature": feature,
         "merge_main": main,
+        "decisions": got.get("decisions") is True,
     }
 
 
-def _entry(saved: Mapping[str, object], root: object) -> Mapping[str, object]:
+def _entry(saved: Mapping[str, object], root: object, real: "Optional[Resolve]" = None) -> Mapping[str, object]:
     """Return what's saved for one repo, or an empty record when nothing is."""
-    return ensure_object(saved.get(os.path.realpath(root))) if isinstance(root, str) and root else {}
-
-
-def _held(d: Mapping[str, object]) -> "tuple[List[str], GitWhoChoice]":
-    """Return the blocks a saved record turns on, and how far it lets the agent take git.
-
-    d is the person's record or the team's, and how far is its who-does-git value.
-
-    A block a newer build named isn't held here, and a value it saved, or a hand edit, is the default (blocks.who_of
-    reads it only with the block added). Nor is one of blocks.BY_COMMANDS, which the commands alone turn on (_of).
-    """
-    who = d.get("git_who")
-    ids = [b for b in _ids(d.get("blocks")) if b in blocks.IDS and b not in blocks.BY_COMMANDS]
-    return ids, who if kinds.is_git_who_choice(who) else blocks.GIT_WHO_DEFAULT
-
-
-def _merges(d: Mapping[str, object]) -> "tuple[Optional[MergeWhoChoice], Optional[MergeWhoChoice]]":
-    """Return who the person picked to merge into the feature branch and into main, None where they didn't.
-
-    The picks are d's.
-
-    One not picked, a newer build's value or a hand edit: None, so who merges is blocks.MERGE_DEFAULT's
-    (blocks.agent_merges).
-    """
-    feature, main = d.get("merge_feature"), d.get("merge_main")
-    return feature if kinds.is_merge_who_choice(feature) else None, main if kinds.is_merge_who_choice(main) else None
+    return ensure_object(saved.get((real or os.path.realpath)(root))) if isinstance(root, str) and root else {}
 
 
 def own_merges(
-    saved: Mapping[str, object], root: object
+    saved: Mapping[str, object], root: object, real: "Optional[Resolve]" = None
 ) -> "tuple[Optional[MergeWhoChoice], Optional[MergeWhoChoice]]":
     """Return who merges in a repo: the person's pick there, else their answer in Setup.
 
     It's who merges into the feature branch and who into main at root, in saved (the whole file). Setup's answer there
-    is _setup_for's.
+    is _setup_for's. real is get_each's.
 
     Where the repo's own who-does-git is added with a value other than "all", which left main to the person before who
     merges was its own choice, Setup's Your agent doesn't loosen it; its You holds whatever who-does-git says.
     """
-    got = _entry(saved, root)
-    feature, main = _merges(got)
+    got = _entry(saved, root, real)
+    feature, main = choicerecord.read_merges(got)
     if (feature and main) or not setup_answered(saved):
         return feature, main
-    setup_feature, setup_main = _merges(_setup_for(saved, root))
-    mine, who = _held(got)
+    setup_feature, setup_main = choicerecord.read_merges(_setup_for(saved, root, real))
+    mine, who = choicerecord.read_blocks(got)
     if setup_main == "agent" and blocks.who_of({"blocks": mine, "git_who": who}) not in (None, "all"):
         setup_main = None
     return feature or setup_feature, main or setup_main
 
 
-def _setup_for(saved: Mapping[str, object], root: object) -> Mapping[str, object]:
+def _setup_for(saved: Mapping[str, object], root: object, real: "Optional[Resolve]" = None) -> Mapping[str, object]:
     """Return Setup's answer on who merges as it holds for one repo.
 
     It's as it was when the repo was unticked, else as it is now.
@@ -289,10 +266,10 @@ def _setup_for(saved: Mapping[str, object], root: object) -> Mapping[str, object
     """
     if not isinstance(root, str) or not root:
         return {}
-    real, left = os.path.realpath(root), _left(saved)
-    if real in left and not flags.is_folder_ticked(root, "git"):
-        return ensure_object(left[real])
-    return ensure_object(saved.get(SETUP)) if real in _asked(saved) or _ticked_repo(root) else {}
+    at, left = os.path.realpath(root), _left(saved)  # where it is now: its answer holds for a ticked folder only
+    if at in left and not flags.is_folder_ticked(root, "git", real):
+        return ensure_object(left[at])
+    return ensure_object(saved.get(SETUP)) if at in _asked(saved) or _ticked_repo(root, real) else {}
 
 
 def _left(saved: Mapping[str, object]) -> Mapping[str, object]:
@@ -330,7 +307,7 @@ def _keep_left(d: "Dict[str, object]", followed: List[str], ticked: "Callable[[s
     it is, and so does one the answer was given for that has no record (a settings file lost or changed by hand).
     """
     left, now = dict(_left(d)), {os.path.realpath(r) for r in followed}
-    feature, main = _merges(ensure_object(d.get(SETUP)))
+    feature, main = choicerecord.read_merges(ensure_object(d.get(SETUP)))
     for r in {*left, *_asked(d), *now}:
         if ticked(r):
             left.pop(r, None)
@@ -344,15 +321,15 @@ def _asked(saved: Mapping[str, object]) -> List[str]:
 
     They're in saved (the whole file), by their real paths.
     """
-    return _ids(ensure_object(saved.get(SETUP)).get("repos"))
+    return choicerecord.read_ids(ensure_object(saved.get(SETUP)).get("repos"))
 
 
-def _ticked_repo(root: object) -> bool:
+def _ticked_repo(root: object, real: "Optional[Resolve]") -> bool:
     """Whether a folder is the top of a git checkout the person ticked.
 
     A checkout in a ticked folder counts. Its .git is looked for by name.
     """
-    if not isinstance(root, str) or not flags.is_folder_ticked(root, "git"):
+    if not isinstance(root, str) or not flags.is_folder_ticked(root, "git", real):
         return False
     return reads.is_path_there(os.path.join(root, ".git"), "git")
 
@@ -362,34 +339,16 @@ def setup_answered(saved: Mapping[str, object]) -> bool:
 
     The answer is looked for in saved (the whole file). A repo with nothing saved follows it.
     """
-    return any(_merges(ensure_object(saved.get(SETUP))))
+    return any(choicerecord.read_merges(ensure_object(saved.get(SETUP))))
 
 
-def team_each(roots: List[str]) -> "List[Optional[RepoTeamBlocks]]":
+def team_each(roots: List[str], real: "Optional[Resolve]" = None) -> "List[Optional[RepoTeamBlocks]]":
     """Return what each repo's team shares, beside the person's own, or None where it shares no blocks.
 
-    There's one for each of roots (RepoTeamBlocks).
+    There's one for each of roots (RepoTeamBlocks). real is get_each's.
     """
     saved = saved_all()
-    return [_team_of(_entry(saved, r)) for r in roots]
-
-
-def _team_of(got: Mapping[str, object]) -> "Optional[RepoTeamBlocks]":
-    team = ensure_object(got.get("team"))
-    (ids, who), (own_ids, own_who) = _held(team), _held(got)
-    broken, on = team.get("broken") is True, got.get("team_on") is True
-    if not ids and not broken:
-        return None
-    seen = _ids(got.get("team_seen"))
-    return {
-        "blocks": [b for b in blocks.IDS if b in ids],
-        "git_who": who,
-        "on": on,
-        "new": [b for b in blocks.IDS if b in ids and b not in seen] if on else [],
-        "broken": broken,
-        "own": own_ids,
-        "own_git_who": own_who,
-    }
+    return [choicerecord.describe_team(_entry(saved, r, real)) for r in roots]
 
 
 def read_standard(root: object, saved: Optional[Mapping[str, object]] = None) -> Optional[Standard]:
@@ -407,23 +366,7 @@ def read_standard(root: object, saved: Optional[Mapping[str, object]] = None) ->
     )
     if not isinstance(c, dict) or not any(k in c for k in STANDARD):
         return None
-    return {"required": _ids(c.get("required")), "release": _ids(c.get("release"))}
-
-
-def _ids(given: object) -> List[str]:
-    """Return the check ids in a saved value, leaving out anything blank or not text.
-
-    set_checks writes them as a list of text.
-    """
-    return [x for x in given if isinstance(x, str) and x] if isinstance(given, list) else []
-
-
-def _commands(given: object) -> List[str]:
-    """Return the commands in a saved choice, leaving out anything blank or not text.
-
-    set_choice writes them as a list of text.
-    """
-    return [x for x in given if isinstance(x, str) and x.strip()] if isinstance(given, list) else []
+    return {"required": choicerecord.read_ids(c.get("required")), "release": choicerecord.read_ids(c.get("release"))}
 
 
 def find_nearest_choices(path: str) -> Choices:
@@ -451,9 +394,11 @@ def _to_save() -> Dict[str, object]:
     A save writes the whole file back. One that can't be read is a ValueProblem: written over, it would take every
     other repo's choices with it.
     """
-    if describe_unread_choices():
+    there = own.is_path_or_link_there(find_choices_file())
+    d = own.read_dict(find_choices_file())
+    if d is None and there:
         raise ValueProblem(f"{_cant_read()}, so nothing was saved. {_TO_FIX}")
-    return saved_all()
+    return d or {}
 
 
 def _change(root: str, values: "Callable[[Mapping[str, object]], Mapping[str, object]]") -> str:
@@ -476,6 +421,11 @@ SAVED: "list[Callable[[], None]]" = []  # what runs after each save: in the app,
 def _write(d: "Dict[str, object]") -> None:
     """Every repo's choices, as the one file they're kept in, then each of SAVED."""
     own.write_json(find_choices_file(), d)
+    _tell_saved()
+
+
+def _tell_saved() -> None:
+    """Run each of SAVED, once a save is written."""
     for saved in SAVED:
         saved()
 
@@ -486,21 +436,7 @@ def set_choice(root: str, key: str, value: object) -> Choices:
     if not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
         raise ValueProblem(f"{key} is a list of commands")
     now = [x.strip() for x in value if x.strip()]
-    return get_choices(_change(root, lambda was: {key: now, **_leaves(was, key, now)}))
-
-
-def _leaves(was: Mapping[str, object], key: str, now: List[str]) -> Dict[str, object]:
-    """Return the replaced check commands a save has to keep, or nothing when it replaces none.
-
-    It's what a save of key's commands as now adds to checks_left: the checks they replace, which the open lists name
-    until listends has rewritten each.
-
-    checks_main names no step.
-    """
-    old, kept = _commands(was.get(key)), _checks_left(was)
-    if key != "checks" or not old or old == now or old in kept:
-        return {}
-    return {"checks_left": [*kept, old]}
+    return get_choices(_change(root, lambda was: {key: now, **choicerecord.keep_replaced(was, key, now)}))
 
 
 def set_checks(root: str, required: List[str], release: List[str]) -> Optional[Standard]:
@@ -516,22 +452,58 @@ def set_checks(root: str, required: List[str], release: List[str]) -> Optional[S
     )
 
 
-def set_blocks(root: str, ids: object) -> Choices:
-    """Save the blocks the person added for a repo, replacing the whole list.
+def set_block(root: str, block: object, on: object) -> Choices:
+    """Add one block for a repo, or remove it, keeping the others this build knows as saved right then.
 
-    It's for the repo at root. An empty list turns them all off. Each is one of blocks.IDS, kept in the Workflow tab's
-    order. One of blocks.BY_COMMANDS isn't kept: the commands saved for it say whether it's on (_of), so the page may
-    send it as get_choices() gave it.
+    It's for the repo at root. block is one of blocks.IDS, and on is whether it's added from now on: a page that's out
+    of date changes the one block pressed and no other this build knows. A saved id it doesn't know is dropped. One of
+    blocks.BY_COMMANDS isn't kept: the commands saved for it say whether it's on (_of).
     """
-    if not (isinstance(ids, list) and all(isinstance(x, str) for x in ids)):
-        raise ValueProblem("blocks are a list of block ids")
+    if not isinstance(block, str) or block not in blocks.IDS:
+        raise ValueProblem(f"not a block: {block}")
+    if not isinstance(on, bool):
+        raise ValueProblem("a block is on or off")
+
+    def values(was: Mapping[str, object]) -> Mapping[str, object]:
+        others = [b for b in choicerecord.read_ids(was.get("blocks")) if b != block]
+        return {"blocks": choicerecord.order_blocks([*others, block] if on else others)}
+
+    return get_choices(_change(root, values))
+
+
+def set_setup(
+    root: str, ids: List[str], picks: Mapping[str, object], command: str, check: str, every: Mapping[str, List[str]]
+) -> Choices:
+    """Save everything the Workflow guide's last button turns on in a repo, in one write.
+
+    It's for the repo at root: ids, the blocks added to those already there; picks, git_who and who merges (MERGES);
+    command, one more that runs before each commit, and check, the ID of the person's own rule, neither changed when
+    empty. every: the checks the repo gets while it has no lists of its own, which the lists check starts keep.
+    """
+    who = picks.get("git_who")
+    if not (isinstance(who, str) and who in blocks.LEVEL):
+        raise ValueProblem(f"not a git choice: {who}")
+    _merges_checked({k: v for k, v in picks.items() if k != "git_who"})
     unknown = [x for x in ids if x not in blocks.IDS]
     if unknown:
         raise ValueProblem(f"not a block: {', '.join(unknown)}")
-    kept = [
-        b for b in blocks.IDS if b in ids and b not in blocks.BY_COMMANDS
-    ]  # ids: a list of block ids, checked above
-    return get_choices(_put(root, {"blocks": kept}))
+
+    def values(was: Mapping[str, object]) -> Mapping[str, object]:
+        now: Dict[str, object] = {
+            **picks,
+            "blocks": choicerecord.order_blocks([*ids, *choicerecord.read_ids(was.get("blocks"))]),
+        }
+        have = choicerecord.read_commands(was.get("checks"))
+        if command and command not in have:
+            run = [*have, command]
+            now.update(checks=run, **choicerecord.keep_replaced(was, "checks", run))
+        if check:
+            start = was if any(k in was for k in STANDARD) else every
+            now.update({k: choicerecord.read_ids(start.get(k)) for k in STANDARD})
+            now["required"] = list(dict.fromkeys([*choicerecord.read_ids(start.get("required")), check]))
+        return now
+
+    return get_choices(_change(root, values))
 
 
 def set_git_who(root: str, value: object) -> Choices:
@@ -542,6 +514,13 @@ def set_git_who(root: str, value: object) -> Choices:
     if not (isinstance(value, str) and value in blocks.LEVEL):
         raise ValueProblem(f"not a git choice: {value}")
     return get_choices(_put(root, {"git_who": value}))
+
+
+def set_decisions(root: str, on: object) -> Choices:
+    """Save whether each PR from a repo lists its task's decisions, for the repo at root."""
+    if not isinstance(on, bool):
+        raise ValueProblem("decisions in PRs are on or off")
+    return get_choices(_put(root, {"decisions": on}))
 
 
 def set_merges(root: str, picks: Mapping[str, object]) -> Choices:
@@ -603,7 +582,7 @@ def set_merges_each(roots: List[str], picks: Mapping[str, object]) -> None:
         return
     with _SAVING:
         d, shown = _to_save(), merges_shown(roots)
-        last_feature, last_main = _merges(ensure_object(d.get(SETUP)))
+        last_feature, last_main = choicerecord.read_merges(ensure_object(d.get(SETUP)))
         asked = {os.path.realpath(r) for r in roots}
         if last_feature or last_main:  # an unticked repo keeps the answer that's about to change
             _keep_left(d, [], lambda r: r in asked or flags.is_folder_ticked(r, "git"))
@@ -633,31 +612,36 @@ def _keep(d: "Dict[str, object]", root: str, values: Mapping[str, object]) -> No
         d.pop(os.path.realpath(root), None)
 
 
-def set_team(root: str, found: "Optional[Mapping[str, object]]") -> None:
-    """Save the team's blocks as last read from the repo, only when they changed.
+def set_teams(found: "Iterable[Tuple[str, Optional[Mapping[str, object]]]]") -> None:
+    """Save each repo's team's blocks as they're read, only where they changed.
 
-    found is what was read from its .shabash/blocks.json, None where it has no such file, and {"broken": True} where
-    it can't be read: what it said before stays then. The cloud's copy is sent only when one is saved.
+    A repo's hold from its own save, not from the end of the pass.
 
-    A block the team took out is no longer seen, nor who-does-git once its value changed: each is new again.
+    found gives each repo with what was read from its .shabash/blocks.json: None where it has no such file, and
+    {"broken": True} where it can't be read: what it said before stays then. It reads each as it's asked for, with no
+    save held up meanwhile. The cloud's copy is sent only when a save is made, once for them all, a read that fails
+    included.
+
+    Each repo is compared with the choices as they are in that moment, in a save's own turn: the file is opened again
+    only when it isn't the one last read (own.file_state), so one the person saved between two repos is seen.
     """
-    with _SAVING:
-        d, real = _to_save(), os.path.realpath(root)
-        got = ensure_object(d.get(real))
-        was = ensure_object(got.get("team"))
-        if found is None:
-            now: "Dict[str, object]" = {}
-        elif found.get("broken") is True:
-            now = {**was, "broken": True}
-        else:
-            now = {k: found[k] for k in ("blocks", "git_who") if k in found}
-        if now == was:
-            return
-        there = _ids(now.get("blocks"))
-        if _held(now)[1] != _held(was)[1]:
-            there = [b for b in there if b != "who-does-git"]
-        d[real] = {**got, "team": now, "team_seen": [b for b in _ids(got.get("team_seen")) if b in there]}
-        _write(d)
+    d: "Dict[str, object]" = {}
+    read: "Optional[Tuple[int, int, int]]" = None  # the version of the file d is, None with none there
+    saved = False
+    try:
+        for root, one in found:
+            with _SAVING:
+                now = own.file_state(find_choices_file())
+                if now is None or now != read:
+                    d, read = _to_save(), now
+                real = os.path.realpath(root)
+                kept = choicerecord.add_team(ensure_object(d.get(real)), one)
+                if kept is not None:
+                    own.write_json(find_choices_file(), {**d, real: kept})
+                    saved = True
+    finally:
+        if saved:
+            _tell_saved()
 
 
 def use_team(root: str) -> Choices:
@@ -668,7 +652,10 @@ def use_team(root: str) -> Choices:
     Only those this build shows are seen: one it doesn't know is new in the build that does.
     """
     return get_choices(
-        _change(root, lambda got: {"team_on": True, "team_seen": _held(ensure_object(got.get("team")))[0]})
+        _change(
+            root,
+            lambda got: {"team_on": True, "team_seen": choicerecord.read_blocks(ensure_object(got.get("team")))[0]},
+        )
     )
 
 
@@ -676,7 +663,7 @@ def see_team(root: str, ids: object) -> None:
     """The team's blocks the person has now seen, added to those before."""
     if not (isinstance(ids, list) and all(isinstance(x, str) and x in blocks.IDS for x in ids)):
         raise ValueProblem("blocks are a list of block ids")
-    _change(root, lambda got: {"team_seen": list(dict.fromkeys([*_ids(got.get("team_seen")), *ids]))})
+    _change(root, lambda got: {"team_seen": list(dict.fromkeys([*choicerecord.read_ids(got.get("team_seen")), *ids]))})
 
 
 def turn_off(root: str) -> Choices:
@@ -687,15 +674,16 @@ def turn_off(root: str) -> Choices:
     return get_choices(_put(root, {"blocks": [], "team_on": False}))
 
 
-def kind_set(saved: Mapping[str, object], paths: object) -> str | None:
+def kind_set(saved: Mapping[str, object], paths: object, real: Resolve = os.path.realpath) -> str | None:
     """Return whether the person said a project's repo is theirs or a team's, or None when they didn't.
 
     It's the kind pressed for the project's folders (paths, as data.json lists them) in saved (saved_all): "team"
     where any of them says so, the stricter, else "own" where any does, else None: Shabash works it out.
+    real is get_each's.
     """
     got = set()
     for p in paths if isinstance(paths, list) else []:
-        c = saved.get(os.path.realpath(p)) if isinstance(p, str) and p else None
+        c = saved.get(real(p)) if isinstance(p, str) and p else None
         got.add(c.get("kind") if isinstance(c, dict) else None)
     return "team" if "team" in got else "own" if "own" in got else None
 

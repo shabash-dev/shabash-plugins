@@ -341,7 +341,7 @@ def chats_prs(home: str, sid: str, w: ChatPlace | None, lv: str | None, by: floa
         now = nows.get(n)
         todo = _to_finish(now, n, pulls) if now else None
         if todo:
-            name = f'for <untrusted source="a task name">{note_text.fence(task)}</untrusted>, ' if task else ""
+            name = f'for <untrusted source="a thread name">{note_text.fence(task)}</untrusted>, ' if task else ""
             due[n] = (todo[0], name + todo[1])
     if not due:
         return None

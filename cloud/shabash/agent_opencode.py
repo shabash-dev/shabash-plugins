@@ -67,11 +67,17 @@ PROFILE: dict[str, object] = dict(
     # its hooks, and no commands or line of its own; its plugin hands on each shell step's exit code. Its helper is a
     # local server in its global config's "mcp", its saves allowed in the same file's "permission"
     # (opencode.ai/docs/mcp-servers, opencode.ai/docs/permissions; hooks_opencode.install_opencode_helper)
-    **{**agent_shared.HOOKS_ONLY, "tells_passed": True, "helper_file": "~/.config/opencode/opencode.json"},
+    # its plugin hands permission.asked on as a permission notice (opencode.ai/docs/plugins: events)
+    **{
+        **agent_shared.HOOKS_ONLY,
+        "tells_passed": True,
+        "helper_file": "~/.config/opencode/opencode.json",
+        "says_waiting": True,
+    },
     hooks_say=(),
     helper_says=(
         "Helper: in <code>~/.config/opencode/opencode.json</code>.",
-        "When OpenCode runs a task's check in a folder you selected, Shabash reads that folder with git before and after.",
+        "When OpenCode runs a thread's check in a folder you selected, Shabash reads that folder with git before and after.",
         "It reads the folder's commit and uncommitted changes, and keeps whether the check passed.",
         "It never keeps the command or what it printed.",
     ),
@@ -102,6 +108,8 @@ PROFILE: dict[str, object] = dict(
         **agent_shared.CHAT_ENTRIES,
         "PostToolUse": agent_shared.BASH_AFTER,
         "PreToolUse": [(None, "before_tool.py")],
+        # its permission.asked, a permission prompt (plugin/opencode/shabash.js)
+        "Notification": [(None, "session_event.py")],
     },
     commands_record="commands_opencode",
     # `opencode -s <id> --prompt <prompt>` reopens the session with the prompt sent in it

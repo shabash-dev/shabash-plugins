@@ -14,7 +14,7 @@ copy. Seen right after Claude's rebasing step (after_tool) and at each refresh (
 from __future__ import annotations
 
 import json, os, re, subprocess, time
-import base, flags, gitplace, levers, own, programpaths, programruns, reads, logshapes, threadlog
+import base, commitmarks, flags, gitplace, levers, own, programpaths, programruns, reads, logshapes, threadlog
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 # `pull (finish): ...` where pull.rebase made it one), in git's words
 MOVED = re.compile(r"^(rebase|pull)( [^(]*)? \(finish\)")
 ONTO = re.compile(r" onto ([0-9a-f]{7,64})(:|$)")  # the commit it replayed onto, as each of those notes names it
-MARKS = "commit-marks.jsonl"
 LINES = ("added", "removed")  # a commit's lines each way, in its stamp and its thread's log line (count_commit_lines)
 # each rebase's pairs and the commits it dropped, by "<tip before> <tip after>": commits never change, so an answer git
 # gave is kept for good (in the data folder, so a hook run doesn't pair again what an earlier one did), and one it
@@ -55,6 +54,9 @@ FIXED_DIFF = (
     "--dst-prefix=b/",
     "--no-show-signature",
 )
+
+
+REPOS_AT_ONCE = 8  # how many repos' reflogs are read side by side, as gitidentity reads folders
 
 
 class Unanswered(Exception):
@@ -156,6 +158,24 @@ def _reflogs(at: str, refs: list[str], deadline: float | None = None) -> dict[st
     return by_ref
 
 
+def _reflogs_of_repos(repos: list[tuple[str, set[str]]]) -> list[dict[str, list[tuple[str, str]]]]:
+    """Read the reflogs of several repos' branches side by side, in the order the repos are given.
+
+    Each repo is a folder in it and its branches. A git waits on the disk, so side by side they take about as long as
+    the slowest.
+    """
+
+    def read(repo: tuple[str, set[str]]) -> dict[str, list[tuple[str, str]]]:
+        return _reflogs(repo[0], [f"refs/heads/{b}" for b in repo[1]])
+
+    if len(repos) < 2:  # a hook's one repo: no threads to load or start
+        return [read(r) for r in repos]
+    from concurrent.futures import ThreadPoolExecutor  # lazy: start-up
+
+    with ThreadPoolExecutor(min(REPOS_AT_ONCE, len(repos))) as ex:
+        return list(ex.map(read, repos))
+
+
 def pair_commits(at: str, move: Move, deadline: float | None = None) -> tuple[dict[str, str], set[str]]:
     """Pair each commit a rebase replayed with its copy, and list those it dropped.
 
@@ -194,8 +214,12 @@ def _kept() -> dict[str, tuple[dict[str, str], list[str]]]:
 
 
 def _keep() -> None:
+    """Save the commit pairs in the data folder.
 
-    own.write_json(os.path.join(flags.find_data_home(), PAIRS), {k: [v[0], v[1]] for k, v in _PAIRED.items()})
+    From a copy: a build reads repos side by side, and another repo's thread may add its pairs meanwhile.
+    """
+    kept = {k: [v[0], v[1]] for k, v in _PAIRED.copy().items()}
+    own.write_json(os.path.join(flags.find_data_home(), PAIRS), kept)
 
 
 def _paired(at: str, move: Move, deadline: float | None = None) -> tuple[dict[str, str], set[str]] | None:
@@ -332,15 +356,15 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
     and the copies' written under the file's lock, so one the other stamped meanwhile is left (own.held: past
     levers.HOOK_FILE_WAIT_SECONDS it raises, with nothing written).
     """
-    path = os.path.join(home, MARKS)
-    marks = read_stamps(home)
+    path = os.path.join(home, commitmarks.FILE)
+    marks = commitmarks.read_stamps(home)
     if not marks:
         return 0
     stamped = {str(m.get("sha")) for m in marks}
     keys: dict[str, str | None] = {}  # each folder's repo, by its git folder (_repo)
     want = {_repo(f, keys) for f in folders} - {None} if folders is not None else None
     by_repo: dict[str, tuple[str, set[str]]] = {}  # each repo's folder to ask git in, and its stamped branches
-    todo: list[tuple[dict[str, object], str, str, str]] = []  # (stamp, its repo, its commit, its branch)
+    todo: list[tuple[Mapping[str, object], str, str, str]] = []  # (stamp, its repo, its commit, its branch)
     last = {str(m.get("sha")): m for m in marks}  # each commit's stamp in force: the last line for it
     for m in last.values():
         cwd, sha, branch = m.get("cwd"), m.get("sha"), m.get("branch")
@@ -352,7 +376,8 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
         by_repo.setdefault(key, (cwd, set()))[1].add(branch)
         todo.append((m, key, sha, branch))
     # each repo's branches' copies, asked of git once for all its branches and work copies
-    found = {key: map_copies(cwd, branches) for key, (cwd, branches) in by_repo.items()}
+    logs = _reflogs_of_repos(list(by_repo.values()))
+    found = {key: map_copies(cwd, branches, log) for (key, (cwd, branches)), log in zip(by_repo.items(), logs)}
     lines = []
     for m, key, sha, branch in todo:
         new = found[key].get(branch, {}).get(sha)
@@ -370,7 +395,7 @@ def stamp_copies(home: str, folders: Iterable[str] | None = None) -> int:
     if not lines:
         return 0
     with own.held(path + ".lock", levers.HOOK_FILE_WAIT_SECONDS):
-        already = {m.get("sha") for m in read_stamps(home)}
+        already = {m.get("sha") for m in commitmarks.read_stamps(home)}
         lines = [line for line in lines if line["sha"] not in already]
         base.append_lines(path, lines)
     log_copies(home, lines)
@@ -431,8 +456,8 @@ def _repo(cwd: str, keys: dict[str, str | None]) -> str | None:
         if not flags.is_folder_ticked(cwd, "chat-tracking") or not reads.at(cwd, "chat-tracking").isdir():
             keys[cwd] = None
         else:
-            found = gitplace.find_checkout(cwd, "chat-tracking")  # git's own files: which repo, with no process
-            keys[cwd] = found[2] if found else cwd
+            # git's own files say which repo, with no process
+            keys[cwd] = gitplace.find_repo_dir(cwd, "chat-tracking") or cwd
     return keys[cwd]
 
 
@@ -453,18 +478,3 @@ def list_current_stamps(marks: Iterable[Mapping[str, object]]) -> list[Mapping[s
     newest = stamped_copies(marks)
     by_sha = {str(m.get("sha")): m for m in marks if isinstance(m.get("copy_of"), str)}
     return [by_sha.get(newest.get(str(m.get("sha")), ""), m) for m in marks if not isinstance(m.get("copy_of"), str)]
-
-
-def read_stamps(home: str) -> list[dict[str, object]]:
-    """Read every commit stamp in order, or return an empty list when none is stamped yet.
-
-    They're the lines of commit-marks.jsonl, the lines a stamp was taken back by included.
-
-    A line cut short is left out.
-    """
-
-    path = os.path.join(home, MARKS)
-    try:
-        return [d for d in base.json_records(own.read_lines(path)) if d]
-    except OSError:  # no commit stamped yet
-        return []

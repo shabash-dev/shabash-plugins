@@ -9,7 +9,7 @@ and plan parts cite. Read through a cache keyed by each file's identity, as the 
 from __future__ import annotations
 
 import os, re
-import base, belowfiles, endsteps, flags, levers, listchecks, listindex, standards
+import base, belowfiles, buildkept, endsteps, flags, levers, listchecks, listindex, standards
 from checklist_text import ITEM, Line, STEP_ID, FENCE
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
@@ -151,8 +151,9 @@ def doc_texts(p: str) -> tuple[str | None, str | None]:
 # what doc_open and with_doc_tests work out from a list's doc, by the list's path and its spec's and plan's identities
 # as read (file_identity; None: not written), so it's worked out again only when one of them changed: a build asks for each row's
 # doc several times, and each parse reads the standards guide
-_DOCS: dict[tuple[str, tuple[int, ...] | None, tuple[int, ...] | None], tuple[list[str] | None, list[TestLine]]] = {}
-_DOCS_MAX = 20_000  # lists kept, as _READ: the server runs for days
+_DOCS: buildkept.Kept[
+    tuple[str, tuple[int, ...] | None, tuple[int, ...] | None], tuple[list[str] | None, list[TestLine]]
+] = buildkept.Kept()
 
 
 def _doc_worked(p: str) -> tuple[list[str] | None, list[TestLine]] | None:
@@ -169,8 +170,6 @@ def _doc_worked(p: str) -> tuple[list[str] | None, list[TestLine]] | None:
     if hit is None:
         texts = (spec[0] if spec else None, plan[0] if plan else None)
         hit = (_open_boxes(*texts), doc_tests("\n".join(t for t in texts if t is not None)))
-        if len(_DOCS) >= _DOCS_MAX:
-            _DOCS.clear()  # bounded: what's asked next is worked out again
         _DOCS[key] = hit
     return hit
 

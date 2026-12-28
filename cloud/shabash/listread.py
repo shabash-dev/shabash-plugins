@@ -6,6 +6,7 @@ hook. Reads are cached by the file's identity, so an unchanged list is parsed on
 The readers, by what they're given and what they return:
 
   find_list   any of the work's names (session, branch, ticket, thread)  -> its list, the index updated
+  find_head   a thread ID and its company                                -> the top of its list, the index updated
   find_list_by_key  a company and one index key                          -> its list, the index updated
   by_id       a thread ID alone, in any company                          -> its list
   by_file     a file named inside the company's folder, as the app does  -> its list
@@ -18,8 +19,8 @@ it"""
 from __future__ import annotations
 
 import datetime, os, re
-import base, belowfiles, endsteps, flags, kinds, levers, listchecks, listindex, own, threaddocs, threadid
-import taskcommits, logshapes, threadlog, threadrecord
+import base, belowfiles, buildkept, endsteps, flags, kinds, levers, listchecks, listindex, own, threaddocs, threadid
+import recordlines, taskcommits, logshapes, threadlog, threadrecord
 from checklist_text import (
     CARRIES_ON,
     COMPANY,
@@ -50,9 +51,12 @@ from checklist_text import (
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
-    from typing import Iterable
+    from typing import Callable, Iterable, Iterator, TypeVar
     import records_task
-    from records_carried import ListFile, ListSpec, ListStep, TestLine
+    from records_carried import ListFile, ListHead, ListSpec, ListStep, TestLine
+
+    _T = TypeVar("_T")
+    _Read = TypeVar("_Read", ListFile, ListHead)  # a list, or the top of one: what a lookup reads it as
 
 
 def read_text(p: str) -> ListFile | None:
@@ -73,17 +77,21 @@ def by_id(thread: str) -> ListFile | None:
     The ID is "<company slug>/<random hex>" (threadid). The folder the ID names is looked in first, then the rest;
     when the checklists folder can't be listed, only the first."""
     first = thread.split("/", 1)[0]
+    c = _in_company(first, thread)
+    if c:
+        return c
     try:
         rest = sorted(d for d in own.list_folder(listindex.ROOT) if d != first and not d.startswith(("_", ".")))
     except OSError:  # no lists yet
-        rest = []
-    for company in [first, *rest]:
-        rel = listindex.index_of(company).get(kinds.thread_key(thread))
-        p = listindex.in_folder(company, rel) if rel else None
-        c = read_file(p) if p and listindex.is_file(p) else None
-        if c:
-            return c
-    return None
+        return None
+    return next((c for company in rest if (c := _in_company(company, thread))), None)
+
+
+def _in_company(company: str, thread: str) -> ListFile | None:
+    """Return the list one company's index files under a thread's ID; None when it has none there."""
+    rel = listindex.read_index(company)[0].get(kinds.thread_key(thread))
+    p = listindex.in_folder(company, rel) if rel else None
+    return read_file(p) if p and listindex.is_file(p) else None
 
 
 def find_list(
@@ -106,13 +114,41 @@ def find_list(
     away (register_list), never by the branch the chat is on, a ticket or a key: otherwise a chat in a folder still on a
     merged thread's branch read that thread's list as its own, was told its new task was all ticked and its work
     merged, and was filed under it."""
+    return _find(company, read_file, branch, sessions, ticket, thread, key, chat)
+
+
+def find_head(company: str, thread: str, key: str | None = None) -> ListHead | None:
+    """Return the top of a thread's list, or None when it has none.
+
+    It's found as find_list finds it by the same thread and key.
+
+    For a build, which asks it of every thread of every project and takes nothing else from the list. A recorded
+    thread's steps and checks aren't worked out, so git and GitHub's answers aren't read for them."""
+    return _find(company, _read_head, thread=thread, key=key)
+
+
+def _find(
+    company: str,
+    read: Callable[[str], _Read | None],
+    branch: str | None = None,
+    sessions: Iterable[str] = (),
+    ticket: str | None = None,
+    thread: str | None = None,
+    key: str | None = None,
+    chat: bool = False,
+) -> _Read | None:
+    """Return this work's list, read whole or only its top.
+
+    read reads the file; which file is this work's is find_list's rule."""
     idx, filed = listindex.read_index(company)
     # a list another task owns isn't this one's because a session did both: once a workstream's sessions are split
     # into tasks, each task starts its own list rather than every task in the workstream showing the old one
-    own = kinds.thread_key(thread) if thread else ""
+    own: str = kinds.thread_key(thread) if thread else ""
     # the thread's own ID first, the most exact name work has: a ticket or a branch can cover more than one thread, and
     # a branch's link can point at another thread's list, which a row whose PR names this thread must never show
-    order = listindex.index_names(branch=branch, sessions=list(sessions or []), ticket=ticket, thread=thread, key=key)
+    order: list[str] = listindex.index_names(
+        branch=branch, sessions=list(sessions or []), ticket=ticket, thread=thread, key=key
+    )
     order = [own, *[n for n in order if n != own]] if thread else order
     for n in order:
         rel = idx.get(n)
@@ -129,9 +165,9 @@ def find_list(
         ):
             continue
         p = listindex.in_folder(company, rel) if rel else None
-        c = read_file(p) if p and listindex.is_file(p) else None
+        c = read(p) if p and listindex.is_file(p) else None
         if not c and rel and p and not listindex.is_file(p):
-            c = _moved_to_done(company, rel)
+            c = _moved_to_done(company, rel, read)
         if c and chat and c["archived"] and not mine:
             continue
         if c:
@@ -141,7 +177,7 @@ def find_list(
         kinds.session_key(s) for s in reversed(list(sessions or []))
     ]:
         c = (
-            read_file(listindex.make_list_path(company, k))
+            read(listindex.make_list_path(company, k))
             if k and listindex.is_file(listindex.make_list_path(company, k))
             else None
         )
@@ -150,7 +186,7 @@ def find_list(
     return None
 
 
-def _moved_to_done(company: str, was: str) -> ListFile | None:
+def _moved_to_done(company: str, was: str, read: Callable[[str], _Read | None]) -> _Read | None:
     """Point the index at a list moved into the done folder by hand, and return it; None if not there.
 
     A list the index names that's gone from where it was, put in done/ under the same file name by something other
@@ -163,7 +199,7 @@ def _moved_to_done(company: str, was: str) -> ListFile | None:
         return None
     now = os.path.join("done", os.path.basename(was))
     p = listindex.in_folder(company, now)
-    c = read_file(p) if p and listindex.is_file(p) else None
+    c = read(p) if p and listindex.is_file(p) else None
     if not c:
         return None
     try:
@@ -206,15 +242,16 @@ def find_list_by_key(company: str, key: str | None) -> ListFile | None:
 
 # each list as read_file last read it, by its folder and path: (the files that read took, _list_inputs; what its record
 # took from outside its log, taskcommits.Outside; its answer), so a build reads only the lists whose inputs changed,
-# not every list of every company. One answer a list, never handed out itself: each caller gets its own copy
-_LISTS: dict[tuple[str, str], tuple[tuple[object, ...], taskcommits.Outside, ListFile]] = {}
-_LISTS_MAX = 20_000  # lists kept, as _DOCS
+# not every list of every company. One answer a list (keep_read): each caller gets its own copy
+_LISTS: buildkept.Kept[tuple[str, str], tuple[tuple[object, ...], taskcommits.Outside, Callable[[], ListFile]]] = (
+    buildkept.Kept()
+)
 
 
 def _ident(p: str) -> tuple[int, ...] | None:
     """Return a file's identity from one lstat, or None when nothing is there or it can't be looked at."""
     try:
-        return belowfiles.file_identity(own.read_link_stat(p))
+        return belowfiles.file_identity(belowfiles.link_stat(p))
     except OSError:  # not there (no spec yet), or unreachable: read_file's own read says which
         return None
 
@@ -265,6 +302,22 @@ def doc_inputs(p: str) -> tuple[object, ...]:
     return (*(_ident(d) for d in threaddocs.doc_paths(p)), flags.person_on("design_checks"))
 
 
+def keep_read(v: _T) -> Callable[[], _T]:
+    """Keep a list as read, or a part of it, and return the call that gives each reader a copy of its own.
+
+    Changing a copy changes no other reader's. It's kept as bytes, which take far less memory than its objects, and a
+    copy is made in a fraction of copy.deepcopy's time."""
+    import pickle  # lazy: start-up
+
+    packed = pickle.dumps(v, protocol=pickle.HIGHEST_PROTOCOL)
+
+    def load() -> _T:
+        out: _T = pickle.loads(packed)
+        return out
+
+    return load
+
+
 def read_file(p: str) -> ListFile | None:
     """Return the list at p, read now or kept from before; None when it isn't a list in the folder.
 
@@ -274,20 +327,33 @@ def read_file(p: str) -> ListFile | None:
     GitHub's last answer about its open PR included; kept only when none changed while it was read, such as a hook
     writing the list or its log meanwhile, so a kept answer is never older than its key. None also when the file can't be read. Each caller gets its own copy. Writes
     no files; a log that can't be read is said in errors.log."""
-    import copy  # lazy: start-up
-
     if not p.endswith(".md") or not belowfiles.names_below(listindex.ROOT, p):
         return None  # not a list inside the checklists folder: nothing at p is looked at, as read_below refuses it
     before, kept = _list_inputs(p), _LISTS.get((listindex.ROOT, p))
     if kept is not None and kept[0] == before and kept[1].holds():
-        return copy.deepcopy(kept[2])
+        return kept[2]()
     outside = taskcommits.Outside(listindex.DATA)
     got = _read_file_now(p, outside)
     if got is not None and _list_inputs(p) == before:  # kept only when nothing it read changed meanwhile
-        if len(_LISTS) >= _LISTS_MAX:
-            _LISTS.clear()  # bounded: what's asked next is read again
-        _LISTS[(listindex.ROOT, p)] = (before, outside, copy.deepcopy(got))
+        _LISTS[(listindex.ROOT, p)] = (before, outside, keep_read(got))
     return got
+
+
+def read_ahead(companies: Iterable[str]) -> Iterator[None]:
+    """Read the lists these companies' indexes name that this run hasn't read yet, one each step.
+
+    For a build to take while it waits on git, so its rows find their lists kept. A list changed since is read again,
+    by read_file's own rule. One that raises is said in errors.log and left for whoever asks for it, since no row may:
+    reading early never ends the build."""
+    for company in companies:
+        for rel in dict.fromkeys(listindex.read_index(company)[0].values()):
+            p = listindex.in_folder(company, rel)
+            if p and (listindex.ROOT, p) not in _LISTS:
+                try:
+                    read_file(p)
+                except ValueError:  # git's answer about its commits, in a layout not read here (taskcommits)
+                    base.log_failure(f"listread.read_ahead {p}")
+                yield
 
 
 def _read_file_now(p: str, outside: taskcommits.Outside) -> ListFile | None:
@@ -306,6 +372,32 @@ def _read_file_now(p: str, outside: taskcommits.Outside) -> ListFile | None:
     ):  # a recorded (typed or moved) thread's list, from its record (threadrecord.fold_events)
         return from_record(threadrecord.fold_events(events, outside=outside), p, text, st.st_mtime)
     return _from_text(p, text, st, events)
+
+
+def _read_head(p: str) -> ListHead | None:
+    """Return the top of the list at a path, or None when it isn't a list.
+
+    Each part is as read_file gives it."""
+    if not p.endswith(".md") or not belowfiles.names_below(listindex.ROOT, p):
+        return None
+    try:
+        text, st = belowfiles.read_below(listindex.ROOT, p)
+    except OSError:
+        return None
+    events = _events(p)
+    if logshapes.is_typed(events):
+        sized = recordlines.gather_lines(events)[0].sized
+        follows, company = _follows_said(sized.get("follows")), base.make_plain_line(sized.get("company"))
+    else:
+        c = _from_text(p, text, st, events)
+        follows, company = c.get("follows", ""), c.get("company", "")
+    return {"archived": listindex.is_put_away(p), "follows": follows, "company": company}
+
+
+def _follows_said(said: object) -> str:
+    """Return the thread ID a record says its thread carries on, or "" for words that aren't one."""
+    follows = base.make_plain_line(said)
+    return follows if FOLLOWS_ID.fullmatch(follows) else ""
 
 
 def list_read(
@@ -439,14 +531,14 @@ def from_record(record: records_task.Record, p: str, text: str, mtime: float) ->
     )
     out = list_read(p, text, mtime, title, items, *said, False, task, repo_list(record["repos"]))
     _pressed_by(out, dropped, lines, follow)
-    follows, spec = base.make_plain_line(record["follows"]), record["spec"]
+    spec = record["spec"]
     tests = [t for t in threadview.list_file_checks(record) if not listchecks.RISK_NONE.match(t["text"])]
     # checks under their steps are the list's own, shown whatever the design checks switch says, as its file reads
     # them (with_doc_tests); an older thread's are its spec's, hidden with it
     shown = threadview.puts_checks_under_steps(record) or flags.person_on("design_checks")
     _set_header(
         out,
-        follows=follows if FOLLOWS_ID.fullmatch(follows) else "",
+        follows=_follows_said(record["follows"]),
         merged_in=_merged_in(record, text) if out["archived"] else None,
         owner=base.make_plain_line(record["owner"]),
         ignored=bool(record["ignored"]),

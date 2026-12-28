@@ -271,7 +271,7 @@ def repos_part(n: Prompt) -> rulebook.Said | None:
     import rulebook
 
     return rulebook.get_always_yes("R-read-guides").tell(
-        f"Shabash: this task's repos: {where_}. Read each one's guides before you plan or change its files; run each repo's git and "
+        f"Shabash: this thread's repos: {where_}. Read each one's guides before you plan or change its files; run each repo's git and "
         f"checks in that repo.{many} Don't mention this note unless asked.",
     )
 
@@ -349,7 +349,7 @@ def done_part(n: Said) -> rulebook.Said | None:
 
     # its git before "it's finished", so the person hears it once the git is done
     return rulebook.get_always_yes("R-done-said").tell(
-        "Shabash: if the person is saying this task is done, tick the steps that are. If any isn't (theirs included), "
+        "Shabash: if the person is saying this thread is done, tick the steps that are. If any isn't (theirs included), "
         "say in one line what's left. "
         + (
             f"Otherwise: {ask} Then tell them in one line it's finished."

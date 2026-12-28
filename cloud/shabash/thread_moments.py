@@ -17,7 +17,7 @@ import agentio, agents, chat_marks, fixcheck
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
     from commit_stamps import PrStamp
-    from rulebook import Said
+    from rulebook import Said, Yes
     from session_types import Event
     from records_task import Ask, Commit, Record
 
@@ -26,8 +26,8 @@ NO_ASK = (
     "commit {sha} counts for no ask. Call add_decision with its ask, commit, text and why; start_ask before the next."
 )
 PR_SHORT = "PR #{number} opened with {left}. Finish each, or call add_decision with what shipped and why."
-# in a repo that asks for it (gates.decisions_wanted). Before the merge and not now: what PR_SHORT asks for comes after
-DECIDED = "Before merging PR #{number}, list this task's decisions, each with its why, under `## Decisions` in its description."
+# in a repo that asks for it (_decisions_due). Before the merge and not now: what PR_SHORT asks for comes after
+DECIDED = "Before merging PR #{number}, list this thread's decisions, each with its why, under `## Decisions` in its description."
 # said whether the person approved the plan or not: the hook can't tell which
 PLAN_ENDED = "Plan mode ended: save the plan with save_plan before editing."
 ELSEWHERE = "commit {sha} is on `{default}`; this thread's work goes on {mine}."
@@ -157,7 +157,7 @@ def _decision(c: Commit) -> str:
     return NO_ASK.format(sha=c["sha"])
 
 
-def opened(e: Event, home: str, sid: str, stamps: list[PrStamp] | None) -> Said | None:
+def opened(e: Event, home: str, sid: str, stamps: list[PrStamp] | None) -> str | None:
     """Tell the agent what the PRs it just opened fall short of, unless they're all drafts.
 
     It runs right after `gh pr create` (stamps: stamp_pr's), and gives at_pr for each typed thread's.
@@ -228,7 +228,7 @@ def _flag_on(words: list[str], long: str, short: str, valued: set[str]) -> bool:
     return bool(given) and (given[-1] is None or given[-1].lower() not in mergegate.ADMIN_OFF)
 
 
-def made_ready(e: Event, home: str, sid: str) -> Said | None:
+def made_ready(e: Event, home: str, sid: str) -> str | None:
     """Tell the agent what a PR it just marked ready falls short of.
 
     It runs right after `gh pr ready`, and gives at_pr for the PR it names by its number or link, by the thread
@@ -282,18 +282,20 @@ def pr_of_branch(branch: str, folder: str | None) -> str:
     return str(n) if isinstance(n, int) and not isinstance(n, bool) else ""
 
 
-def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str, str | None]]) -> Said | None:
+def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str, str | None]]) -> str | None:
     """Tell the agent what its PRs leave unsettled, and to put the decisions in them, once for each PR.
 
     prs: each (PR number, its thread, the folder its command ran in). It's PR_SHORT, naming them, for a typed
-    thread whose record has an ask neither done nor closed, or a commit in Record.undecided; and DECIDED, in a repo
-    that asks for it, for a thread with a decision or with one of those, which a decision may settle.
+    thread whose record has an ask neither done nor closed, or a commit in Record.undecided; and DECIDED, a note of
+    its own rule's, in a repo that asks for it, for a thread with a decision or with one of those, which a decision
+    may settle.
 
     None for a subagent's step and when nothing is due.
     """
     if e.get("agent_id"):
         return None
     out: list[str] = []
+    listed: list[str] = []
     for number, tid, folder in prs:
         record = record_of(home, tid)
         left = _open(record) if record else []
@@ -302,14 +304,10 @@ def at_pr(e: Event, home: str, sid: str, prs: list[tuple[int, str, str | None]])
             parts = [f"{' and '.join(left)} not done"] if left else []
             parts += [f"commit{'s' if len(shas) > 1 else ''} {' and '.join(shas)} outside the plan"] if shas else []
             out.append(PR_SHORT.format(number=number, left=" and ".join(parts)))
-        if (
-            record
-            and (left or shas or _decided(record))
-            and _wanted(folder, home)
-            and fixcheck.once(home, SAID, sid, f"{tid} PR {number} decisions")
-        ):
-            out.append(DECIDED.format(number=number))
-    return said(out)
+        yes = _decisions_due(folder, home) if record and (left or shas or _decided(record)) else None
+        if yes and fixcheck.once(home, SAID, sid, f"{tid} PR {number} decisions"):
+            listed.append(yes.tell(DECIDED.format(number=number)))
+    return " ".join(x for x in (said(out), *listed) if x) or None
 
 
 def _decided(record: Record) -> bool:
@@ -318,12 +316,18 @@ def _decided(record: Record) -> bool:
     return bool(record["decisions"] or plan.get("decisions") or plan.get("turned_down"))
 
 
-def _wanted(folder: str | None, home: str) -> bool:
-    """Whether the repo a PR's command ran in asks for the task's decisions in its description."""
-    import chat_place, gates
+def _decisions_due(folder: str | None, home: str) -> Yes | None:
+    """The yes to ask for decisions in a PR, or None where its repo doesn't want them.
+
+    The repo is the one its command ran in. The repo's own rules.json decides, else the person's choice for it on Workflow (gates.decisions_written).
+    """
+    import chat_place, gates, repotop, rulebook
 
     w = chat_place.where(folder, home)
-    return w is not None and gates.decisions_wanted(w.folder)
+    if w is None:
+        return None
+    wanted = gates.decisions_written(w.folder, repotop.choices(w.folder)["decisions"])
+    return rulebook.Due({"decisions": wanted}).rule("R-pr-decisions")
 
 
 def plan_ended(e: Event, home: str, sid: str) -> Said | None:

@@ -15,7 +15,7 @@ ignore_paths never silences migrations, schema, .env or production settings; onl
 
 from __future__ import annotations
 
-import fnmatch, json, os, re, subprocess
+import fnmatch, functools, json, os, re, subprocess
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 import flags, gitplace, levers, programpaths, programruns
@@ -164,8 +164,16 @@ def receipts_said(root: str | None) -> bool | None:
     person whether or not they turned receipts on for themselves; None, it says nothing, something that is
     neither, or can't be read: what it says isn't known then, so it decides nothing.
     """
+    return _work_said(root, "receipts")
+
+
+def _work_said(root: str | None, key: str) -> bool | None:
+    """Return one yes or no from a repo's own rules, or None when they don't say.
+
+    It's one key of "work" in its .shabash/rules.json.
+    """
     work = repo_rules(root).get("work")
-    said = work.get("receipts") if isinstance(work, dict) else None
+    said = work.get(key) if isinstance(work, dict) else None
     return said if isinstance(said, bool) else None
 
 
@@ -188,14 +196,24 @@ def receipts_written(root: str | None, person: bool) -> bool:
     return person if said is None else said
 
 
-def decisions_wanted(root: str | None) -> bool:
-    """Whether this repo asks for each task's decisions in its PR's description.
+def decisions_said(root: str | None) -> bool | None:
+    """Return whether a repo's own rules put decisions in its PRs, or None when they don't say.
 
-    Only a plain true in .shabash/rules.json ("work": {"decisions": true}) asks: a description is read by everyone
-    who can read the repo, so one that says nothing, or can't be read, asks for none.
+    It's what .shabash/rules.json says ("work": {"decisions": …}), for everyone working in it, read as
+    receipts_said reads receipts.
     """
-    work = repo_rules(root).get("work")
-    return isinstance(work, dict) and work.get("decisions") is True
+    return _work_said(root, "decisions")
+
+
+def decisions_written(root: str | None, person: bool) -> bool:
+    """Whether this repo's PRs list decisions, by its own rule or else the person's choice.
+
+    What the repo says for everyone in it (decisions_said) comes first, else the person's own choice for the repo on
+    Workflow (person: its repochoices "decisions", off until turned on, since everyone who can read the repo reads
+    its descriptions).
+    """
+    said = decisions_said(root)
+    return person if said is None else said
 
 
 def _builtin_gates(f: str, dirs: list[str], base: str) -> list[str]:
@@ -229,6 +247,31 @@ def _builtin_gates(f: str, dirs: list[str], base: str) -> list[str]:
     return hits
 
 
+@functools.lru_cache(maxsize=65536)
+def _path_gates(f: str) -> tuple[str, tuple[str, ...], bool]:
+    """Return a changed file's path as the gates read it, and what Shabash itself says of it.
+
+    That's the built-in kinds it meets, and whether it holds the team's rules.
+
+    Kept by the path, since the answer is the path's alone: a build asks for every file of every merged PR.
+    """
+    f = f.replace("\\", "/")
+    while f.startswith("./"):
+        f = f[2:]
+    parts = f.split("/")
+    # Next.js route groups name a folder "(auth)": it's still auth
+    dirs = [x.strip("()").lower() for x in parts[:-1]]
+    base = parts[-1].lower()  # macOS names are case-insensitive: SCHEMA.PRISMA is schema.prisma
+    # the rules themselves, Shabash's and Claude Code's: always a person's call
+    # (a squad's standard too: dropping a required check is the team's call)
+    rules_file = f.lower() in (
+        ".shabash/checks.json",
+        ".shabash/rules.md",
+        ".shabash/rules.json",
+    ) or f.lower().startswith((".claude/settings", ".shabash/standards/"))
+    return f, tuple(_builtin_gates(f, dirs, base)), rules_file
+
+
 def gates_in(paths: Iterable[str], cfg: object = None) -> list[Gate]:
     """List the parts of a change a person should sign off on, each kind with its files.
 
@@ -244,28 +287,17 @@ def gates_in(paths: Iterable[str], cfg: object = None) -> list[Gate]:
     # themselves stay unless named here
     off = {x.lower() for x in rules["ignore_gates"]}
     for f in paths:
-        f = f.replace("\\", "/")
-        while f.startswith("./"):
-            f = f[2:]
+        f, hits, rules_file = _path_gates(f)
+        if not hits and not rules_file:
+            continue
         ignored = any(fnmatch.fnmatch(f, pat) for pat in ignore)
-        parts = f.split("/")
-        # Next.js route groups name a folder "(auth)": it's still auth
-        dirs = [x.strip("()").lower() for x in parts[:-1]]
-        base = parts[-1].lower()  # macOS names are case-insensitive: SCHEMA.PRISMA is schema.prisma
-        hits = _builtin_gates(f, dirs, base) if builtin else []
-        for what in hits:
+        for what in hits if builtin else ():
             if what.lower() in off:
                 continue
             if ignored and what not in KEEP:
                 continue
             found.setdefault(what, []).append(f)
-        # the rules themselves, Shabash's and Claude Code's: always a person's call
-        # (a squad's standard too: dropping a required check is the team's call)
-        if f.lower() in (
-            ".shabash/checks.json",
-            ".shabash/rules.md",
-            ".shabash/rules.json",
-        ) or f.lower().startswith((".claude/settings", ".shabash/standards/")):
+        if rules_file:
             found.setdefault("team rules", []).append(f)
     # the team's rules.json exists but can't be read: its own gates can't be checked, so every change waits for a person
     # until it's fixed, rather than those gates being silently off

@@ -234,7 +234,7 @@ def stamp_commit(
 
 
 UNSEEN = (
-    "Shabash didn't see that commit ({why}), so it isn't on your task. Once it's made, name the step it did with "
+    "Shabash didn't see that commit ({why}), so it isn't on your thread. Once it's made, name the step it did with "
     "add_decision: `ask` the step, `commit` the commit's ID. Or, once its PR is open: `ask` the step, `pr` the PR's link."
 )
 
@@ -510,7 +510,7 @@ def claim_waiting(home: str, sid: str) -> list[str]:
         stamps = json_records(own.read_lines(os.path.join(home, "commit-marks.jsonl")))
     except OSError:  # no commit stamped yet
         return []
-    marks = [m for m in stamps if m.get("sid") == sid and m.get("sha")]
+    marks = [m for m in stamps if m.get("sid") == sid and maybe_text(m.get("sha"))]
     owned = {m["sha"] for m in marks if m.get("task")}
     waiting = [
         m

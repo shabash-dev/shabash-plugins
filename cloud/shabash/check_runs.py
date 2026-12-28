@@ -241,12 +241,13 @@ def keep_step_start(home: str, sid: str, step: object, folder: str) -> None:
 def clear_session_starts(home: str, sid: str) -> None:
     """Delete the step starts a session still keeps once it has ended, with their folder.
 
-    They're of a step that was refused, or never came back. Raises OSError.
+    They're of a step that was refused, or never came back. One its own step's end removes at the same moment
+    (start_of) doesn't keep the others. Raises OSError.
     """
     at = os.path.dirname(start_path(home, sid, None) or "")
     if at and own.is_path_there(at):
         for name in own.list_folder(at):
-            os.remove(os.path.join(at, name))
+            base.remove_if_there(os.path.join(at, name))
         os.rmdir(at)
 
 

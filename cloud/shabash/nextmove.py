@@ -17,6 +17,7 @@ from __future__ import annotations
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (the status line's start-up time)
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
     from typing import Literal, TypedDict
 
     from typing_extensions import TypeGuard
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
         number: int  # its PR's number
         ci: str  # its PR's checks (cistate.ci_state: passing, failing, running...)
         review: str  # GitHub's review decision (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED)
+        joined: list[str]  # the threads joined into this row with no row of their own, by ID
         held: str  # "after": its merge waits for the thread it carries on (rowreview.mark_reviews' merge-after)
 
 
@@ -139,7 +141,39 @@ def gather_row_facts(it: Row) -> Facts:
         out["ci"] = pr["ci"]
     if pr.get("review"):
         out["review"] = str(pr["review"])
+    joined = {str(x["thread"]) for x in it.get("parts") or () if x.get("thread")} - {str(it.get("thread"))}
+    if joined:
+        out["joined"] = sorted(joined)
     return out
+
+
+def gather_thread_facts(items: Iterable[Row]) -> dict[str, Facts]:
+    """Gather the facts of each thread that has a row, by its ID, as FILE keeps them.
+
+    items are in the list's order, so a thread with several rows gives its first one's facts: the row the person sees
+    at the top."""
+    out: dict[str, Facts] = {}
+    for it in items:
+        if it.get("thread") and str(it["thread"]) not in out:
+            out[str(it["thread"])] = gather_row_facts(it)
+    return out
+
+
+def find_done(by_thread: Mapping[str, Facts]) -> dict[str, bool]:
+    """Say of each thread with a row whether that row is Done, by the thread's ID.
+
+    A thread joined into another's row goes by that row. One that isn't here has no row."""
+    out: dict[str, bool] = {}
+    for f in by_thread.values():
+        for tid in f.get("joined") or ():
+            out[tid] = out.get(tid, True) and bool(f.get("done"))
+    return {**out, **{tid: bool(f.get("done")) for tid, f in by_thread.items()}}
+
+
+def read_saved_done(home: str) -> dict[str, bool]:
+    """Say which threads' rows are Done as the app last saved them, none before it has saved any."""
+    saved = own.read_dict(os.path.join(home, FILE)) or {}
+    return find_done({tid: of_saved(f) for tid, f in saved.items() if isinstance(f, dict)})
 
 
 STAGE_WORDS = {
@@ -183,8 +217,10 @@ def of_saved(f: dict[str, object]) -> Facts:
             out[t] = w
     if isinstance(n := f.get("number"), int) and not isinstance(n, bool):
         out["number"] = n
-    if isinstance(bs := f.get("branches"), list):
-        out["branches"] = [b for b in bs if isinstance(b, str)]
+    lists: tuple[Literal["branches", "joined"], ...] = ("branches", "joined")
+    for k in lists:
+        if isinstance(xs := f.get(k), list):
+            out[k] = [x for x in xs if isinstance(x, str)]
     return out
 
 

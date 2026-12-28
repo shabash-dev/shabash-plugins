@@ -60,9 +60,9 @@ def fence_text(text: str, source: str, tag: str = "quoted", inline: bool = False
     return f'<{tag} source="{src}">{t}</{tag}>' if inline else f'<{tag} source="{src}">\n{t}\n</{tag}>'
 
 
-def check_block(c: Mapping[str, object], inline: bool = True) -> str:
+def check_block(c: Mapping[str, object]) -> str:
     """Fence one check, with its name and its prompt both inside.
 
     A name is written by whoever added the check.
     """
-    return fence_text(f"{c.get('name') or ''}: {c.get('prompt') or ''}", "a check", "check", inline=inline)
+    return fence_text(f"{c.get('name') or ''}: {c.get('prompt') or ''}", "a check", "check", inline=True)

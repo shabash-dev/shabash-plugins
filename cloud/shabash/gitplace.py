@@ -91,6 +91,15 @@ def find_checkout(folder: str | None, why: str | None) -> GitCheckout | None:
     return GitCheckout(top, gitdir, common, head[0]) if head else None
 
 
+def find_repo_dir(folder: str | None, why: str | None) -> str | None:
+    """Return the shared git folder of the repo a folder is in, or None when git's files don't settle it.
+
+    The same for every checkout of a repo, whatever each has checked out: no branch is read, as find_checkout does.
+    """
+    dirs = _repo(folder, why)
+    return dirs[2] if dirs else None
+
+
 def has_ref(folder: str | None, ref: str, why: str | None) -> bool | None:
     """Whether a branch names a commit in a folder's repo, or None when git's files don't settle it.
 
@@ -226,7 +235,7 @@ def _repo(folder: str | None, why: str | None) -> tuple[str, str, str] | None:
     """
     if not folder:
         return None
-    here = _on_disk(os.path.realpath(folder), why)
+    here = path_on_disk(os.path.realpath(folder), why)
     if not here or ".git" in here.split(os.sep):
         return None  # not there (a worktree removed with its chat still open), or inside a git folder
     top = _top(here, why)
@@ -253,10 +262,11 @@ def _shaped(top: str, gitdir: str, common: str, why: str | None) -> bool:
     return g.isfile("HEAD") and not g.islink("HEAD") and c.isdir("objects") and c.isdir("refs")
 
 
-def _on_disk(path: str, why: str | None) -> str | None:
-    """Return a folder's path as the disk spells it, or None when it isn't a folder.
+def path_on_disk(path: str, why: str | None) -> str | None:
+    """Return a folder's path as the disk spells it, or None when that can't be told.
 
-    On a Mac's case-insensitive disk, `code/App` typed as `code/app` is `code/App`, as git's getcwd says it.
+    Links are followed, and on a Mac's case-insensitive disk `code/App` typed as `code/app` is `code/App`, as git's
+    getcwd says it. None: it isn't a folder (any more), or Shabash may not open it.
     """
     place = reads.at(path, why)
     if not place.isdir():
@@ -265,7 +275,7 @@ def _on_disk(path: str, why: str | None) -> str | None:
 
     get = getattr(fcntl, "F_GETPATH", None)  # macOS: the path of an open file, from the file system
     if get is None:
-        return path  # elsewhere the disk is case-sensitive, and realpath is the path
+        return os.path.realpath(path)  # elsewhere the disk is case-sensitive, and realpath is the path
     try:
         fd = place.os_open(os.O_RDONLY)
     except OSError:
@@ -293,7 +303,7 @@ def is_outside_git(folder: str | None, why: str | None) -> bool:
     It's there, and no .git or git folder is at or above it on its disk (git stops looking at a disk's edge). A folder
     with no git (research, writing) needs no git asked.
     """
-    here = _on_disk(os.path.realpath(folder), why) if folder else None
+    here = path_on_disk(os.path.realpath(folder), why) if folder else None
     return here is not None and ".git" not in here.split(os.sep) and _walk(here, why) == ""
 
 

@@ -409,7 +409,7 @@ def _decision(args: Mapping[str, object], record: Record, facts: Facts, out: lis
             done = (
                 ""
                 if i.startswith("C")
-                else ". Done already? Name its `commit` or `pr` in place of result, or give Done when it was live before this task"
+                else ". Done already? Name its `commit` or `pr` in place of result, or give Done when it was live before this thread"
             )
             out.append(f"{i} isn't a question: close it with Not doing or Not a bug, or leave result out{done}")
     if args.get("result") == recordlines.DONE:

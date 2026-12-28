@@ -9,7 +9,6 @@ from checklist_text import waits_until
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
 if TYPE_CHECKING:
-    from typing import Iterable
     from records_carried import Checklist, ListFile, ListStep
 
 
@@ -78,16 +77,15 @@ def fence_task_name(name: str) -> str:
 
     An agent writes the name, maybe from a page that holds instructions, and the notes say it again for the rest of
     the session."""
-    return f'<untrusted source="a task name">{break_untrusted_tags(name)}</untrusted>'
+    return f'<untrusted source="a thread name">{break_untrusted_tags(name)}</untrusted>'
 
 
-def left_said(c: ListFile | None, skip: Iterable[str] = (), most: int = 8) -> str:
+def left_said(c: ListFile | None, most: int = 8) -> str:
     """Return what's left on the list as a hold's reason, fenced as the checklist's words; empty if none.
 
-    "" when nothing is open. list_open_work's items but skip, up to most, each cut to 160 characters and fenced as the
+    "" when nothing is open. list_open_work's items, up to most, each cut to 160 characters and fenced as the
     checklist's words, with " and N more" after when there are more."""
-    out = set(skip)
-    xs = [x for x in list_open_work(c) if x not in out]
+    xs = list_open_work(c)
     if not xs:
         return ""
     shown = "; ".join("`" + break_untrusted_tags(x).replace("`", "'")[:160] + "`" for x in xs[:most])
@@ -115,10 +113,10 @@ def describe_stage(c: ListFile | None, finish: str | None = None) -> tuple[str, 
     if not is_work_finished(c):
         return "building", "do its next step, committing each piece on its branch"
     if finish:
-        return "finished", f"every step of its work is ticked: {finish} Anything new asked here is a new task"
+        return "finished", f"every step of its work is ticked: {finish} Anything new asked here is a new thread"
     return "finished", (
         "every step of its work is ticked: it waits for the person to open its PR (Shabash's Open PR hands that to you, to do on their yes). "
-        "Don't push, open a PR or merge it yourself; anything new asked here is a new task"
+        "Don't push, open a PR or merge it yourself; anything new asked here is a new thread"
     )
 
 

@@ -29,7 +29,7 @@ import json, os, re, threading
 
 # where the guide is written in the data folder; a path as Shabash shows one
 from base import GUIDE_PAGES, find_value_at, shorten_home_path
-from base import log_failure  # a failure a step carries on past, in errors.log
+from base import log_failure, remove_if_there  # log_failure: a failure a step carries on past, in errors.log
 
 import flags, own, reads
 
@@ -252,7 +252,7 @@ NAMED_BY_PATH = ("review.md", "tests.md", "git.md", "docs.md")  # git.md: its to
 # the merge method isn't in it until a squash-merged thread is seen to land
 GIT_SHAPE = (
     "# Git\n\nShabash builds your threads from these, whatever the rest of this page says:\n"
-    "- Choose each task's PR route by scope: independent work can go to the default branch; coordinated work stays on the chat's feature branch.\n"
+    "- Choose each thread's PR route by scope: independent work can go to the default branch; coordinated work stays on the chat's feature branch.\n"
     "- How far your agent takes git (merges, a PR left for review, a push, a commit or none) is set on Workflow: Your agent may, under Push, and Who merges, under Merge.\n\n"
 )
 
@@ -343,10 +343,10 @@ def write_guide(root: str) -> str:
             _written(os.path.join(d, name), text)
         for name in _md(own.list_folder(d)):
             if name not in want:
-                os.remove(os.path.join(d, name))
+                remove_if_there(os.path.join(d, name))  # each session's hooks write the guide: one may be first
         old = os.path.join(root, "_guide", "standards.md")
         if own.is_file(old):  # the checklists folder's guide
-            os.remove(old)
+            remove_if_there(old)
     except OSError:  # a full disk or a read-only folder: the step still names the path, written next time
         log_failure("standards.write")
     return os.path.join(d, "index.md")

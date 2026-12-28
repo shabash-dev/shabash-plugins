@@ -77,16 +77,14 @@ def day_chat(e: Event, kind: str, home: str, sid: str) -> bool:
         return True
     if kind != kinds.PROMPT:
         return False
-    import taskbox, time
+    import standing_rules, taskbox
 
     if not taskbox.day_chat(e.get("prompt")) or chat_marks.session_tasks(home, sid):
         return False
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        for old in own.scan_folder(os.path.dirname(path)):  # a week on, a Start chat is long closed
-            if own.read_stat(old.path).st_mtime < time.time() - 7 * 86400:
-                os.remove(old.path)
-        open(path, "a").close()
+        open(path, "a").close()  # kept before the old ones are tidied: another session's hook can remove one first
+        standing_rules.prune(os.path.dirname(path), 7)  # a week on, a Start chat is long closed
     except OSError:  # not kept: this prompt still gets no notes, the next is judged again
         pass
     return True

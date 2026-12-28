@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
     import logshapes
     from records_session import LeftOpen, TookMark
+    from records_thread import LiveEvent
     from records_carried import ListFile
 
     Typed = Optional[Mapping[str, object]]  # a typed task's record: save_task's work, asks and questions
@@ -162,15 +163,79 @@ def box_waiting(home: str, sid: str) -> bool:
 # only, for the note that says so (unsaved_note)
 UNSAVED: dict[str, str] = {}
 UNNAMED_SAID = (
-    "Shabash: that task file named no task, so nothing was filed or changed. Write the task's name on its first line, "
+    "Shabash: that thread file named no thread, so nothing was filed or changed. Write the thread's name on its first line, "
     "then its other lines (`id:`, `ignored`, `park`, its steps)."
 )
 # a task file whose record the check refused (thread_calls.Refused): the refusal, and the file's form to write it in
 REFUSED_SAID = (
-    "Shabash: that task file wasn't saved, so nothing was filed or changed. {why} Write the file again: its name, "
+    "Shabash: that thread file wasn't saved, so nothing was filed or changed. {why} Write the file again: its name, "
     "then `work: fix`, `change` or `question`, each `- [ ] step` with its kind on the line under it ({kinds}), and "
     "for a fix or change `before:` and `after:` lines, what the person sees now and once it's done."
 )
+
+
+def check_closed(home: str, sid: str, task: str) -> None:
+    """Refuse an orchestrator a thread nobody selected, or one another session may still work on.
+
+    It's asked when an orchestrator goes to a thread, by save_task (shabash_mcp) and by the mark it leaves, whoever
+    wrote it (take_mark). A session on the thread is found by the ID its own marks name, whichever agent runs it.
+    One of Claude Code's in the cloud has no window to close, so it's in the way only while its turn goes on. Codex's
+    there stays in the way after it: Shabash files a cloud task's prompt once, so it can't see a follow-up start.
+    Raises ValueError, the refusal, which also comes where Shabash can't tell whether a session is open.
+    """
+    import lastheard, orchestrators, threadid, threadstore, work_note
+
+    tid = threadid.resolve_any_id(task)
+    now = chat_marks.current_task(home, sid)
+    if now and now.thread_id == tid:
+        return  # it's on this thread already
+    place = chat_place.where(chat_place.kept_folder(home, sid), home)
+    if not place:
+        raise ValueError("This session isn't in the repo it was started to direct. Nothing was done")
+    work_note.known_task(place.project, task)
+    if not tid or not set(orchestrators.list_selected(home, sid)).intersection(threadstore.list_sessions(home, tid)):
+        raise ValueError("The user didn't select a session on that thread for you to complete, so nothing was saved")
+    unclosed = find_unclosed_sessions(home)
+    if unclosed is None:
+        raise ValueError("Shabash can't tell here whether that thread's session is closed, so nothing was saved")
+    for other, e in unclosed.items():
+        on = chat_marks.current_task(home, other) if other != sid else None
+        if on and on.thread_id == tid and (lastheard.is_going(e) or not other.startswith("cloud-")):
+            send = "" if lastheard.in_cloud(other) else "Send it what's left with message_session, or ask"
+            raise ValueError(
+                f"Session {other} is on that thread, and Shabash hasn't seen it close, so nothing was saved. "
+                f"{send or 'Ask'} the user with save_needs to close it"
+            )
+
+
+def find_unclosed_sessions(home: str) -> dict[str, LiveEvent] | None:
+    """Return the sessions not known to have closed, or None when it can't be told.
+
+    It can't without the app's engine or a readable event log.
+    """
+    try:
+        import openwindows  # lazy: optional
+    except ImportError:  # the plugin's own copy has the hooks' files alone
+        return None
+    unclosed: dict[str, LiveEvent] | None = openwindows.read_unclosed_sessions(home)
+    return unclosed
+
+
+def _refuse_open_thread(home: str, sid: str, got: TookMark) -> str | None:
+    """Say why a repo's orchestrator can't go to the thread its mark names, or None when it can.
+
+    save_task has checked already when it left the mark, but a file here says nothing sure of who wrote it."""
+    if not got.get("id") or got.get("later") or got.get("park"):
+        return None
+    import orchestrators
+
+    if orchestrators.find_project(home, sid) is None:
+        return None
+    try:
+        check_closed(home, sid, str(got["id"]))
+    except ValueError as e:
+        return f"Shabash: {e}"
+    return None
 
 
 def _named_by_id(home: str, sid: str, text: str) -> TookMark | None:
@@ -243,6 +308,10 @@ def take_mark(
         got = _named_by_id(home, sid, text)
     if not got:
         UNSAVED.update({sid: UNNAMED_SAID} if text.strip() else {})  # written, and named no task: said at once
+        return None
+    held = _refuse_open_thread(home, sid, got)
+    if held:
+        UNSAVED[sid] = held
         return None
     if not got.get("id") and not got.get("later") and not got.get("park"):
         # the task this chat is on, named again the other way (its file after the tool, or the tool after its file)

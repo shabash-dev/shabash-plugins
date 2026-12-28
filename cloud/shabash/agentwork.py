@@ -39,7 +39,7 @@ import agentio, base, own, programpaths, programruns
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from session_types import Event
-    from typing import Iterable, Mapping, TypedDict
+    from typing import Callable, Iterable, Mapping, TypedDict
 
     class Left(TypedDict, total=False):
         """A finished agent's work on no thread's branch, as left lists it.
@@ -57,8 +57,11 @@ if TYPE_CHECKING:
 
 
 FILE = "agents.jsonl"
-# the worktree Claude Code makes for a workflow's agent, named by the run and a number: wf_c053727c-bd6-14
-WORKFLOW_FOLDER = re.compile(r"wf_[0-9a-f]+-[0-9a-f]+-\d+")
+# what says an agent works on a branch of its own: on_own judges a line's fields by these, and _may_be_own its text
+ON_OWN = "own"  # a start line's `on`
+AGENT_PREFIX = "agent-"  # the worktree Claude Code makes for the Agent tool's agent: agent-<agent_id>
+WORKFLOW_PREFIX = "wf_"  # and for a workflow's, named by the run and a number: wf_c053727c-bd6-14
+WORKFLOW_FOLDER = re.compile(WORKFLOW_PREFIX + r"[0-9a-f]+-[0-9a-f]+-\d+")
 # said to every agent in a folder shared with its chat: agents sent together start milliseconds apart, so whether
 # others are there yet says nothing about whether they will be
 SHARED = (
@@ -80,29 +83,44 @@ def _write(home: str, rec: Mapping[str, object]) -> None:
     base.append_lines(os.path.join(home, FILE), [line])
 
 
-def _every(home: str) -> list[dict[str, object]]:
-    """Return every chat's agents' lines, oldest first, from one read of the agents log."""
+def _lines(home: str, may: Callable[[str], bool]) -> list[dict[str, object]]:
+    """Return the agents log's lines whose text a reader can use, oldest first.
+
+    The log is never cut, so only those are parsed, and the reader judges them by their fields. may says which: it's
+    given a line's text and looks for text every line it wants has. A string is in its line as it is unless the line has
+    a backslash (JSON can write any character as an escape), so a line with one is always parsed. A line whose agent
+    isn't text is no agent's."""
     try:
-        return list(base.json_records(own.read_lines(os.path.join(home, FILE))))
+        lines = own.read_lines(os.path.join(home, FILE))
     except OSError:  # no agent written down yet
         return []
+    return [m for m in base.json_records(x for x in lines if "\\" in x or may(x)) if isinstance(m.get("agent"), str)]
 
 
-def records(home: str, sid: str, every: list[dict[str, object]] | None = None) -> list[dict[str, object]]:
-    """Return this chat's agents' lines, oldest first.
+def records(home: str, sid: str) -> list[dict[str, object]]:
+    """Return this chat's agents' lines, oldest first."""
+    return [m for m in _lines(home, lambda x: sid in x) if m.get("sid") == sid]
 
-    Taken from every, _every's lines, when the caller has read them."""
-    return [m for m in (_every(home) if every is None else every) if m.get("sid") == sid]
+
+def _started_in(home: str, folder: object) -> list[dict[str, object]]:
+    """Return the lines that can say who started first in a workflow's folder.
+
+    For any other folder there are none, and the log isn't read: only a workflow's is settled by them (_own_folder)."""
+    path = str(folder)
+    if not WORKFLOW_FOLDER.fullmatch(os.path.basename(os.path.normpath(path))):
+        return []
+    return _lines(home, lambda x: path in x)
 
 
 def _own_folder(folder: object, agent: object, every: Iterable[Mapping[str, object]] = ()) -> bool:
     """Whether the folder is Claude Code's own folder for this agent, on a new branch made for it.
 
     The Agent tool's is named by the agent's ID, agent-<agent_id>. A workflow's (WORKFLOW_FOLDER) carries no agent's ID,
-    so it's the first agent's that started there, by every's lines: one that agent sends starts there after it."""
+    so it's the first agent's that started there, by every's lines (_started_in): one that agent sends starts there
+    after it."""
     name = os.path.basename(os.path.normpath(str(folder)))
     if not WORKFLOW_FOLDER.fullmatch(name):
-        return name == f"agent-{agent}"
+        return name == f"{AGENT_PREFIX}{agent}"
     first = next((m for m in every if m.get("event") == "start" and m.get("folder") == folder), None)
     return first is None or first.get("agent") == agent
 
@@ -111,7 +129,7 @@ def on_own(start: Mapping[str, object]) -> bool:
     """Whether a start line's agent works on a branch of its own.
 
     A line written before `on` is read by its folder."""
-    return start["on"] == "own" if "on" in start else _own_folder(start.get("folder"), start.get("agent"))
+    return start["on"] == ON_OWN if "on" in start else _own_folder(start.get("folder"), start.get("agent"))
 
 
 def commits_here(root: str) -> bool:
@@ -143,7 +161,7 @@ def started(e: Event, home: str) -> str | None:
             _write(home, {"event": "worktree", "sid": sid, "agent": str(agent), "folder": folder, "root": w.folder})
         return None
     code, head = _git(str(folder), "rev-parse", "HEAD")  # the agent's own checkout's HEAD, never the repo folder's
-    own_folder = _own_folder(folder, agent, _every(home))
+    own_folder = _own_folder(folder, agent, _started_in(home, folder))
     # a given branch counts for the thread it's linked to, by the index's link (none: no thread's)
     given = None if own_folder else chat_marks.thread_of(listindex.thread_of_branch(w.project["key"], w.branch))
     _write(
@@ -157,7 +175,7 @@ def started(e: Event, home: str) -> str | None:
             "folder": folder,
             "root": w.folder,
             "branch": w.branch,
-            "on": "own" if own_folder else "given",
+            "on": ON_OWN if own_folder else "given",
             **({"given_thread": given} if given else {}),
             **({"base": head} if code == 0 else {}),
         },
@@ -351,12 +369,20 @@ def clashes_in(folder: str, work: Left) -> bool:
     return any((blob or path) in wrote for path, blob in brought.items())
 
 
+def _may_be_own(line: str) -> bool:
+    """Whether a line's text can be a start on the agent's own branch.
+
+    on_own says yes only to one of these. Its `on` is ON_OWN, or it's from before `on` was written, and then its
+    folder's name starts with one of the two prefixes."""
+    return '"start"' in line and (f'"{ON_OWN}"' in line or AGENT_PREFIX in line or WORKFLOW_PREFIX in line)
+
+
 def _agents_own(every: list[dict[str, object]]) -> set[str]:
     """Return every branch an agent of any chat started on in a folder of its own.
 
-    From the agents log's start lines (every, as _every read them): the index links these to threads too (a commit on
-    one links it), so they're never a thread's branch for left(). A branch an agent stopped on isn't one of them: it can
-    be a thread's it switched to (a PR it reviewed)."""
+    From the agents log's start lines (every, with at least the lines _may_be_own picks): the index links these to
+    threads too (a commit on one links it), so they're never a thread's branch for left(). A branch an agent stopped on
+    isn't one of them: it can be a thread's it switched to (a PR it reviewed)."""
     return {str(m["branch"]) for m in every if m.get("event") == "start" and m.get("branch") and on_own(m)}
 
 
@@ -392,8 +418,9 @@ class ChatAgents:
         import chat_marks
 
         self.home, self.sid = home, sid
-        every = _every(home)  # read once: this chat's lines, and every chat's agents' own branches
-        recs = records(home, sid, every)
+        # read once: this chat's lines, and every chat's agents' own branches
+        every = _lines(home, lambda x: sid in x or _may_be_own(x))
+        recs = [m for m in every if m.get("sid") == sid]
         self.starts = {m["agent"]: m for m in recs if m.get("event") == "start"}
         # the commit it was sent from: its first start's, since a start line written when it's sent again has the head
         # it reached by then as its base
@@ -405,7 +432,7 @@ class ChatAgents:
         # each agent by its last line: a stop is where it finished (an earlier one's uncommitted changes or head say
         # nothing about what it left), a start after it means it's working again
         self.last = {m.get("agent"): m for m in recs if m.get("event") in ("start", "stop")}
-        self.landed = {(m.get("agent"), m.get("head")) for m in recs if m.get("event") == "landed"}
+        self.landed = {(m.get("agent"), base.maybe_text(m.get("head"))) for m in recs if m.get("event") == "landed"}
         self.ours = {t for _, t in chat_marks.session_tasks(home, sid)}  # the threads this chat has been on
         self.threads: dict[str, dict[str, str]] = {}  # each repo's threads' branches, from one read of its index
         self.prs: set[tuple[str, str]] | None = None  # (repo, branch) of each PR stamped, read when first asked

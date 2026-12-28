@@ -9,10 +9,10 @@ with checks set (commitchecks.reads_step), and the hook after the step keeps how
 lines back into the calls every other agent's record gives, so a commit is held the same way in each.
 
 Kept in Shabash's own data home, one file a chat (hook-steps/<chat>.jsonl, 0600), written only from what the agent's
-own hook event carried: nothing more is read. The command is kept with what looks like a key taken out
-(redact.scrub_secrets); the file is cut to its newest lines past levers.HOOK_STEPS_BYTES_MAX, and goes when the chat
-ends (forget, from session_end), or past the chat records' keep window when no end was told
-(session_event._prune_chat_records).
+own hook event carried: nothing more is read. The command is kept with what looks like a key or a login taken out,
+each step in it still read as it ran (before_tool.kept_step, by commitchecks.clean_step); the file is cut to its newest
+lines past levers.HOOK_STEPS_BYTES_MAX, and goes when the chat ends (forget, from session_end), or past the chat
+records' keep window when no end was told (session_event._prune_chat_records).
 
   keep_step(home, sid, step, cmd, cwd)   a shell step about to run
   keep_edits(home, sid, paths, cwd)      the files an edit about to run changes
@@ -66,12 +66,11 @@ def _keep(home: str, sid: str, line: dict[str, object]) -> None:
 
 
 def keep_step(home: str, sid: str, step: str, cmd: str, cwd: str) -> None:
-    """Keep a shell step about to run: its command with any key taken out, its folder, the time and its ID.
+    """Keep a shell step about to run: its cleaned command, its folder, the time and its ID.
 
-    step is its tool_use_id, which its end carries too. Raises OSError."""
-    import redact
-
-    _keep(home, sid, {"step": step, "cmd": redact.scrub_secrets(cmd)[0], "cwd": cwd, "at": _now()})
+    cmd is the command with any key or login already taken out (commitchecks.clean_step, which this can't import: it
+    imports this). step is its tool_use_id, which its end carries too. Raises OSError."""
+    _keep(home, sid, {"step": step, "cmd": cmd, "cwd": cwd, "at": _now()})
 
 
 def keep_edits(home: str, sid: str, paths: list[str], cwd: str) -> None:

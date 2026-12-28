@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     import types
     from typing import Callable, Sequence
 
+    from typing_extensions import TypeGuard  # typing's own from 3.10
+
     from records_files import Crash, CrashFrame
 
 PARTS = ("engine", "hook", "page")
@@ -61,24 +63,42 @@ def code_version() -> str:
             v = fh.read().strip() + ("" if COMPILED else "+source")
     except OSError:
         return UNKNOWN_VERSION  # not written by this build, or no checkout around this copy: not known, said as 0
-    return v if len(v) <= VERSION_MAX and re.fullmatch(VERSION_PATTERN, v) else UNKNOWN_VERSION
+    return v if valid_version(v) else UNKNOWN_VERSION
 
 
-def is_reporting_on() -> bool:
-    """Whether the person said yes to crash reports and private mode is off.
-
-    Private mode is flags.is_private_mode.
+def has_said_yes() -> bool:
+    """Whether the person said yes to crash reports, private mode or not.
 
     A config that's missing or doesn't read is no.
     """
-
     c = (flags.read_settings() or {}).get("consent")  # no config, or one that doesn't read: not allowed
-    return isinstance(c, dict) and c.get("reports") is True and not flags.is_private_mode()
+    return isinstance(c, dict) and c.get("reports") is True
+
+
+def is_reporting_on() -> bool:
+    """Whether the person said yes to crash reports and private mode is off."""
+    return has_said_yes() and not flags.is_private_mode()
 
 
 def _fits(pattern: str, s: object) -> bool:
 
     return isinstance(s, str) and len(s) <= NAME_MAX and re.fullmatch(pattern, s) is not None
+
+
+def valid_file(s: object) -> TypeGuard[str]:
+    return _fits(FILE_PATTERN, s)
+
+
+def valid_fn(s: object) -> TypeGuard[str]:
+    return _fits(FN_PATTERN, s)
+
+
+def valid_type(s: object) -> TypeGuard[str]:
+    return _fits(TYPE_PATTERN, s)
+
+
+def valid_version(s: object) -> TypeGuard[str]:
+    return isinstance(s, str) and len(s) <= VERSION_MAX and _fits(VERSION_PATTERN, s)
 
 
 def shabash_file(path: str) -> str | None:
@@ -193,7 +213,8 @@ def when_written(fn: Callable[[], None]) -> None:
 def write_crash(c: Crash) -> bool:
     """Write one crash to the inbox unless the inbox is full, and return whether it was written.
 
-    It's appended (0600). Full is at levers.REPORTS_INBOX_BYTES_MAX already (the engine hasn't gathered it in a
+    It's added without waiting for a lock (0600), and a gather running meanwhile never loses it
+    (base.append_log_bytes). Full is at levers.REPORTS_INBOX_BYTES_MAX already (the engine hasn't gathered it in a
     while).
     """
 
@@ -206,11 +227,7 @@ def write_crash(c: Crash) -> bool:
     except OSError:
         base.log_failure("crashes.inbox_size")  # anything else is a failure, said; the same fallback follows
     line = json.dumps({"at": now_utc(), "app_version": code_version(), **c}, separators=(",", ":")) + "\n"
-    fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        base.write_end(fd, p, line.encode())  # one write, so two hooks failing at once don't interleave their lines
-    finally:
-        os.close(fd)
+    base.append_log_bytes(p, line.encode())
     for fn in _WRITTEN:
         fn()
     return True

@@ -54,25 +54,25 @@ RESULT_KEYS = (b'"backgroundTaskId"', b'"isAsync"', b'"resumedAgentId"', b'"task
 KEPT = "chat-jobs"
 
 
-def lines_with(raw: bytes, marks: Sequence[bytes], whole: bool = False, start: int = 0) -> list[bytes]:
+def lines_with(raw: bytes, marks: Sequence[bytes]) -> list[bytes]:
     """Return the lines of a transcript that hold any of the given marks, in order.
 
     Found by _spans.
     """
-    return [raw[s:e] for s, e, _ in _spans(raw, marks, whole, start)]
+    return [raw[s:e] for s, e, _ in _spans(raw, marks)]
 
 
-def _spans(raw: bytes, marks: Sequence[bytes], whole: bool = False, start: int = 0) -> list[tuple[int, int, int]]:
+def _spans(raw: bytes, marks: Sequence[bytes], start: int = 0) -> list[tuple[int, int, int]]:
     """Find where each line holding any of the given marks starts and ends, and which marks it holds.
 
     Each is (where it starts, where it ends, which marks it holds: bit n for marks[n]), in order. They're found by
     searching for each mark (bytes.find; a regex of the marks together was five times slower on 626 MB), so the rest
     is never split, copied or parsed: a caller copies only the lines it keeps, never the whole transcript.
 
-    Whole: only lines that end, leaving one still being written. start: where a line starts (0, or just past a
-    newline): only the lines from there on.
+    Only lines that end: one still being written is left. start: where a line starts (0, or just
+    past a newline): only the lines from there on.
     """
-    end = raw.rfind(b"\n") + 1 if whole else len(raw)
+    end = raw.rfind(b"\n") + 1
     found: dict[tuple[int, int], int] = {}
     for n, mark in enumerate(marks):
         i = raw.find(mark, start, end)
@@ -98,12 +98,12 @@ def _is_job(raw: bytes, s: int, e: int, bits: int) -> bool:
     return bool(bits & 1) or bool(bits & 2) and any(raw.find(k, s, e) != -1 for k in RESULT_KEYS)
 
 
-def job_lines(raw: bytes, whole: bool = False) -> list[bytes]:
+def job_lines(raw: bytes) -> list[bytes]:
     """Return the lines of a transcript that can start or end a background job, in order.
 
     _is_job decides.
     """
-    return [raw[s:e] for s, e, bits in _spans(raw, JOB_MARKS, whole) if _is_job(raw, s, e, bits)]
+    return [raw[s:e] for s, e, bits in _spans(raw, JOB_MARKS) if _is_job(raw, s, e, bits)]
 
 
 def read_task_notices(r: Mapping[str, object]) -> str:
@@ -361,7 +361,7 @@ def keep_events(raw: bytes, at: str = "") -> list[JobEvent]:
 
     Only lines that end count: one still being written is read next time.
     """
-    return events_in(job_lines(raw, whole=True), at)
+    return events_in(job_lines(raw), at)
 
 
 def events_in(lines: Iterable[bytes], at: str = "") -> list[JobEvent]:
@@ -478,7 +478,7 @@ def list_detached_commands(path: str, keep: str | None = None, named: Iterable[s
             continue
         try:
             with chat.open_bytes(p) as fh:
-                words = dict(_detached_in(lines_with(fh.read(), (b'"Bash"',), whole=True)))
+                words = dict(_detached_in(lines_with(fh.read(), (b'"Bash"',))))
         except OSError:
             continue  # gone since: nothing of it to name
         out += [(i, words[i]) for i in ids if i in words]
@@ -509,7 +509,7 @@ def _what_started(raw: bytes, was: TranscriptJobs | None = None) -> TranscriptJo
         else:
             summed = hashlib.sha256()
     summed.update(memoryview(raw)[start:end])  # on from was's bytes, or from the start: the sum of the first end bytes
-    spans = _spans(raw, (*JOB_MARKS, b'"Bash"'), whole=True, start=start)  # bit 2: a line naming Bash
+    spans = _spans(raw, (*JOB_MARKS, b'"Bash"'), start=start)  # bit 2: a line naming Bash
     events, at = _events_at([raw[s:e] for s, e, bits in spans if _is_job(raw, s, e, bits)], at)
     return {
         "jobs": jobs + events,

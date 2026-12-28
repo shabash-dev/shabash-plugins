@@ -3,77 +3,14 @@
 from __future__ import annotations
 
 import json, os, re, subprocess
-from collections.abc import MutableMapping  # _Kept's base, loaded already with re (collections)
-import flags, own, programpaths, programruns
+import buildkept, flags, own, programpaths, programruns
 
 TYPE_CHECKING = False  # true only for a type checker: the imports below are for hints, and typing isn't loaded
 if TYPE_CHECKING:
-    from typing import Iterator, Mapping, Optional, TypeVar
-
-    _K = TypeVar("_K")  # _Kept's key
-    _V = TypeVar("_V")  # and answer
-else:
-    _K = _V = object  # the same class with typing unloaded: only a type checker reads them
-
-
-class _Kept(MutableMapping[_K, _V]):
-    """Answers git gave, kept across builds and never dropped while a build runs.
-
-    It holds at most about twice _KEPT_MAX answers.
-
-    next_build(), when a build starts (watched.begin_build), starts a new set once the one now holds _KEPT_MAX answers.
-    The set before it is kept until the next turn, and an answer in it that's asked for again moves into the new set.
-    So a build never loses an answer it asked for, an answer asked for in every turn is never asked of git again, and
-    only one nobody asked for through a whole turn goes: the server runs for days, where the answers grew without end.
-    A hook's process ends before any turn. Safe on the server's threads: a turn swaps two sets, so an answer being read
-    or written is in one of them.
-    """
-
-    def __init__(self) -> None:
-        self._now: dict[_K, _V] = {}
-        self._before: dict[_K, _V] = {}
-
-    def __getitem__(self, key: _K) -> _V:
-        now = self._now
-        if key in now:
-            return now[key]
-        got = self._before.pop(key)  # KeyError: neither set has it
-        now[key] = got
-        return got
-
-    def __setitem__(self, key: _K, got: _V) -> None:
-        self._now[key] = got
-
-    def __delitem__(self, key: _K) -> None:
-        if self._now.pop(key, self) is self and self._before.pop(key, self) is self:
-            raise KeyError(key)
-
-    def __iter__(self) -> Iterator[_K]:
-        return iter([*self._now, *self._before])  # a copy: a turn or an ask can change either set meanwhile
-
-    def __len__(self) -> int:
-        return len(self._now) + len(self._before)  # no answer is in both: one asked again leaves the set before
-
-    def turn(self) -> None:
-        """Start a new set once the one now holds _KEPT_MAX answers, dropping the set before it."""
-        if len(self._now) >= _KEPT_MAX:
-            self._before, self._now = self._now, {}
-
-
-_KEPT_MAX = 20_000  # answers in one set of _Kept: a team's commits for months, as listread keeps 20,000 lists
-
-
-def next_build() -> None:
-    """Let the answers kept from earlier builds turn over, as a build starts.
-
-    watched.begin_build calls it.
-    """
-    _FILES.turn()
-    _ANCESTRY.turn()
-
+    from typing import Mapping, Optional
 
 # each commit's files and what it did to each (git's letter: A, M, D, T), by its ID: a commit never changes
-_FILES: _Kept[str, dict[str, str]] = _Kept()
+_FILES: buildkept.Kept[str, dict[str, str]] = buildkept.Kept()
 
 
 def _folders(home: str, keys: frozenset[str]) -> list[str]:
@@ -105,7 +42,7 @@ _WHOLE_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _LETTER = re.compile(r"\n?[A-Z]")
 
 # whether one commit is in another, by their IDs: a commit and its history never change
-_ANCESTRY: _Kept[tuple[str, str], bool] = _Kept()
+_ANCESTRY: buildkept.Kept[tuple[str, str], bool] = buildkept.Kept()
 
 
 class Outside:
@@ -117,7 +54,8 @@ class Outside:
     in CI finished.
 
     Each question is asked of git once a fold, and what git can't answer is None: a head that GitHub made and nothing
-    fetched yet is in no repo here.
+    fetched yet is in no repo here. A git that timed out or couldn't start hasn't answered, so a fold that met one is
+    never kept as one git answered (holds).
     """
 
     def __init__(self, home: str) -> None:
@@ -126,6 +64,7 @@ class Outside:
         self.commits: tuple[str, ...] = ()  # the fold's own commits, whose files are read from git together
         self._told: dict[str, Optional[tuple[str, Mapping[str, str], Mapping[str, str]]]] = {}  # a PR's address -> it
         self._unread: set[tuple[str, ...]] = set()  # the commits no repo answered about
+        self._no_answer = False  # git timed out or couldn't start on a commit no other repo answered about
         self._where: Optional[list[str]] = None  # _folders, read once at the first commit asked
 
     def heads(self, url: str) -> Optional[tuple[str, Mapping[str, str], Mapping[str, str]]]:
@@ -170,8 +109,8 @@ class Outside:
         for folder in self._where:
             if not todo:
                 return
-            git = [programpaths.require_program("git"), "-C", folder, *tree]
             try:
+                git = [programpaths.require_program("git"), "-C", folder, *tree]
                 r = programruns.run_captured(git, "chat-tracking", timeout=3, input="".join(s + "\n" for s in todo))
             except (OSError, subprocess.SubprocessError):  # git gone, or too slow: each is asked on its own
                 continue
@@ -189,11 +128,13 @@ class Outside:
         return _ANCESTRY[(old, new)]
 
     def holds(self) -> bool:
-        """Whether GitHub's answers a fold took are still its last ones. Never starts git.
+        """Whether what a fold took still holds: git answered, and GitHub's answers are still its last ones.
 
-        A PR it gives no jobs for now takes nothing back: one that merged leaves the open ones, and its jobs' results
-        still stand.
+        Never starts git. A PR it gives no jobs for now takes nothing back: one that merged leaves the open ones, and
+        its jobs' results still stand.
         """
+        if self._no_answer:
+            return False
         now = Outside(self.home)
         return all(now.heads(url) in (was, None) for url, was in self._told.items())
 
@@ -208,15 +149,19 @@ class Outside:
             return None
         if self._where is None:
             self._where = _folders(self.home, self.projects)
+        silent = False
         for folder in self._where:
-            git = [programpaths.require_program("git"), "-C", folder, *argv, *shas]
             try:
+                git = [programpaths.require_program("git"), "-C", folder, *argv, *shas]
                 r = programruns.run_captured(git, "chat-tracking", timeout=3)
             except (OSError, subprocess.SubprocessError):  # git gone, or too slow: unread
+                silent = True
                 continue
             if r.returncode in answers:
                 return r
         self._unread.add(shas)
+        if silent:
+            self._no_answer = True
         return None
 
 

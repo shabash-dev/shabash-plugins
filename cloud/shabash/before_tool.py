@@ -33,7 +33,7 @@ any error is written down and means no opinion.
                               (~/.shabash/repo-choices.json) or
                               their Settings (~/.shabash/shabash.config.json) is refused: only the person sets them;
                               so is changing Claude Code's chat records, where the commit checks read what ran
-  a chat Shabash opened       never opens Claude Code's settings files, and one opened to write one file writes only it
+  a chat Shabash opened       never opens Claude Code's settings files, and one opened to write named files writes only those
                               (chatlock.py)
   a helper agent sent        by any agent, waited for or not, into the session's own folder, that can change files,
                               unless its prompt says why (`Same folder:`): _agent_folder; Git reminders
@@ -197,7 +197,8 @@ def kept_step(e: Event) -> None:
         if not commitchecks.reads_step(shell, paths, cwd):
             return
         if shell:
-            hook_steps.keep_step(home, sid, step if isinstance(step, str) else "", shell, cwd)
+            clean = commitchecks.clean_step(shell, cwd)
+            hook_steps.keep_step(home, sid, step if isinstance(step, str) else "", clean, cwd)
         else:
             hook_steps.keep_edits(home, sid, paths, cwd)
 
@@ -689,7 +690,7 @@ def _own_records() -> list[tuple[str, str]]:
             os.path.join(home, said_record.SAID),
             "when you last sent a message, which Shabash reads as your yes to a plan",
         ),
-        (os.path.join(home, threadlog.FOLDER), "a task's record, where Shabash keeps your yes to its plan"),
+        (os.path.join(home, threadlog.FOLDER), "a thread's record, where Shabash keeps your yes to its plan"),
     ]
 
 

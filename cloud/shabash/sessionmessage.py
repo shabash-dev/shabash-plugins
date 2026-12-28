@@ -1,10 +1,14 @@
-"""Keep a message the person writes for a working session until its agent picks it up.
+"""Keep a message for a working session until its agent picks it up.
+
+It's from the person, or from their orchestrator (orchestrators.py).
 
 Shabash never types into the person's terminal (docs/decisions/sessions-run-in-their-own-window.md), so a message
 written on a session's row waits in Shabash's own folder, and Shabash's hook adds it to what the agent reads after its
 next tool step, or with the person's next prompt when that comes first. One file a session, named by the session's ID, in ~/.shabash/messages:
 
   <session>.json        waiting: {"text": the person's words, "at": when they pressed Send}. Send again replaces it.
+                        One the repo's orchestrator sent (orchestrators.py) also has "by", its session's ID, and is only
+                        kept where no message waits, so it never takes the place of the person's words.
   <session>.delivered   given: the same record, renamed there by the hook as it hands the words over
                         (take_message), so a message is given once, and a Send made meanwhile is a new waiting file
                         for the next step.
@@ -22,6 +26,8 @@ import base, levers, own
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 if TYPE_CHECKING:
+    from typing import Literal
+
     from records_chats import SessionMessage
 
 FOLDER = "messages"
@@ -29,6 +35,27 @@ WAITING, GIVEN = ".json", ".delivered"
 # a session's ID as the agents give it (a UUID, Codex's, a cloud session's "codexcloud-…"): letters, digits, dot, dash
 # and underscore, starting with a letter or digit, so no name climbs out of the folder or hides as a dot file
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
+
+
+class Waiting(ValueError):
+    """An orchestrator's message wasn't kept: the session has one it hasn't read yet."""
+
+
+def _message(rec: dict[str, object], state: Literal["sent", "delivered"]) -> SessionMessage | None:
+    """Return a kept record as a message, or None when it has no words.
+
+    It says who sent it when that wasn't the person."""
+    text, at, by = rec.get("text"), rec.get("at"), rec.get("by")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    out: SessionMessage = {
+        "text": text[: levers.MESSAGE_CHARS],
+        "at": at if isinstance(at, str) else "",
+        "state": state,
+    }
+    if isinstance(by, str) and by:
+        out["by"] = by
+    return out
 
 
 def _folder(home: str) -> str:
@@ -48,8 +75,12 @@ def _path(home: str, sid: str, end: str) -> str:
     return path
 
 
-def save_message(home: str, sid: str, text: str) -> None:
-    """Keep the person's message for a session, in place of one still waiting there.
+def save_message(home: str, sid: str, text: str, by: str = "") -> None:
+    """Keep a message for a session.
+
+    The person's takes the place of one still waiting there.
+
+    by: the orchestrator's session ID, "" for the person. Its message is refused (Waiting) while another waits.
 
     ValueError for a session ID of another shape or words that are empty or past levers.MESSAGE_CHARS; OSError when
     it can't be written."""
@@ -58,7 +89,12 @@ def save_message(home: str, sid: str, text: str) -> None:
         raise ValueError(f"a message is 1 to {levers.MESSAGE_CHARS} characters")
     path = _path(home, sid, WAITING)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    own.write_json(path, {"text": words, "at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
+    at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    # one writer at a time: an orchestrator that saw nothing waiting never writes over what the person sent meanwhile
+    with own.held(os.path.join(home, FOLDER + ".lock"), levers.HOOK_FILE_WAIT_SECONDS):
+        if by and own.is_path_there(path):
+            raise Waiting("a message already waits for that session")
+        own.write_json(path, {"text": words, "at": at, **({"by": by} if by else {})})
 
 
 def remove_message(home: str, sid: str) -> bool:
@@ -85,11 +121,7 @@ def take_message(home: str, sid: str) -> SessionMessage | None:
         os.rename(src, dst)
     except FileNotFoundError:
         return None  # nothing waiting: the usual step
-    rec = own.read_dict(dst) or {}
-    text, at = rec.get("text"), rec.get("at")
-    if not isinstance(text, str) or not text.strip():
-        return None
-    return {"text": text[: levers.MESSAGE_CHARS], "at": at if isinstance(at, str) else "", "state": "delivered"}
+    return _message(own.read_dict(dst) or {}, "delivered")
 
 
 def clear_given(home: str, sid: str) -> None:
@@ -116,9 +148,9 @@ def read_all(home: str) -> dict[str, SessionMessage]:
         if not SESSION.fullmatch(sid):
             continue  # a temp file mid-write, or not Shabash's
         rec = own.read_dict(os.path.join(_folder(home), file)) or {}
-        text, at = rec.get("text"), rec.get("at")
-        if isinstance(text, str) and isinstance(at, str):
-            out[sid] = {"text": text, "at": at, "state": "sent" if end == WAITING else "delivered"}
+        message = _message(rec, "sent" if end == WAITING else "delivered")
+        if message:
+            out[sid] = message
     return out
 
 

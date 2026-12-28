@@ -123,7 +123,7 @@ def earlier_names(marks: Sequence[Mapping[str, object]]) -> dict[int, str]:
     return out
 
 
-def _lines(text: object) -> Iterator[tuple[str, re.Match[str] | None, bool]]:
+def step_lines(text: object) -> Iterator[tuple[str, re.Match[str] | None, bool]]:
     """Give each line of a note or a cloud list, saying whether it's a step or belongs to one.
 
     The text is split as str.splitlines splits. Each line comes with its match when it is a step and whether it
@@ -152,12 +152,14 @@ def current_mark(marks: Sequence[_M]) -> _M | None:
 def name_line(text: object) -> str:
     """Return the line of a list that could name its task, or nothing when it has none.
 
-    It's whole: the first that isn't blank, a step, a step's own (_lines) or a mark (_MARK) with no words.
+    It's whole: the first that isn't blank, a step, a step's own (step_lines) or a mark (_MARK) with no words.
 
     The cloud's two readers ask this rule (cloudinbox._task here, cloud_hook.mjs nameLine in the cloud); parse_mailbox
     follows it too and also leaves out Shabash's own lines.
     """
-    return next((l.strip() for l, item, own in _lines(text) if not item and not own and _MARK.sub("", l).strip()), "")
+    return next(
+        (l.strip() for l, item, own in step_lines(text) if not item and not own and _MARK.sub("", l).strip()), ""
+    )
 
 
 def id_of(text: object) -> str:
@@ -224,7 +226,7 @@ def _read_lines(text: object) -> _Said:
     repos: list[str] = []
     route: TaskRoute | None = None
     step: dict[str, str | bool] | None = None  # the step kept just above, whose kind a line under it may say
-    for line, item, steps_own in _lines(text):
+    for line, item, steps_own in step_lines(text):
         key, colon, rest = line.strip().lower().partition(":")
         rest = line.split(":", 1)[1] if colon else ""
         if steps_own and step is not None:

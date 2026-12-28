@@ -540,7 +540,7 @@ STEPS = {
         + ARCHIVE_ON_GITHUB
         + " here, and remove its work copies "
         "(`git worktree remove`); not the default branch or another thread's." + OWN_FOLDER + " Then archive "
-        "the thread: write its name, a line `id: <its id>` and a line `close` as the chat's task file."
+        "the thread: write its name, a line `id: <its id>` and a line `close` as the chat's thread file."
     ),
 }
 
@@ -599,9 +599,9 @@ def _cannot_run(name: str, f: Facts, cmd: str) -> str | None:
     """
     if not f.get("id"):
         # a chat whose agent saves with Shabash's helper (prompt_note.recorded_chat) names it with the call
-        how = "with save_task (its `work` and `asks`)" if f.get("helper") else "(the chat's task file)"
+        how = "with save_task (its `work` and `asks`)" if f.get("helper") else "(the chat's thread file)"
         return (
-            f"Shabash: {cmd} works on this chat's thread, and this chat hasn't named one. Name its task first {how}, "
+            f"Shabash: {cmd} works on this chat's thread, and this chat hasn't named one. Name it first {how}, "
             f"then run it again.{f.get('other_way', '')} Don't mention this note."
         )
     if f.get("nowhere"):

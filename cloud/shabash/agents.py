@@ -627,14 +627,14 @@ def rule_args(agent: str, rules: Sequence[str], deny: bool = False) -> list[str]
     return [flag, *rules] if takes_list else [x for r in rules for x in (flag, r)]
 
 
-def opening_command(agent: str, program: str, resume: Sequence[str] = (), title: str | None = None) -> list[str]:
+def opening_command(agent: str, program: str, title: str | None = None) -> list[str]:
     """Return the command that opens the agent in a terminal, up to its prompt.
 
-    Its program, its profile's start_args, the arguments that reopen a session, and the title where it names its
-    sessions (title_args). The prompt goes after prompt_with, so the Terminal launch and a run opened there agree.
+    Its program, its profile's start_args, and the title where it names its sessions (title_args).
+    The prompt goes after prompt_with, so the Terminal launch and a run opened there agree.
     """
     p = get_profile(agent)
-    return [program, *p.start_args, *resume, *(title_args(agent, title) if title else [])]
+    return [program, *p.start_args, *(title_args(agent, title) if title else [])]
 
 
 def title_args(agent: str, title: str) -> list[str]:

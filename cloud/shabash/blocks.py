@@ -27,7 +27,7 @@ that's the agent's still waits for every block here that holds it. Where nothing
 the agent's into the feature branch, the person's into main, the same in Setup, the
 Workflow tab, the hooks and the cloud.
 
-Kept as `blocks: [id, ...]`, and the who-does-git block's value as `git_who`, beside each repo's checks in ~/.shabash/repo-choices.json (repochoices.set_blocks), which
+Kept as `blocks: [id, ...]`, and the who-does-git block's value as `git_who`, beside each repo's checks in ~/.shabash/repo-choices.json (repochoices.set_block), which
 only the person changes (before_tool refuses Claude's edit of it). Each refusal and the block it's under:
 
   plan-approval        an edit of a file git tracks in a recorded fix or change before the person approved its latest

@@ -80,7 +80,7 @@ def told_level(root: str | None) -> GitLevel | None:
 # the person's own git, at the levels where they move finished work on (local): Shabash runs no command that
 # changes git or GitHub
 PERSON_MOVES = (
-    "Commit each piece on the task's branch as you finish it; don't push, open a PR or merge: the person moves finished "
+    "Commit each piece on the thread's branch as you finish it; don't push, open a PR or merge: the person moves finished "
     "work on from Shabash."
 )
 
@@ -101,7 +101,7 @@ def git_ask(lv: str | None, w: ChatPlace) -> str:
         return gitwho.say_default_git_rules(blocks.no_merge(repotop.choices(w.folder or "")))
     carry = gitwho.carried_finish(lv, w.project)
     return (
-        "Commit each piece on the task's branch as you finish it; once every step is ticked, " + carry
+        "Commit each piece on the thread's branch as you finish it; once every step is ticked, " + carry
         if carry
         else PERSON_MOVES
     )
@@ -192,7 +192,7 @@ def stage_clause(c: ListFile, lv: str | None, ignored: bool = False, p: Mapping[
             return "; stage: building, and the one move from here: do its next step where you are (it has no branch)"
         return (
             "; stage: finished, and the one move from here: none, its work is in files git ignores, so there's "
-            "nothing to commit, push or open. Anything new asked here is a new task"
+            "nothing to commit, push or open. Anything new asked here is a new thread"
         )
     # what Claude does once it's finished, by the person's git Settings (gitwho.finish_words), only where
     # it takes the thread on itself (gitwho.is_finished_by_agent); else the move as it was
@@ -267,18 +267,11 @@ def over_budget(
             elif n and n > limit:
                 said = (
                     f"This branch is at {n:,} changed lines{against}, over {named}: split it, so what's "
-                    f"ready becomes a task of its own (its own list, checked working, its own PR); for the rest, "
+                    f"ready becomes a thread of its own (its own list, checked working, its own PR); for the rest, "
                     f"{note_text.FILE_REST}.{unread}"
                 )
                 over = " " + size.tell(said)
     return over, limit
-
-
-# what makes a new task, said the same way in every note: a task is one PR's worth of work, so a long list on one subject
-# stays one task and a new task starts only where the work would be reviewed and merged on its own: a thread is
-# one PR. "Ship on its own", not "PR": someone who does git themselves, or has the git standard off, is told
-# nothing about PRs. The sorter's template says the same (supabase/functions/ai/templates.json, digest)
-NEW_WORK = "work that would ship on its own, not a change or next step for this one"
 
 
 def branch_rules(
@@ -311,7 +304,7 @@ def branch_rules(
         return ""
     import listprogress, taskbranch
 
-    new = f" If this message starts {NEW_WORK}, "
+    new = f" If this message starts {note_text.NEW_WORK}, "
     if lv == "hand":
         return (
             f" Keep it to {note_text.STEPS} items."

@@ -42,7 +42,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from session_types import Event
 
-import json, os, re, shlex, sqlite3
+import itertools, json, os, re, shlex, sqlite3
 from typing import Callable, Iterator, List, Literal, Optional
 
 import agent_goose, agent_opencode, agent_shared, agentio, agents, base, bgjobs, gitcmd, gitplace, reads, rulebook, shwords
@@ -675,14 +675,77 @@ def _cursor(e: Event) -> List[Judged]:
     return out
 
 
+def _checks_near(cmd: str, paths: List[str], cwd: str) -> List[str]:
+    """List the checks the person set for each repo a step names, before a commit and before a merge.
+
+    By every folder it names, as not_passed places it (_folders): the one it runs in, each its command goes to, and
+    each edited file's."""
+    calls: List[Judged] = [_edit_of(p, cwd, "") for p in paths] + ([("Bash", cmd, cwd, "", "", "")] if cmd else [])
+    repos = map(repotop.choices, dict.fromkeys(_folders(calls)))
+    return [check for c in repos for check in (*c["checks"], *c["checks_main"])]
+
+
 def reads_step(cmd: str, paths: List[str], cwd: str) -> bool:
     """Whether a step Cursor is about to run is in a repo with checks set.
 
-    Only there do commits or merges read it back. By every folder it names, as not_passed places it (_folders): the one
-    it runs in, each its command goes to, and each edited file's. In any other repo nothing reads the step, so nothing of it is kept (before_tool.kept_step)."""
-    calls: List[Judged] = [_edit_of(p, cwd, "") for p in paths] + ([("Bash", cmd, cwd, "", "", "")] if cmd else [])
-    repos = map(repotop.choices, dict.fromkeys(_folders(calls)))
-    return any(c["checks"] or c["checks_main"] for c in repos)
+    Only there do commits or merges read it back. In any other repo nothing reads the step, so nothing of it is kept
+    (before_tool.kept_step)."""
+    return bool(_checks_near(cmd, paths, cwd))
+
+
+# A redirect at each end of a part clean_step wrote. _run drops both and takes no wrapper from behind the first, so the
+# part is read as the words it was written with: `2>&1 A=b` runs `A=b`, which alone would be read as no part at all.
+_EDGE = "2>/dev/null"
+
+
+def clean_step(cmd: str, cwd: str) -> str:
+    """Take keys and logins out of a command so that the holds still read the same steps in it.
+
+    For a command that's saved and read back (before_tool.kept_step). Keys go from the whole of it. A login's pattern
+    (redact.LOGIN) can run on past a quote into the next command, so a command that holds one is split first, by the
+    holds' own reading (_tokens, _run), and each word is cleaned alone: no login takes another word, or an operator, with
+    it. One of the person's own checks stays as they typed it (repochoices keeps it too), or its run wouldn't be known
+    for it. Of a command that can't be split (a quote never closes), "" is kept: the holds read no step in it, and cleaned
+    whole it could lose that quote and be read."""
+    import redact
+
+    text = redact.scrub_secrets(cmd, redact.BEFORE_LOGIN)[0]
+    if redact.scrub_secrets(text, redact.LOGIN_ONLY)[0] == text:
+        return text
+    checks = _checks_near(text, [], cwd)
+    if text in (c.strip() for c in checks):
+        return text
+    kept = {tuple(_run(_tokens(c))) for c in checks}
+    out: List[str] = []
+    words: List[str] = []
+    for t in _tokens(text) + [";"]:
+        if t not in _OPS:
+            words.append(t)
+            continue
+        ran = _run(words)
+        clean = shlex.join(ran if tuple(ran) in kept else _without_logins(ran))
+        out += [f"{_EDGE} {clean} {_EDGE}" if ran else "", t]
+        words = []
+    return " ".join(out[:-1])
+
+
+def _without_logins(words: List[str]) -> List[str]:
+    """Take the logins out of the words of one part of a command.
+
+    A word that holds one is cut where the login starts. One written with no quotes (`echo Authorization: Bearer …`) is
+    spread over words with no space in them, so each run of those is then read together. A word with a space was quoted
+    and ends where its quote did, so `git -c '…: Bearer ' merge x` keeps its merge."""
+    import redact
+
+    cut: List[str] = []
+    for w in words:
+        clean = redact.scrub_secrets(w, redact.LOGIN_ONLY)[0]
+        cut.append(w if clean == w else os.path.commonprefix([w, clean]) + redact.KEY)
+    out: List[str] = []
+    for spaced, group in itertools.groupby(cut, lambda w: bool(re.search(r"\s", w))):
+        run = list(group)
+        out += run if spaced else redact.scrub_secrets("\t".join(run), redact.LOGIN_ONLY)[0].split("\t")
+    return out
 
 
 def _codex_of(e: Event) -> List[Judged]:

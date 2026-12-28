@@ -51,11 +51,7 @@ def bring_in(cfg: object = None) -> str:
 # holding, never of who was seen there lately: switching the folder's branch is wrong exactly when that branch
 # belongs to work that isn't finished, whether or not anyone is at the keyboard: a chat quit without a clean end
 # holds nothing, and a chat idle on a merged branch holds nothing either, so spent copies don't pile up. folder_state
-# covers every case; a case added without an answer fails
-# tests/test_gitwho.py.
-FOLDER_STATES = kinds.FOLDER_STATES
-
-
+# covers every case (kinds.FOLDER_STATES); a case added without an answer fails tests/test_gitwho.py.
 def folder_state(
     top: str,
     sid: str | None,
@@ -103,12 +99,11 @@ def folder_state(
 def folder_taken(
     top: str,
     sid: str | None,
-    default: str | None = None,
     finished: Callable[[str], bool] | None = None,
     repo: str | None = None,
 ) -> bool:
     """Whether this checkout holds another chat's unfinished work, so a chat here needs a copy of its own."""
-    return folder_state(top, sid, default, finished, repo) == "taken"
+    return folder_state(top, sid, finished=finished, repo=repo) == "taken"
 
 
 def read_checkout_state(
@@ -331,14 +326,14 @@ def _merge_in(ref: str, main: str) -> str:
             f"run `git fetch`, and if `{ref}` has commits this branch doesn't, {how} Fix clear conflicts and run the tests "
             f"again {tests_way()}; if one touches someone else's change and what they meant isn't clear, stop and ask. "
             "With uncommitted changes, merge only if git can without a stash, since a stash could take other work here; "
-            "otherwise wait until the task is finished. A merge like this isn't the task's commit, so it's fine before "
-            "the task is done."
+            "otherwise wait until the thread is finished. A merge like this isn't the thread's commit, so it's fine before "
+            "the thread is done."
         )
     return (
         f"run `git fetch`, and if `{ref}` has commits this branch doesn't, {how} Fix clear conflicts and run the tests "
         f"again {tests_way()}; if one touches someone else's change and what they meant isn't clear, stop and ask. "
-        "With uncommitted changes, wait until the task is finished: a rebase needs a clean tree, and a stash could take "
-        "other work here. Bringing it in like this isn't the task's commit, so it's fine before the task is done."
+        "With uncommitted changes, wait until the thread is finished: a rebase needs a clean tree, and a stash could take "
+        "other work here. Bringing it in like this isn't the thread's commit, so it's fine before the thread is done."
     )
 
 

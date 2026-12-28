@@ -6,7 +6,7 @@ The list is sessionfiles'. Part of the session-event hook (session_event.py), af
 from __future__ import annotations
 
 import os
-import agentio, chat_marks, flags, gitplace, note_text, sessionfiles  # the hooks' shared modules, most of them copies of the engine's
+import agentio, chat_marks, flags, gitplace, nextmove, note_text, sessionfiles  # the hooks' shared modules, most of them copies of the engine's
 
 TYPE_CHECKING = False  # never true when it runs: the hook starts on every prompt, so typing isn't loaded
 if TYPE_CHECKING:
@@ -38,8 +38,9 @@ def tell_same_file(e: Event, home: str, sid: str) -> str | None:
 
     Kept in the session's list (sessionfiles.record_edits); the line names each file of this session's list that
     another session's list has, once for each session and file (sessionfiles.mark_told), with that session's task,
-    so the session that edited a file first hears at its next edit that another edits it too. A reminder the agent
-    weighs, never a hold (decision 8). None after a step that edited no file, or with nothing new to say."""
+    so the session that edited a file first hears at its next edit that another edits it too. A session whose edits
+    can't conflict any more isn't named: sessionfiles.can_conflict, from its marks and its threads' rows as the app
+    last saved them, as the page asks it (page_chats.mark_same_files). A reminder the agent weighs, never a hold (decision 8). None after a step that edited no file, or with nothing new to say."""
     edits = find_step_edits(e)
     if not edits:
         return None  # no file edited: the next edit says what another session edited since
@@ -48,9 +49,19 @@ def tell_same_file(e: Event, home: str, sid: str) -> str | None:
         lines = sessionfiles.record_edits(home, sid, edits)
         every = sessionfiles.read_all(home)
         overlaps = sessionfiles.find_overlaps(every, sid, every)
-        for other, new in sessionfiles.mark_told(home, sid, lines, overlaps).items():
+        untold = sessionfiles.find_untold(lines, overlaps)
+        if untold:
+            done = nextmove.read_saved_done(home)
+            for other in list(untold):
+                threads = [tid for _, tid in chat_marks.session_tasks(home, other)]
+                if not sessionfiles.can_conflict(threads, done, every[other].lately):
+                    del untold[other]
+        sessionfiles.mark_told(home, sid, untold)
+        for other, new in untold.items():
             task = chat_marks.current_task(home, other)
-            whose = f"another session (its task: {note_text.fence_task_name(task.name)})" if task else "another session"
+            whose = (
+                f"another session (its thread: {note_text.fence_task_name(task.name)})" if task else "another session"
+            )
             verb = "is" if len(new) == 1 else "are"
             said.append(f"{', '.join(x.path for x in new)} {verb} also being edited in {whose}")
     except (
@@ -60,4 +71,4 @@ def tell_same_file(e: Event, home: str, sid: str) -> str | None:
     if not said:
         return None
     joined = "; ".join(said)
-    return f"Heads up: {joined}. Your changes may conflict when both merge, so keep to the lines your task needs."
+    return f"Heads up: {joined}. Your changes may conflict when both merge, so keep to the lines your thread needs."

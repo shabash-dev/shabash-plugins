@@ -577,9 +577,9 @@ def notes(agent: str, tid: str) -> str:
         return ""
     at = f"`{standards.shorten_shown_path(threaddocs.notes_path(c['path']))}`"
     return (
-        f" Task notes: save_checklist {at}."
+        f" Thread notes: save_checklist {at}."
         if "save_checklist" in agents.get_profile(agent).saves
-        else f" Your task notes: {at}."
+        else f" Your thread notes: {at}."
     )
 
 
