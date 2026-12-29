@@ -54,9 +54,12 @@ def mark_teams(projects: Iterable[Project]) -> None:
     It sets each one's team_repo, worked out as it's asked and never kept in data.json, since a press in
     Settings changes it.
     """
+    import functools  # lazy: start-up
+
     known = known_kinds()
+    real = functools.lru_cache(maxsize=None)(os.path.realpath)  # finds what's saved for a path, this answer alone
     for p in projects:
-        p["team_repo"] = team_project(p, known)
+        p["team_repo"] = repo_kind(p, known, real)[0]
 
 
 def repo_kind(

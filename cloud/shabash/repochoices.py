@@ -165,8 +165,10 @@ def get_each(roots: List[str], real: "Optional[Resolve]" = None) -> List[Choices
 def added_anywhere(block: str) -> bool:
     """Whether a block is added for any repo.
 
-    By the person or by a team whose blocks they use, the file read once."""
-    return any(block in c["blocks"] for c in get_each(list(saved_all())))
+    By the person or by a team whose blocks they use, the file read once. Who merges there is left unasked: it asks
+    the disk whether each repo is in a ticked folder, and no block depends on it."""
+    saved = saved_all()
+    return any(block in _blocks_on(_entry(saved, root)) for root in saved)
 
 
 def checks_kept() -> List[List[str]]:
@@ -204,6 +206,19 @@ def forget_checks_left(root: str, gone: List[List[str]]) -> None:
         _change(root, lambda was: {"checks_left": [c for c in choicerecord.read_checks_left(was) if c not in gone]})
 
 
+def _blocks_on(got: Mapping[str, object]) -> List[str]:
+    """List the blocks that hold in a repo, in the order Workflow shows them.
+
+    got is what's saved for it (_entry). They're the person's own, their team's where they use those, and the ones
+    that typed commands turn on (blocks.BY_COMMANDS).
+    """
+    on = set(choicerecord.read_blocks(got)[0])
+    if got.get("team_on") is True:
+        on.update(choicerecord.read_blocks(ensure_object(got.get("team")))[0])
+    on.update(b for b, k in blocks.BY_COMMANDS.items() if choicerecord.read_commands(got.get(k)))
+    return [b for b in blocks.IDS if b in on]
+
+
 def _of(saved: Mapping[str, object], root: object, real: "Optional[Resolve]" = None) -> Choices:
     got = _entry(saved, root, real)
     mine, who = choicerecord.read_blocks(got)
@@ -214,15 +229,11 @@ def _of(saved: Mapping[str, object], root: object, real: "Optional[Resolve]" = N
             who = blocks.both_allow(who, theirs) if "who-does-git" in mine else theirs
             if not blocks.agent_merges({"blocks": team, "git_who": theirs}, into_main=True):
                 main = "you"  # the team's leaves main to the person, and a pick of their own never loosens the team's
-        mine = [b for b in blocks.IDS if b in mine or b in team]
     commands = {k: choicerecord.read_commands(got.get(k)) for k in KEYS}
-    on = {
-        b for b, k in blocks.BY_COMMANDS.items() if commands[k]
-    }  # Checks to run first: typed is on (blocks.BY_COMMANDS)
     return {
         "checks": commands["checks"],
         "checks_main": commands["checks_main"],
-        "blocks": [b for b in blocks.IDS if b in mine or b in on],
+        "blocks": _blocks_on(got),
         "git_who": who,
         "merge_feature": feature,
         "merge_main": main,
