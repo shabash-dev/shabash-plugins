@@ -545,10 +545,11 @@ def move_thread(p: str, tid: str, by_thread: Marks, today: Optional[datetime.dat
 
     with listindex.make_company_lock(_company(p)):
         was = {x: _text(x) for x in written_by_move(p)}
+        written = {x: _as_written(x) for x in was}
         try:
             return bool(threadlog.append_all(listindex.DATA, tid, make, new=True))
         except BaseException:
-            _put_back(was)
+            _put_back(written)
             raise
 
 
@@ -587,10 +588,11 @@ def move_again(p: str, tid: str, today: Optional[datetime.date]) -> int:
 
     with listindex.make_company_lock(_company(p)):
         was = {x: _text(x) for x in _sides(p)}
+        written = {x: _as_written(x) for x in was}
         try:
             return int(threadlog.append_made(listindex.DATA, tid, make) is not None)
         except BaseException:
-            _put_back(was)
+            _put_back(written)
             raise
 
 
@@ -618,8 +620,8 @@ def _write(p: str, log: int, lines: list[Line], was: dict[str, Optional[str]]) -
         else ""
     )
     if notes:
-        had = was[threaddocs.notes_path(p)]
-        texts.append((had.rstrip("\n") + "\n\n" if had else "") + notes)
+        had = _text(threaddocs.notes_path(p), newline="")
+        texts.append(checklist_text.put_at_end(had, "\n\n" + notes) if had else notes)  # the person's own lines stay
     for x, text in zip(_sides(p), texts):
         if text is not None and text != was[x]:
             # a file rewritten keeps the time it last changed: the move isn't work, so a thread untouched for weeks
@@ -661,20 +663,33 @@ def _kept_as(line: str) -> str:
     return f"[{m.group(1)}] {threaddocs.step_said(m.group(2))}" if m else line.strip()
 
 
-def _put_back(was: dict[str, Optional[str]]) -> None:
-    """Each file as it was before a move that wasn't kept: its text, or none where there was no file."""
-    for x, text in was.items():
-        if _text(x) == text:
+def _put_back(written: dict[str, Optional[str]]) -> None:
+    """Put each file back as it was before a move that wasn't kept, every byte of it.
+
+    One that wasn't there before the move is removed."""
+    for x, text in written.items():
+        if _as_written(x) == text:
             continue
         if text is None:
             os.unlink(x)
         else:
-            belowfiles.replace_below(listindex.ROOT, x, text)
+            belowfiles.replace_below(listindex.ROOT, x, text, encoding="utf-8", errors="surrogateescape")
 
 
-def _text(x: str) -> Optional[str]:
+def _as_written(x: str) -> Optional[str]:
     try:
-        return belowfiles.read_below(listindex.ROOT, x, errors="strict")[0]  # put back as it was, or not at all
+        return listindex.read_as_written(x)
+    except FileNotFoundError:
+        return None
+
+
+def _text(x: str, newline: Optional[str] = None) -> Optional[str]:
+    """Return the text of a file the move writes, or None when it isn't there.
+
+    newline is open's: "" keeps the file's own line endings. Raises ValueError when some of it isn't text, which
+    leaves the thread as it is."""
+    try:
+        return belowfiles.read_below(listindex.ROOT, x, errors="strict", newline=newline)[0]
     except FileNotFoundError:
         return None
 

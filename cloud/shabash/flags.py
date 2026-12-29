@@ -9,6 +9,7 @@ receipt (plugin/scripts), for the data folder and Claude Code's. Edit this file 
 
 In this file, in order:
 
+  a settings file's save    SaveTurn, one save at a time across copies of Shabash
   policy and private mode   home, policy_files, the kept JSON reader, private, own_key_used
   settings and switches     settings, chosen, person_on, OPT_IN, HIDDEN_SWITCHES
   ticked folders            ticked, allowed_folders, in_folders, within, as_ticked, WORKTREE_HOMES
@@ -34,6 +35,28 @@ POLICY = ["/Library/Application Support/Shabash/policy.json"]  # then ~/.shabash
 
 # the compiled app (and its hooks) never takes a SHABASH_* setting from the environment (rule 2); tests and a checkout do
 COMPILED = "__compiled__" in globals()
+
+
+class SaveTurn(own.held):
+    """Keep one of the person's settings files to one save at a time, across every copy of Shabash.
+
+    `with SaveTurn(path, wait):` around the read, the change and the write of the file at path. Another version, or a
+    checkout run by hand, waits its turn, so no change is written over by one who read the file before it.
+
+    Raises RuntimeProblem, in words for the person, when another copy keeps the file past wait seconds: the block
+    never runs, and nothing tries the save again.
+    """
+
+    def __init__(self, path: str, wait: float) -> None:
+        super().__init__(path + ".lock", wait)
+
+    def __enter__(self) -> None:
+        try:
+            super().__enter__()
+        except TimeoutError:
+            raise base.RuntimeProblem(
+                "Shabash couldn't save this setting because another copy of Shabash is saving one. Try again."
+            ) from None
 
 
 def find_data_home() -> str:

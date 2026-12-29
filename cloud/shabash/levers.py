@@ -189,8 +189,8 @@ CI_WATCH_MOST_MINUTES = 60
 # in the app), no longer every minute, so a cloud session's status shows on the next of those, at most this late after.
 CLOUD_TAKE_SECONDS = 30
 # The most cloud events a take keeps to file when Shabash's hook here doesn't take them (cloudinbox.UNFILED): past it
-# the oldest go that hold no commits and no spec or plan (the server's own trim rule, 101), as each event carries its
-# session's whole list and its newest files what its older ones did; then, past it still, the oldest of those.
+# the ones that say how each session is now are kept first, then the ones with commits, or a spec or plan, then the
+# rest, the oldest going first in each (cloudinbox._newest_unfiled).
 UNFILED_AT_MOST = 1000
 
 # ---------- What a scan keeps of an agent's replies (scan.py, codex.fill_turns and each agent's reader) ----------
@@ -613,10 +613,10 @@ RUNS_OPENED_WAIT_SECONDS = 1.0
 # back, a few milliseconds, so a second is git's own wait for its packed-refs lock and leaves a hook most of the 5
 # seconds its agent gives it.
 HOOK_FILE_WAIT_SECONDS = 1.0
-# How long a settings save (srv_store.hold_settings) waits for another copy of Shabash to finish its own before it's
-# refused, with nothing saved and the person told. A hold reads the file and writes it back, a few milliseconds; one that
-# changes the folders selected also reads the history, a quarter of a second for 18 MB of it. A
-# second is well past both, and as long as a press may look like nothing happened.
+# How long a save of the settings or of a repo's choices (flags.SaveTurn) waits for another copy of Shabash to finish
+# its own before it's refused, with nothing saved and the person told. A hold reads the file and writes it back,
+# a few milliseconds; one that changes the folders selected also reads the history, a quarter of a second for 18 MB of
+# it. A second is well past both, and as long as a press may look like nothing happened.
 SETTINGS_LOCK_WAIT_SECONDS = 1.0
 # The most bytes a chat's log of what it was told (fixcheck.change) grows to before it's cut to one line of the marks
 # it holds (base.trim_log): each hook reads it whole, and a line holds all the chat's marks of one kind, a few KB at most.

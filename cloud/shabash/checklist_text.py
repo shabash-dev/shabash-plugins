@@ -234,6 +234,19 @@ def put_edits(raw: str, edits: Iterable[tuple[int, int, str]]) -> str:
     return "".join(out) + raw[at:]
 
 
+def with_newlines(raw: str) -> str:
+    """Return text read as written with each line ending one newline, as a list is read everywhere else."""
+    return raw.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def put_at_end(raw: str, words: str) -> str:
+    """Add words after the last line of a file's text.
+
+    They go in place of any blank lines there, with the file's own line ending (put_edits)."""
+    text = with_newlines(raw)
+    return put_edits(raw, [(len(text.rstrip("\n")), len(text), words)])
+
+
 def kinds_done(items: list[ListStep]) -> dict[str, int]:
     """Count the steps done of each kind.
 

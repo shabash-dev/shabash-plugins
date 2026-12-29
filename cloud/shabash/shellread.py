@@ -2,7 +2,8 @@
 
 Those rules cover its quotes, $(...), heredocs, subshells, ifs and loops.
 
-read() gives what it runs in order, for a hold that has to know each command and the folder it runs in (ghsteps.py).
+read_steps() gives what it runs in order, for a hold that has to know each command and the folder it runs in (ghsteps.py),
+and for the jobs a command leaves running (bgjobs.py).
 It runs nothing and reads no file. The line is read once, left to right: a hook has 5 seconds.
 """
 
@@ -57,24 +58,25 @@ class Step:
 
     Its kind: "run" a command (its words, redirections out), start a "sub"shell, a { "group" or something that
     may not run ("maybe": an if, a loop, a case, a function), go to its other part ("else"), or "end" it. join:
-    what joins it to the one before (&&, ||, |, &; ";" for a new line). docs: the text it's given as input, by a
+    what joins it to the one before (&&, ||, |, &; ";" for a new line). ended: the operator written after it ("&"
+    for a job in the background), "" when a new line or the text's end is. docs: the text it's given as input, by a
     heredoc or <<<. files: those its output goes to. reads: those its input comes from.
 
     A function's "maybe" has its name as its word, and a for's words are given as its variable's values (n=5).
     """
 
-    __slots__ = ("kind", "words", "docs", "files", "reads", "join")
+    __slots__ = ("kind", "words", "docs", "files", "reads", "join", "ended")
 
     def __init__(self, kind: Kind, join: str = ";") -> None:
-        self.kind, self.join = kind, join
+        self.kind, self.join, self.ended = kind, join, ""
         self.words: list[Word] = []
         self.docs: list[Word] = []
         self.files: list[str] = []
         self.reads: list[str] = []
 
 
-def read(line: str) -> list[Step]:
-    """What a command line runs, in order. Unread when the shell couldn't read it."""
+def read_steps(line: str) -> list[Step]:
+    """List what a command line runs, in order. Unread when the shell couldn't read it."""
     r = _Reader(line)
     out = r.steps(0)
     if r.i < len(line):
@@ -166,6 +168,9 @@ class _Reader:
         if not op:
             raise Unread
         self.i = op.end()
+        ends = on.cur or on.last
+        if ends:
+            ends.ended = op[0]
         on.cur = on.last = None
         on.join = "|" if op[0] == "|&" else op[0]
         if op[0] in CASE_ENDS:

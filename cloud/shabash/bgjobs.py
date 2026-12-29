@@ -6,14 +6,14 @@ Shared by the engine (chatjobs.background_jobs, which caches the read per file) 
 sent while a job runs; list_detached_commands: the commands it asks Claude to stop once its list is done).
 
 Imports nothing outside the standard library but reads.py (what it reads, recorded), own.py (its own keep file),
-base.py (its JSON readers) and flags.py (whether Claude Code's history is on): the hook carries a copy of each
-(mac/build.sh).
+base.py (its JSON readers), flags.py (whether Claude Code's history is on) and shellread.py (what a command line
+runs): the hook carries a copy of each (mac/build.sh).
 """
 
 from __future__ import annotations
-import hashlib, heapq, os
+import collections, hashlib, heapq, os
 import base, json, re, reads
-import flags, own
+import flags, own, shellread
 
 TYPE_CHECKING = False  # true only for a type checker
 if TYPE_CHECKING:
@@ -434,16 +434,24 @@ def _save(keep: str, now: dict[str, dict[str, list[object]]]) -> None:
 # A command backgrounded inside the shell (`&`, nohup, a detached container) outlives the tool call, and Claude Code
 # records no job for it: the transcript says only that it was run, never that it ended. The closed set of ways a
 # command detaches, matched in the command Claude itself wrote; whether it's still up is Claude's to check in its chat,
-# never Shabash's (AGENTS.md rule 1: Shabash doesn't look at the Mac's processes).
+# never Shabash's (AGENTS.md rule 1: Shabash doesn't look at the Mac's processes). A `cmd &` the same shell then waits
+# for (`a & b & wait`, two checks run side by side) has ended by the time the command returns: _leaves_a_job.
 DETACH_RE = re.compile(
-    r"(?<![&>|<\w=])&(?=\s|$|\))"  # `cmd &`, not `&&`, `2>&1`, `&>` or a URL's `a=1&b=2`
-    r"|\b(?:nohup|disown|setsid)\b"
+    r"\b(?:nohup|disown|setsid)\b"
     r"|\bscreen\s+-\w*d|\btmux\s+new(?:-session)?\b[^\n;|]*\s-d\b"
     r"|\bdocker(?:-compose|\s+compose)?\s+(?:run|up)\b[^\n;|]*\s(?:-d\b|--detach\b|-\w*d\w*\b)"
-    r"|\bdocker\s+start\b|\bssh\b[^\n;|]*\s-\w*f\w*\b"
+    r"|\bdocker\s+start\b|\bssh(?=\s)[^\n;|]*\s-\w*f\w*\b"
     r"|\blaunchctl\s+(?:load|bootstrap|submit)\b|\bcrontab\s+(?!-l\b)\S|\bbrew\s+services\s+(?:start|run)\b"
     r"|\bsimctl\s+boot\b"
 )
+JOB_RE = re.compile(r"(?<![&>|<\w=])&(?=\s|$|\))")  # `cmd &`, not `&&`, `2>&1`, `&>` or a URL's `a=1&b=2`
+# the commands that can end a shell, or skip part of it, before its `wait` runs
+STOPS = frozenset({"exit", "return", "break", "continue", "exec"})
+# those that can make any later command do so, or change what a word does
+CHANGES = frozenset({"set", "setopt", "trap", "eval", "source", ".", "alias"})
+BEFORE_COMMAND = frozenset({"builtin", "command", "time"})  # what may come before the command itself
+ENDS_ANYWHERE = re.compile(r"\$\{[\w\[\]]+:?\?|^\$\$$")  # ${X:?} ends the shell when X isn't set, `kill $$` does too
+NAME_RE = re.compile(r"(?<![\w$])(?<!\$\{)[A-Za-z_]\w*")  # a name as it's written to, not `$P` or `${P}`
 # what a command passes on rather than runs: a here-document's lines (a script fed to python3, say), and quoted words
 HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:\n\s*\2\s*(?=\n|$)|\Z)", re.S)
 QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
@@ -453,17 +461,82 @@ def is_detaching_command(command: str) -> bool:
     """Whether a shell command leaves something running after it returns.
 
     DETACH_RE says so, read from the shell's own words: a here-document's lines and quoted strings are another
-    program's input, so `set(a) & set(b)` in a Python script or "nohup" in a message starts nothing.
+    program's input, so `set(a) & set(b)` in a Python script or "nohup" in a message starts nothing. A `cmd &` does
+    unless its shell is sure to have waited for it (_leaves_a_job).
     """
-    return bool(DETACH_RE.search(QUOTED_RE.sub("''", HEREDOC_RE.sub("<<", command))))
+    words = QUOTED_RE.sub("''", HEREDOC_RE.sub("<<", command))
+    if DETACH_RE.search(words):
+        return True
+    if not JOB_RE.search(command):
+        return False
+    try:
+        return _leaves_a_job(shellread.read_steps(command), collections.Counter(NAME_RE.findall(command)))
+    except shellread.Unread:
+        return bool(JOB_RE.search(words))
+
+
+def _leaves_a_job(steps: Sequence[shellread.Step], named: Mapping[str, int], sure: bool = True) -> bool:
+    """Say whether a job these steps put in the background may outlive their shell.
+
+    By the shell's own rules (Bash manual, Job Control Builtins): a plain `wait` waits for every job its shell started
+    before it, and `wait $P` for the one whose id P was given (`P=$!`). A wait counts only when it's sure to run in the
+    shell that started the job: a step of its own there, never after `&&` or inside an if or a loop, with nothing before
+    it that could end the shell first (_may_stop). Any other job is taken as left (`wait -n`, a list of ids).
+
+    named: how often the whole command writes each name, but for reading it ($P): one written once, by `P=$!`, is
+    still that job's id at a later wait. sure: whether nothing before these steps could keep their shell from waiting.
+    """
+    started = False
+    shells: list[list[object]] = [[]]  # each open shell's jobs not waited for
+    parts: list[bool] = []  # each open part: whether it's a shell of its own, whose jobs nothing outside waits for
+    ids: dict[str, object] = {}  # the job each name stands for: "!" the last one started, P after `P=$!`
+    for step in steps:
+        if any(_leaves_a_job(inner, named, sure) for w in step.words + step.docs for inner in w.runs):
+            return True
+        sure = sure and not _may_stop(step, started or bool(parts))
+        if step.kind == "end":
+            piped = step.ended not in ("", ";")
+            if (parts.pop() or piped) and shells[-1]:
+                return True
+            left = shells.pop()
+            shells[-1] += [object() for _ in left]  # a loop's one `cmd &` can be many jobs: no id names them all
+        elif step.kind == "run" and step.words and sure and step.join in (";", "&") and step.ended in ("", ";"):
+            words = [w.token for w in step.words]
+            if words[0] == "wait" and all(parts):
+                done = [ids.get(re.sub(r"^\$\{?([\w!]+)\}?$", r"\1", w)) for w in words[1:]]
+                shells[-1] = [j for j in shells[-1] if done and j not in done]
+            name, _, value = words[0].partition("=")
+            if value in ("$!", "${!}") and ids.get("!") in shells[-1] and named.get(name) == 1:
+                ids[name] = ids["!"]
+        elif step.kind not in ("run", "else"):
+            parts.append(step.kind != "maybe" or bool(step.words) or step.join == "|")
+            shells.append([])
+        if step.ended == "&":
+            started = True
+            ids["!"] = object()
+            shells[-1].append(ids["!"])
+    return any(shells)
+
+
+def _may_stop(step: shellread.Step, late: bool) -> bool:
+    """Say whether a step can keep its shell from waiting for its jobs later on.
+
+    late: whether a job may already be running: after the first one, or inside a loop or a function, which can run again.
+    """
+    words = [w.token for w in step.words]
+    if step.kind == "maybe":
+        return "wait" in words  # a function of that name
+    command = next((w for w in words if w not in BEFORE_COMMAND and not shellread.ASSIGN.match(w)), "")
+    ends = any(ENDS_ANYWHERE.search(w) for w in words + step.files + step.reads)
+    return ends or command in CHANGES or late and command in STOPS
 
 
 def list_detached_commands(path: str, keep: str | None = None, named: Iterable[str] = ()) -> list[tuple[str, str]]:
     """List a session's Bash commands that leave something running after they return.
 
     Each is (the tool call's id, the command), from the chat's transcript or its agents' (agent_files), where
-    DETACH_RE matches and the id isn't one of named: the chat's own first, then each agent's, each oldest first; []
-    when the chat's can't be read.
+    is_detaching_command says so and the id isn't one of named: the chat's own first, then each agent's, each oldest
+    first; [] when the chat's can't be read.
 
     An agent's `cmd &` runs on after the agent ends, as the chat's does. keep: as per_file's; it holds only the ids,
     since a command's words (a token set on its line, say) stay in the transcript, so a file is read again for its

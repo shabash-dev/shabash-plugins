@@ -935,8 +935,10 @@ def _agent_folder(e: Event, home: str, inp: Mapping[str, object]) -> Said | None
                 "its git steps can undo your edits and its changes can block your commits. Send it with your tool's "
                 'worktree option (Claude Code\'s `isolation: "worktree"`), or make one with `git worktree add '
                 "<folder> -b <branch>` and put that folder's full path in its prompt; it commits on that branch, which "
-                "you merge into yours once it's done. If it has to work in this folder, add a line "
-                f"`{SAME_FOLDER}: <why it can't work in a worktree>` to its prompt and send it again."
+                "you merge into yours once it's done. If it only reads, it needs none: send it as your tool's "
+                "read-only type (Claude Code's `Explore`) or, where it has none that fits, as it is with a line "
+                f"`{SAME_FOLDER}: it only reads and changes no files` in its prompt. If it changes files and has to do "
+                f"it in this folder, make that line `{SAME_FOLDER}: <why it can't work in a worktree>`."
             )
     return None
 
@@ -1065,14 +1067,10 @@ def _threads_of(e: Event, home: str, sid: str, paths: list[str]) -> dict[str, li
 
 
 def _branch_thread(home: str, folder: str) -> str | None:
-    """Return the task the branch checked out in a folder is linked to, or None.
+    """Return the task the branch checked out in a folder is linked to, or None."""
+    import chat_place
 
-    It's found by its ID (listindex.thread_of_branch).
-    """
-    import chat_marks, chat_place, listindex
-
-    w = chat_place.where(folder, home)
-    return chat_marks.thread_of(listindex.thread_of_branch(w.project["key"], w.branch)) if w and w.branch else None
+    return chat_place.branch_thread(chat_place.where(folder, home))
 
 
 # the hold before a commit of a thread none of whose steps is started: each commit lands under a step

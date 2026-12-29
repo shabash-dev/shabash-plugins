@@ -440,7 +440,7 @@ class _Follow:
             self.too_much(text)
             return
         try:
-            read = shellread.read(text)
+            read = shellread.read_steps(text)
         except shellread.Unread:
             read = _pieces(text)
         at.places = self.follow(read, at, depth, pipes)

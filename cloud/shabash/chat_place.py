@@ -69,6 +69,16 @@ def where(cwd: str | None, home: str, projects: list[Project] | None = None, cop
     return ChatPlace(p, root, branch, branch is None or (bool(default) and branch == default))
 
 
+def branch_thread(w: ChatPlace | None) -> str | None:
+    """Return the task the branch checked out in a place is linked to, or None.
+
+    It's found by its ID (listindex.thread_of_branch).
+    """
+    import listindex
+
+    return chat_marks.thread_of(listindex.thread_of_branch(w.project["key"], w.branch)) if w and w.branch else None
+
+
 def in_git(w: ChatPlace) -> bool:
     """Whether the session's place is in git: on a branch, or in a folder inside a repo.
 

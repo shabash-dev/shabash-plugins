@@ -290,7 +290,8 @@ R-pr-size R-pr-base-current | push | Keep a PR's changed lines under {size}: pla
 R-pr-review | pr | Put `## Review` in a PR before it's marked ready or merged.
 R-merge-order R-chat-branch-ready | pr | A PR merges once its list is done and the threads before it are in.
 R-plan-approved | - | Save each thread's plan with `save_plan` before you change a tracked file and show it to the person; once they say yes, call `approve_plan`.
-R-plan-first R-step-first | - | Call `save_plan` before a thread passes {plan} changed lines, and `start_ask` before a step's commit.
+R-plan-first | - | Call `save_plan` before a thread passes {plan} changed lines.
+R-step-first | - | Call `start_ask` before a step's commit.
 """
 
 

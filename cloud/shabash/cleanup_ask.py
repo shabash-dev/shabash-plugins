@@ -36,13 +36,13 @@ def clean_up_due(e: Event, home: str, sid: str, task: str) -> list[tuple[str, st
 
     Read from its own transcript under Claude Code's folder: the shell commands that detach
     (bgjobs.list_detached_commands, named by the command). A chat that started nothing is never asked (most asks would
-    otherwise have nothing to stop), and one asked once isn't asked again about the same things, whatever task it's
-    on. Never what Claude Code tracks (a background job, an agent, a workflow: bgjobs.open_jobs): it wakes Claude when
-    each ends, so asking about those stops nothing, often a test run the merge needs. So a server started as a
-    background job and forgotten isn't named. Whether a detached command is still up is Claude's to check: Shabash
-    never looks at the Mac's processes. A chat whose transcript Shabash can't read (Codex's, Cursor's) can't be seen
-    starting anything, so it isn't asked: the ask is for Claude Code, which starts processes and sometimes forgets
-    them.
+    otherwise have nothing to stop), nor is one whose shell waited for what it started, and one asked once isn't asked
+    again about the same things, whatever task it's on. Never what Claude Code tracks (a background job, an agent, a
+    workflow: bgjobs.open_jobs): it wakes Claude when each ends, so asking about those stops nothing, often a test run
+    the merge needs. So a server started as a background job and forgotten isn't named. Whether a detached command is
+    still up is Claude's to check: Shabash never looks at the Mac's processes. A chat whose transcript Shabash can't
+    read (Codex's, Cursor's) can't be seen starting anything, so it isn't asked: the ask is for Claude Code, which
+    starts processes and sometimes forgets them.
     """
     import bgjobs
 

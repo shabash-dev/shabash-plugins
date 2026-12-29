@@ -40,7 +40,7 @@ def read_ids(given: object) -> List[str]:
 def read_commands(given: object) -> List[str]:
     """Return the commands in a saved choice, leaving out anything blank or not text.
 
-    repochoices.set_choice writes them as a list of text.
+    repochoices.change_command writes them as a list of text.
     """
     return [x for x in given if isinstance(x, str) and x.strip()] if isinstance(given, list) else []
 

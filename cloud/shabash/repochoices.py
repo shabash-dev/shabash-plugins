@@ -4,9 +4,9 @@ Anyone who can push to the repo could write a committed file.
 
   get_choices(root)         the choices for the repo at root, {"checks": [command, ...]} and the rest
   find_nearest_choices(path)  the same for a folder in no git checkout: its own, or the nearest one above it with any
-  set_choice(root, key, v)  saves one, from Settings or the rules map
+  change_command(root, key, was, now)  one command changed, added or removed, from Settings
   checks_left(root)         the earlier checks an open list can still name; forget_checks_left(root, gone) after
-  set_checks(root, req, rel) the checks the repo gets on every change and before a release, from Workflow
+  switch_check(paths, ...)  one check the repo gets on every change or before a release, on or off, from Workflow
   set_block(root, id, on)   one block the person adds for the repo or removes (blocks.py), from Workflow
   set_git_who(root, value)  how far their agent takes git there, the who-does-git block's value, from the same tab
   set_merges(root, picks)   who merges PRs there, from the same tab
@@ -60,8 +60,8 @@ picked for it on Workflow (and what older builds' Setup saved there).
 
 Kept in ~/.shabash/repo-choices.json by the repo's real path: its main checkout's, which every checkout of it reads
 (gitplace.main_checkout, repotop.choices). What one repo's record says is choicerecord.py's; this module keeps the file
-and each save's turn. Standard library, base, blocks, choicerecord, flags, kinds, own and reads only: the hooks carry a
-copy (mac/build.sh).
+and each save's turn. Standard library, base, blocks, choicerecord, flags, kinds, levers, own and reads only: the hooks
+carry a copy (mac/build.sh).
 """
 
 from __future__ import annotations
@@ -71,11 +71,11 @@ from base import (
     shorten_home_path,
 )  # ValueProblem: a failure whose words are for the person (base.Problem)
 
-import os, threading
+import contextlib, os, threading
 
 TYPE_CHECKING = False  # typing is for the type checker only: the hook before every tool step imports this
 if TYPE_CHECKING:
-    from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, TypedDict
+    from typing import Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple, TypedDict
 
     from flags import Resolve
     from kinds import MergeWhoChoice
@@ -94,7 +94,7 @@ if TYPE_CHECKING:
         release: List[str]  # before a release
 
 
-import blocks, choicerecord, flags, kinds, own, reads
+import blocks, choicerecord, flags, kinds, levers, own, reads
 
 KEYS = ("checks", "checks_main")
 MERGES = ("merge_feature", "merge_main")  # who merges each kind of PR (set_merges)
@@ -105,7 +105,7 @@ MERGES_START = blocks.MERGE_DEFAULT
 # cloud_hook.mjs's NO_REPO
 NO_REPO_MERGES: Dict[str, MergeWhoChoice] = {"merge_feature": "agent", "merge_main": "agent"}
 SETUP = "setup"  # the file's key for Setup's answer on who merges: never a repo's, which is a whole path
-STANDARD = ("required", "release")  # the checks the repo gets, by check id (set_checks)
+STANDARD = ("required", "release")  # the checks the repo gets, by check id (switch_check)
 KINDS = ("own", "team")  # what This repo is saves: Mine, or A team's
 
 
@@ -290,7 +290,7 @@ def ticks_change(allowed: object, repos: "Callable[[], List[str]]") -> None:
     repos: the repos in the old folders, asked for only once Setup was answered. Where this file can't be read
     nothing in it holds, and it's left as it is.
     """
-    with _SAVING:
+    with _hold_choices():
         d = saved_all()
         if not setup_answered(d):
             return
@@ -354,7 +354,7 @@ def team_each(roots: List[str], real: "Optional[Resolve]" = None) -> "List[Optio
 def read_standard(root: object, saved: Optional[Mapping[str, object]] = None) -> Optional[Standard]:
     """Return the checks chosen for a repo, or None until any are, so your choice for every repo holds.
 
-    They're for the repo at root, as set_checks saved them.
+    They're for the repo at root, as switch_check saved them.
 
     A list that isn't one (a hand edit) is no checks. saved: the file, read once by a caller asking about many repos
     (saved_all).
@@ -403,7 +403,7 @@ def _to_save() -> Dict[str, object]:
 
 def _change(root: str, values: "Callable[[Mapping[str, object]], Mapping[str, object]]") -> str:
     """_put, of what values makes of the repo's choices as they are now, read in the same turn as the save."""
-    with _SAVING:
+    with _hold_choices():
         d = _to_save()
         real = os.path.realpath(root)
         was = ensure_object(d.get(real))
@@ -412,7 +412,19 @@ def _change(root: str, values: "Callable[[Mapping[str, object]], Mapping[str, ob
     return real
 
 
-_SAVING = threading.Lock()  # each save reads the file, changes it and writes it whole: a press and a refresh take turns
+_SAVING = threading.Lock()  # a press and a refresh take turns (_hold_choices)
+
+
+@contextlib.contextmanager
+def _hold_choices() -> "Iterator[None]":
+    """Keep every other save out while one reads the file, changes it and writes it.
+
+    _SAVING keeps out this copy's other saves, and the lock file beside the choices keeps out another copy of
+    Shabash. Raises RuntimeProblem as flags.SaveTurn does, with nothing saved.
+    """
+    os.makedirs(flags.find_data_home(), exist_ok=True)
+    with _SAVING, flags.SaveTurn(find_choices_file(), levers.SETTINGS_LOCK_WAIT_SECONDS):
+        yield
 
 
 SAVED: "list[Callable[[], None]]" = []  # what runs after each save: in the app, the cloud's copy is sent (cloudinbox)
@@ -430,26 +442,43 @@ def _tell_saved() -> None:
         saved()
 
 
-def set_choice(root: str, key: str, value: object) -> Choices:
+def change_command(root: str, key: str, was: str, now: str) -> Choices:
+    """Change one of a repo's check commands, keeping its others as saved right then.
+
+    was is the command as the page showed it, or "" for one added. now is what it becomes, or "" for one removed. One
+    that isn't there any more is added at the end, so the words typed are never lost. A command is kept once.
+    """
     if key not in KEYS:
         raise ValueProblem(f"not a repo choice: {key}")
-    if not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
-        raise ValueProblem(f"{key} is a list of commands")
-    now = [x.strip() for x in value if x.strip()]
-    return get_choices(_change(root, lambda was: {key: now, **choicerecord.keep_replaced(was, key, now)}))
+
+    def values(saved: Mapping[str, object]) -> Mapping[str, object]:
+        have, new = choicerecord.read_commands(saved.get(key)), now.strip()
+        changed = [new if x == was else x for x in have] if was in have else [*have, new]
+        commands = [x for x in dict.fromkeys(changed) if x]
+        return {key: commands, **choicerecord.keep_replaced(saved, key, commands)}
+
+    return get_choices(_change(root, values))
 
 
-def set_checks(root: str, required: List[str], release: List[str]) -> Optional[Standard]:
-    """Save which checks a repo gets on every change and before a release.
+def switch_check(paths: List[str], which: str, copies: List[str], on: bool, every: Mapping[str, List[str]]) -> None:
+    """Turn one check on or off for a project's repo, keeping its other checks as saved right then.
 
-    It's for the repo at root, by check id: required on every change, release before a release.
+    which is its list: required, on every change, or release, before one (STANDARD). copies: the check's ID, then the
+    ID of each other of the person's that is the same team check, so off takes out whichever is there. every: the
+    checks the repo gets while it has no lists of its own, which the lists it gets here start from. Saved under each
+    of the project's folders in one write, so a refused save changes none.
     """
-    for v in (required, release):
-        if not (isinstance(v, list) and all(isinstance(x, str) and x for x in v)):
-            raise ValueProblem("checks are a list of check ids")
-    return read_standard(
-        _put(root, {"required": list(dict.fromkeys(required)), "release": list(dict.fromkeys(release))})
-    )
+    with _hold_choices():
+        d = _to_save()
+        was = next((s for p in paths if (s := read_standard(p, d)) is not None), None) or every
+        picked = {"required": list(dict.fromkeys(was["required"])), "release": list(dict.fromkeys(was["release"]))}
+        if not on:
+            picked[which] = [x for x in picked[which] if x not in copies]
+        elif not any(x in copies for x in picked[which]):
+            picked[which].append(copies[0])
+        for p in paths:
+            _keep(d, p, {**_entry(d, p), **picked})
+        _write(d)
 
 
 def set_block(root: str, block: object, on: object) -> Choices:
@@ -580,7 +609,7 @@ def set_merges_each(roots: List[str], picks: Mapping[str, object]) -> None:
     _merges_checked(picks)
     if not roots:
         return
-    with _SAVING:
+    with _hold_choices():
         d, shown = _to_save(), merges_shown(roots)
         last_feature, last_main = choicerecord.read_merges(ensure_object(d.get(SETUP)))
         asked = {os.path.realpath(r) for r in roots}
@@ -630,7 +659,7 @@ def set_teams(found: "Iterable[Tuple[str, Optional[Mapping[str, object]]]]") -> 
     saved = False
     try:
         for root, one in found:
-            with _SAVING:
+            with _hold_choices():
                 now = own.file_state(find_choices_file())
                 if now is None or now != read:
                     d, read = _to_save(), now
@@ -696,7 +725,7 @@ def set_kind(paths: List[str], kind: str | None) -> None:
     """
     if kind is not None and kind not in KINDS:
         raise ValueProblem(f"not a kind of repo: {kind}")
-    with _SAVING:
+    with _hold_choices():
         d = _to_save()
         for p in paths:
             rest = {k: v for k, v in _entry(d, p).items() if k != "kind"}

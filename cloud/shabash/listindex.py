@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib, errno, fcntl, json, os, re, stat
 import base, belowfiles, kinds, levers, own, programpaths, programruns
-from checklist_text import make_slug, put_edits
+from checklist_text import make_slug, put_edits, with_newlines
 
 TYPE_CHECKING = False  # typing.TYPE_CHECKING without importing typing (a hook's start-up time); mypy reads it as True
 
@@ -94,6 +94,14 @@ def write_file(p: str, text: str, new: bool = False, as_read: bool = False) -> N
     belowfiles.replace_below(ROOT, p, text, like=there, new=new, encoding=encoding, errors=errors)
 
 
+def read_as_written(p: str) -> str:
+    """Return the text of a list or doc with every byte and line ending kept.
+
+    It's for a caller that writes the text back with write_file's as_read. Raises OSError as belowfiles.read_below
+    does."""
+    return belowfiles.read_below(ROOT, p, errors="surrogateescape", encoding="utf-8", newline="")[0]
+
+
 def edit_file(p: str, was: str | None, *changes: Callable[[str], list[tuple[int, int, str]]]) -> bool:
     """Change parts of a list or doc, every other byte as it was, and return whether it was written.
 
@@ -107,14 +115,14 @@ def edit_file(p: str, was: str | None, *changes: Callable[[str], list[tuple[int,
     written. Call it inside the list's lock. Raises OSError as write_file does, and as belowfiles.read_below does for
     a file that's there and can't be read, so a change that wasn't made is never taken for one with nothing to do."""
     try:
-        raw, _ = belowfiles.read_below(ROOT, p, errors="surrogateescape", encoding="utf-8", newline="")
+        raw = read_as_written(p)
     except FileNotFoundError:
         if was is None:
             return False
         raw = was
     changed = False
     for change in changes:
-        edits = change(raw.replace("\r\n", "\n").replace("\r", "\n"))
+        edits = change(with_newlines(raw))
         raw, changed = put_edits(raw, edits), changed or bool(edits)
     if changed:
         write_file(p, raw, as_read=True)

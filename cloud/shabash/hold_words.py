@@ -85,6 +85,52 @@ def _holds(yes: rulebook.Yes, agent: str) -> bool:
     return call is None or agentio.helper_ready(agent, call or None)
 
 
+def _finished_calls(home: str, tid: str) -> frozenset[str]:
+    """Return the rules of CALLS whose helper call a thread has no more use for.
+
+    A line that names a call makes the agent load that tool, and a compaction drops it again, so each is said only
+    while the thread still needs its call: a plan while an open step has none (never for a fix, which needs none), the
+    person's yes until they approve the last plan, and a start while a step is still to start, or was opened again.
+    Read from the thread's record, as the holds read it (before_tool._waits). None are finished with for a thread with
+    no record.
+    """
+    import callrefusals, threadlog, threadrecord
+
+    record = threadrecord.fold_events(threadlog.read_events(home, tid))
+    if not record["typed"] or record["work"] not in ("fix", "change") or not record["asks"]:
+        return frozenset()
+    planned = not record["unplanned"]
+    finished = {
+        "R-plan-first": planned or record["work"] == "fix",
+        "R-plan-approved": planned and not callrefusals.waits_approval(record),
+        "R-step-first": all(a["started"] or a["state"] in ("done", "closed") for a in record["asks"]),
+    }
+    return frozenset(rule for rule, is_finished in finished.items() if is_finished)
+
+
+def _left_out(n: Prompt, root: str) -> frozenset[str]:
+    """Return the rules whose lines this session can go without in a repo.
+
+    Those both threads that can hold a step there are finished with: the session's own, and the one the branch checked
+    out there is linked to, which an edit there is held by (before_tool._threads_of). None for a session on no thread.
+    A helper agent's edit is held by the thread it was sent for, which isn't read here: the agent never gets this
+    note, and its refusal names the call for it to tell its chat. A new thread's save names its calls itself
+    (thread_calls), and its lines go with the next message.
+    """
+    import chat_marks, chat_place
+
+    on = chat_marks.current_task(n.home, n.sid)
+    if not on or not on.thread_id:
+        return frozenset()
+    own = _finished_calls(n.home, on.thread_id)
+    if not own:
+        return own
+    there = chat_place.branch_thread(n.w if n.w and n.w.folder == root else chat_place.where(root, n.home))
+    if there is None or there == on.thread_id:
+        return own
+    return own & _finished_calls(n.home, there)
+
+
 def roots(n: Prompt) -> dict[str, bool]:
     """Return the repos this session's steps can be held in, and whether each is on GitHub.
 
@@ -104,10 +150,12 @@ def part(n: Prompt) -> str | None:
     agent, at = agentio.profile(n.e).id, roots(n)
     by: dict[tuple[str, ...], tuple[list[rulebook.Yes], list[str]]] = {}
     for root, github in at.items():
+        left_out = _left_out(n, root)
         new = [
             (yes, words)
             for yes, words in lines(root, agent, github)
-            if standing_rules.standing(n.home, n.sid, None, yes.rule.id, words, yes, root)
+            if yes.rule.id not in left_out
+            and standing_rules.standing(n.home, n.sid, None, yes.rule.id, words, yes, root)
         ]
         if new:
             by.setdefault(tuple(w for _, w in new), ([y for y, _ in new], []))[1].append(root)

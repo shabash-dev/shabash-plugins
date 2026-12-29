@@ -124,16 +124,27 @@ def hold_wait(home: str, sid: str) -> IO[bytes]:
 
 
 def is_waiting(home: str, sid: str) -> bool:
-    """Whether a helper holds a session's wait open now. No other session has a record to hold."""
+    """Whether a helper holds a session's wait open now. No other session has a record to hold.
+
+    One look at a time, by a lock on the records' folder that ends with the look: two at once would each find the
+    other's lock on the record and take it for a wait."""
     import fcntl  # lazy: start-up
 
+    folder = os.path.join(home, FOLDER)
     try:
-        with own.open_bytes(os.path.join(home, FOLDER, sid + ".jsonl")) as fh:
+        looks = own.os_open(folder, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(looks, fcntl.LOCK_EX)
+        with own.open_bytes(os.path.join(folder, sid + ".jsonl")) as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except FileNotFoundError:
         return False
     except BlockingIOError:
         return True
+    finally:
+        os.close(looks)
     return False
 
 

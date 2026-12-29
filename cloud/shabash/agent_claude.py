@@ -56,12 +56,15 @@ def find_unsaid_reason(e: Mapping[str, object]) -> str | None:
 
 # the agent types Claude Code may send to work in its chat's own folder, waited for or not, with no worktree of their
 # own (before_tool._agent_folder): its built-in types that can't change a file (Explore and Plan have every
-# tool but Edit, Write and NotebookEdit; web-fetch has WebFetch alone: code.claude.com/docs/en/sub-agents), Shabash's
+# tool but Edit, Write and NotebookEdit; web-fetch has WebFetch alone: code.claude.com/docs/en/sub-agents;
+# claude-code-guide has Bash, Read, WebFetch and WebSearch, as Claude Code's list of agent types says), Shabash's
 # plan reader (Read alone: plugin/agents/shabash-plan-reader.md) and its PR reviewer, which cleans up this branch in
 # place once the chat's edits are done, before the PR opens, where a worktree would start from the default branch
 # (code.claude.com/docs/en/worktrees, "Isolate subagents with worktrees"). Any other type, or none named, can change
 # files: a custom agent's file isn't read to see its tools (trust rule 1)
-IN_CHATS_FOLDER = frozenset({"Explore", "Plan", "web-fetch", "shabash-plan-reader", "shabash-pr-reviewer"})
+IN_CHATS_FOLDER = frozenset(
+    {"Explore", "Plan", "web-fetch", "claude-code-guide", "shabash-plan-reader", "shabash-pr-reviewer"}
+)
 
 # a step that failed, of any tool: whether a check the agent marked for its thread failed (check_runs.py), and that
 # the asker went on after a permission prompt (session_event._answered). A permission prompt, before it shows: who asks,
