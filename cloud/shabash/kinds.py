@@ -666,6 +666,11 @@ ASKING_NOTICES = (
 )
 
 
+# the notice that the person answered the asker's last open question: Shabash's OpenCode plugin sends it, since OpenCode
+# says when one is answered (plugin/opencode/shabash.js)
+ANSWERED_NOTICE: Final = "answered"
+
+
 def is_asking_notice(notice: object, said: object) -> bool:
     """Whether a Notification asks the person something, by its type, or its words with no type.
 

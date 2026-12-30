@@ -298,6 +298,7 @@ _FIELDS: dict[str, tuple[type, ...]] = {
     "session_crons": (list,),
     "stop_hook_active": (bool,),
     "is_interrupt": (bool,),
+    "answers_told": (bool,),
     "cloud": (bool,),
     "loop_count": (int,),
 }  # fmt: skip

@@ -6,7 +6,8 @@ It's the UserPromptSubmit / Stop / Notification hook, and what it records are fa
   UserPromptSubmit  you sent a prompt: Claude is working
   Stop              Claude finished its turn: it's waiting for you (and if it ended with a "NEEDS YOU:" line,
                     that line says what it needs)
-  Notification      Claude Code asked for your attention (a permission prompt, or idle waiting for input)
+  Notification      Claude Code asked for your attention (a permission prompt, or idle waiting for input), or
+                    OpenCode says you answered it
   PostToolUse       a tool ran: if it was asking, you answered and it's working again (written once, not per tool);
                     in a background playbook run Shabash is running, each step counted in its run-steps file
 
@@ -123,10 +124,11 @@ def _answered(e: Event, home: str, mark: str | None) -> bool:
     Who asked is the agent its PermissionRequest named (_asking); with no such entry in the agent's settings, a notice
     that names none is taken as the session's own, and a sent agent's question then stays marked until the session's
     next step, or its next prompt or Stop. A sent agent's SubagentStop ends its question too (agent_stopped). Ending it
-    at any agent's step would hide a question that's still open, and leave the person untold. One stat when nothing is
-    asked.
+    at any agent's step would hide a question that's still open, and leave the person untold. OpenCode's
+    steps run side by side and its plugin says when a question is answered, so no step of its ends one (answers_told).
+    One stat when nothing is asked.
     """
-    if not mark or not own.is_path_there(mark):
+    if e.get("answers_told") or not mark or not own.is_path_there(mark):
         return False
     with agentio.traced("session_event answered"):  # still marked: the next step ends it
         asked: list[bool] = []
@@ -369,6 +371,9 @@ def main() -> None:
         kept_end(e)
     if kind in ANSWERED_ALONE:
         return ANSWERED_ALONE[kind](e)
+    if kind == kinds.NOTIFICATION and e.get("notification_type") == kinds.ANSWERED_NOTICE:
+        home = flags.find_data_home()
+        return _went_on(e, home, _chat_of(e, home)[0])
     if kind not in kinds.FILED_EVENTS:
         return
     if _repeats_request(e) and own.is_path_there(_mark_of(flags.find_data_home(), agentio.session_id(e)) or ""):
